@@ -61,7 +61,7 @@ struct ShareView: View {
             Form {
                 if sessions != nil, hosts.isEmpty {
                     Section {
-                        Text("Open denrei and connect to a Mac first: its sessions are listed here.")
+                        Text("Open Denrei and connect to a Mac first: its sessions are listed here.")
                             .foregroundStyle(.secondary)
                     }
                 } else if !hosts.isEmpty {
@@ -93,8 +93,8 @@ struct ShareView: View {
                     }
                 } footer: {
                     Text(images.isEmpty
-                         ? "Sent when denrei next connects to the Mac. If that is more than 10 minutes away, it waits in denrei's list as not sent, to send again or discard."
-                         : "Sent with its images when denrei next connects to the Mac over its own connection, within 10 minutes. Later than that, it isn't sent, and denrei says so.")
+                         ? "Sent when Denrei next connects to the Mac. If that is more than 10 minutes away, it waits in Denrei's list as not sent, to send again or discard."
+                         : "Sent with its images when Denrei next connects to the Mac over its own connection, within 10 minutes. Later than that, it isn't sent, and Denrei says so.")
                 }
                 if !left.isEmpty {
                     Section("Not included") {
@@ -234,7 +234,7 @@ struct ShareView: View {
                 try SharedPaths.shares.add(host: target.host, session: target.session, text: text, staged: images)
                 return nil
             } catch {
-                return String(localized: "Couldn't keep it for denrei: \(error.userText)")
+                return String(localized: "Couldn't keep it for Denrei: \(error.userText)")
             }
         }.value
         if let result {

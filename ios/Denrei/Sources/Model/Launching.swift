@@ -517,7 +517,7 @@ extension SessionModel {
     /// What Disconnect says before it does, for a session attached at the Mac.
     func disconnectMessage(in host: HostConnection) -> String {
         host.cannotResume(summary.agent)
-            ? String(localized: "Its agent keeps running at the Mac. To continue on this device later, close the session at the Mac, update denrei for Mac, and resume it here.")
+            ? String(localized: "Its agent keeps running at the Mac. To continue on this device later, close the session at the Mac, update Denrei for Mac, and resume it here.")
             : String(localized: "Its agent keeps running at the Mac. To continue on this device later, close the session at the Mac and resume it here.")
     }
 
@@ -529,7 +529,7 @@ extension SessionModel {
         }
         if maybeOpenAtMac { return String(localized: "This session has ended here. It may still be open at the Mac.") }
         if host.cannotResume(summary.agent) {
-            return String(localized: "This session has ended. Update denrei for Mac to resume it here.")
+            return String(localized: "This session has ended. Update Denrei for Mac to resume it here.")
         }
         return String(localized: "This session has ended.")
     }
@@ -620,11 +620,11 @@ enum LaunchRefusal {
         // The Mac says how many: that says it all.
         if failed.code == "limit", case .object(let detail)? = failed.message?.detail,
            case .integer(let most)? = detail["running"] {
-            return String(localized: "denrei keeps \(Int(most)) sessions at most. End one first.")
+            return String(localized: "Denrei keeps \(Int(most)) sessions at most. End one first.")
         }
         if kind == .resume {
             if failed.code == "unsupported" {
-                return String(localized: "Update denrei for Mac to resume conversations from this device.")
+                return String(localized: "Update Denrei for Mac to resume conversations from this device.")
             }
             // The Mac's own words say why (open elsewhere, no such conversation, its
             // directory gone, the history unreadable).

@@ -122,7 +122,7 @@ struct PairView: View {
                 } header: {
                     Text("Scan the QR code from your Mac")
                 } footer: {
-                    Text("Choose Pair a New Device in the denrei menu on your Mac, then scan its QR code.")
+                    Text("Choose Pair a New Device in the Denrei menu on your Mac, then scan its QR code.")
                 }
             }
             Section {
@@ -139,7 +139,7 @@ struct PairView: View {
                 Text("Or paste the link")
             } footer: {
                 if !DataScannerViewController.isSupported {
-                    Text("Choose Pair a New Device in the denrei menu on your Mac, then copy the link below its QR code.")
+                    Text("Choose Pair a New Device in the Denrei menu on your Mac, then copy the link below its QR code.")
                 }
             }
         case .ask(let link):
@@ -359,9 +359,9 @@ struct PairView: View {
                 String(localized: "The connection was refused. The link may have expired: start pairing again on the Mac.")
             }
         case .network(let why):
-            String(localized: "Can't reach the Mac: \(ConnectionError.reason(why)). If local network access is off for denrei, turn it on in Settings.")
+            String(localized: "Can't reach the Mac: \(ConnectionError.reason(why)). If local network access is off for Denrei, turn it on in Settings.")
         case .noAnswer:
-            String(localized: "The Mac didn't answer over the internet. Is it still showing the QR code, with denrei for Mac running?")
+            String(localized: "The Mac didn't answer over the internet. Is it still showing the QR code, with Denrei for Mac running?")
         case .noDirectPath:
             String(localized: "This network can't connect directly to the Mac. Try the iPhone's Personal Hotspot, or the same Wi-Fi as the Mac.")
         default:

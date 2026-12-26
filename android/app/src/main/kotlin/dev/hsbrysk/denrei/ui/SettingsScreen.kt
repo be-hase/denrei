@@ -104,7 +104,7 @@ fun SettingsScreen(screens: Screens) {
             }
             Footnote(
                 when {
-                    !dictates -> tr("This device has no speech recognition of its own, so there is no voice input: denrei never sends audio over the network.")
+                    !dictates -> tr("This device has no speech recognition of its own, so there is no voice input: Denrei never sends audio over the network.")
                     preferences.readAloud ->
                         tr("Speech is recognized on this iPhone. Automatic follows the keyboard's language. Hands-free: with headphones, the app listens again after a reply was read, and sends what you said.")
                     else -> tr("Speech is recognized on this iPhone. Automatic follows the keyboard's language.")

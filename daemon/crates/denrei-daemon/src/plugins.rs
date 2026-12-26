@@ -37,7 +37,7 @@ impl Installed {
     /// What they say of it, after its name.
     pub fn describe(&self) -> String {
         format!(
-            "{} is installed, but denrei doesn't need it; remove it with `{}`, then restart the {} sessions that run",
+            "{} is installed, but Denrei doesn't need it; remove it with `{}`, then restart the {} sessions that run",
             self.plugin,
             self.remove.join(" && "),
             agent_name(self.agent),
@@ -206,7 +206,7 @@ mod tests {
         assert_eq!(found[2].name(), "Codex plugin");
         assert_eq!(
             found[2].describe(),
-            "denrei@denrei is installed, but denrei doesn't need it; remove it with \
+            "denrei@denrei is installed, but Denrei doesn't need it; remove it with \
              `codex plugin remove denrei@denrei`, then restart the Codex sessions that run"
         );
     }

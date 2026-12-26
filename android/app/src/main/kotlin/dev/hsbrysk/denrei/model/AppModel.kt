@@ -253,7 +253,7 @@ class AppModel(
         core.call("stop_unpairing", "host" to mac.id)
         store.told(mac.id)
         untold = store.untold
-        notice = tr("%@ wasn't told. To remove this device there too, choose Paired Devices… in the denrei menu on the Mac, and revoke it.", mac.name)
+        notice = tr("%@ wasn't told. To remove this device there too, choose Paired Devices… in the Denrei menu on the Mac, and revoke it.", mac.name)
     }
 
     private fun removedByMac(host: HostConnection) {
@@ -343,7 +343,7 @@ class Pairing(
             "aborted" -> ConnectionFailed.known(error.refusal.orEmpty())
                 ?.let { tr("The Mac refused (%@). The link may have expired: start pairing again on the Mac.", it) }
                 ?: tr("The connection was refused. The link may have expired: start pairing again on the Mac.")
-            "no_answer" -> tr("The Mac didn't answer over the internet. Is it still showing the QR code, with denrei for Mac running?")
+            "no_answer" -> tr("The Mac didn't answer over the internet. Is it still showing the QR code, with Denrei for Mac running?")
             "no_direct_path" ->
                 tr("This network can't connect directly to the Mac. Try the iPhone's Personal Hotspot, or the same Wi-Fi as the Mac.")
             else -> error.said

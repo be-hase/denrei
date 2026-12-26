@@ -1,4 +1,4 @@
-denrei is a remote control for the coding agents Claude Code and Codex, running on your own Mac.
+Denrei is a remote control for the coding agents Claude Code and Codex, running on your own Mac.
 
 From the app, start a session in one of your recent project directories on the Mac, or resume a past conversation there, one you began at the Mac included. You can then:
 
@@ -13,19 +13,19 @@ From the app, start a session in one of your recent project directories on the M
 • Back in the app, your Macs usually connect again in seconds. A widget shows the last known number of sessions that need you.
 
 ONE CONVERSATION ON BOTH
-Back at your desk, open the conversation in a terminal on the Mac, from the menu of denrei for Mac or with the command denrei resume. Later, go on with it on the iPhone.
+Back at your desk, open the conversation in a terminal on the Mac, from the menu of Denrei for Mac or with the command denrei resume. Later, go on with it on the iPhone.
 
 DIRECT AND END-TO-END ENCRYPTED
-On the same network (your iPhone's Personal Hotspot or a shared Wi-Fi), the app finds your Mac and connects to it directly. Across the internet, the two connect directly too: a small gateway relays only short encrypted requests, such as the ones that set the connection up. Your conversations go only between your own devices, over a channel encrypted with keys only your iPhone and your Mac hold. denrei sends no push notifications.
+On the same network (your iPhone's Personal Hotspot or a shared Wi-Fi), the app finds your Mac and connects to it directly. Across the internet, the two connect directly too: a small gateway relays only short encrypted requests, such as the ones that set the connection up. Your conversations go only between your own devices, over a channel encrypted with keys only your iPhone and your Mac hold. Denrei sends no push notifications.
 
 NO ACCOUNT
-denrei has no account to create and no subscription. Pair your iPhone with your Mac once, by scanning a QR code and checking that the same six words appear on both.
+Denrei has no account to create and no subscription. Pair your iPhone with your Mac once, by scanning a QR code and checking that the same six words appear on both.
 
 WHAT YOU NEED
-• denrei for Mac, a free menu bar app: https://denrei.hsbrysk.dev/
+• Denrei for Mac, a free menu bar app: https://denrei.hsbrysk.dev/
 • A Mac with macOS 26 or later, awake while you use the app
 • Claude Code (2.1.354 or later) or Codex (0.179.0 or later) on the Mac, installed and signed in
 
-denrei runs your sessions with the Claude Code and Codex on your Mac, with your own settings and sign-in, and installs nothing in them. The agents' own permission systems stay in force. denrei is open source, under the MIT or Apache 2.0 license: https://github.com/be-hase/denrei
+Denrei runs your sessions with the Claude Code and Codex on your Mac, with your own settings and sign-in, and installs nothing in them. The agents' own permission systems stay in force. Denrei is open source, under the MIT or Apache 2.0 license: https://github.com/be-hase/denrei
 
-denrei is an independent project, not affiliated with or endorsed by Anthropic or OpenAI. Claude Code is a trademark of Anthropic. Codex is a trademark of OpenAI.
+Denrei is an independent project, not affiliated with or endorsed by Anthropic or OpenAI. Claude Code is a trademark of Anthropic. Codex is a trademark of OpenAI.

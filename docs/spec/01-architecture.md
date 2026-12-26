@@ -6,13 +6,13 @@ Related ADRs: [0003](../adr/0003-rust-host.md), [0005](../adr/0005-p256-identiti
 
 | Component | Where | Responsibility |
 | --- | --- | --- |
-| denrei for Mac | Host | A Swift menu bar app; release builds are signed with Developer ID and notarized. It bundles the `denrei` binary (`Contents/Helpers/denrei`), runs `denrei daemon` as its child with the build's gateway (`--gateway`) and its menu's hub setting (`--hub` or `--no-hub`), and offers on first launch to open at login (a setting in its menu). It shows status (the relay's state among it), pairing (QR code and fingerprint words) and devices, and can install the `denrei` command-line tool. Release builds update themselves with Sparkle, from the appcast on the website and the zips on GitHub Releases, and also install with a Homebrew cask ([ADR-0010](../adr/0010-mac-app-runs-the-daemon.md), [ADR-0013](../adr/0013-mac-distribution.md), [mac/README.md](../../mac/README.md)) |
+| Denrei for Mac | Host | A Swift menu bar app; release builds are signed with Developer ID and notarized. It bundles the `denrei` binary (`Contents/Helpers/denrei`), runs `denrei daemon` as its child with the build's gateway (`--gateway`) and its menu's hub setting (`--hub` or `--no-hub`), and offers on first launch to open at login (a setting in its menu). It shows status (the relay's state among it), pairing (QR code and fingerprint words) and devices, and can install the `denrei` command-line tool. Release builds update themselves with Sparkle, from the appcast on the website and the zips on GitHub Releases, and also install with a Homebrew cask ([ADR-0010](../adr/0010-mac-app-runs-the-daemon.md), [ADR-0013](../adr/0013-mac-distribution.md), [mac/README.md](../../mac/README.md)) |
 | `denrei` binary | Host (inside the Mac app) | A single Rust binary. `denrei daemon` is the long-running daemon. The other subcommands are the CLI: `init`, `pair`, `devices` (`list`, `revoke`, `rename`), `status`, `end`, `resume`, `doctor`, `config check`, and, in development builds with the Cargo feature `dev-client`, `dev-client`. `denrei hook`, which an installed agent plugin runs, does nothing |
-| Agent plugins | Host, where still installed | denrei doesn't need them. Their hooks run `denrei hook`, which does nothing ([02-agent-adapters](02-agent-adapters.md#the-agent-plugins)) |
+| Agent plugins | Host, where still installed | Denrei doesn't need them. Their hooks run `denrei hook`, which does nothing ([02-agent-adapters](02-agent-adapters.md#the-agent-plugins)) |
 | Gateway | Cloudflare (the project's account for official builds) | A Worker that relays sealed messages. Each Mac's daemon keeps a WebSocket open to the host's Durable Object, and devices send it relay requests under the host's grants: offers for the internet path, pairing offers, sealed commands and unpairings. The object forwards each to the daemon and returns the daemon's sealed reply. It stores nothing, and never carries channel content ([04-transport](04-transport.md#relay)) |
 | Website | GitHub Pages (`denrei.hsbrysk.dev`) | The project's pages, the privacy policy and support (`site/`), and the Mac app's appcast (`appcast.xml`) ([08-setup-and-operations](08-setup-and-operations.md#publishing-the-mac-app)) |
-| denrei app | iPhone / iPad | Pairing, host and session lists, the session chat, the composer (text, images, voice), approvals, launching sessions, settings |
-| denrei for Android | Android | The same, with sharing to a session and the widget, on the device core `denrei-device` ([10-android-app](10-android-app.md)) |
+| Denrei app | iPhone / iPad | Pairing, host and session lists, the session chat, the composer (text, images, voice), approvals, launching sessions, settings |
+| Denrei for Android | Android | The same, with sharing to a session and the widget, on the device core `denrei-device` ([10-android-app](10-android-app.md)) |
 | Share Extension | iPhone / iPad | Sends text, URLs and images from other apps to a session |
 | Widget extension | iPhone / iPad | The attention widget: how many sessions need you, as the app last saw them ([07-ios-app](07-ios-app.md#widget)) |
 
@@ -23,7 +23,7 @@ Related ADRs: [0003](../adr/0003-rust-host.md), [0005](../adr/0005-p256-identiti
 | Store | `store.rs`, `../migrations/` | SQLite through `rusqlite`, in WAL mode. The engine's in-memory state is authoritative while the daemon runs; the store makes it survive a restart. Each engine operation is written in one transaction, together with the events it emitted |
 | LocalControl | `control.rs`, `codesign.rs` | The Unix socket that the CLI and the Mac app use ([below](#local-control-socket)), and the check of the code signature of the process at its other end. It also runs the reads an agent's event needs (diffs, transcripts, file checks, images) off the engine lock, each with a time limit |
 | Engine | `engine.rs` | The session, turn, instruction and approval state machines ([03-session-lifecycle](03-session-lifecycle.md)). It takes the agents' events from the drivers below, and device commands |
-| Plugins | `plugins.rs` | Finds denrei's agent plugins that are still installed, for `denrei status`, `denrei doctor` and the Mac app's menu ([02-agent-adapters](02-agent-adapters.md#the-agent-plugins)) |
+| Plugins | `plugins.rs` | Finds Denrei's agent plugins that are still installed, for `denrei status`, `denrei doctor` and the Mac app's menu ([02-agent-adapters](02-agent-adapters.md#the-agent-plugins)) |
 | Launches | `launch.rs`, `engine/launches.rs` | Takes the launches devices ask for (candidates, limits, worktrees, settings, resuming) and binds each to its session, which the daemon then runs ([02-agent-adapters](02-agent-adapters.md#launching-sessions-from-a-device)). The agents' commands run in a runner off the engine lock |
 | Claude Code processes | `owned.rs`, `engine/owned.rs` | Runs the Claude Code sessions devices launch or resume, one `claude -p` process each with stream-json on its pipes: what it reports goes to the engine as events, and what the engine decides goes back as user messages and control responses. Lets an idle process go, and watches Claude Code's session records for the conversation opened at the Mac ([02-agent-adapters](02-agent-adapters.md#claude-code-1)) |
 | Codex threads | `owned/codex.rs`, `engine/owned_codex.rs` | Runs the Codex sessions devices launch or resume as threads on the user's resident Codex app-server, as one more JSON-RPC client of it (`codex app-server proxy`): what the app-server reports goes to the engine as events, and instructions, approvals, stops and `/compact` go back as its requests and answers. Lets an idle thread go, and connects again after a lost connection. `launch/writers.rs` tells which threads another Codex has open, which go on in a copy ([02-agent-adapters](02-agent-adapters.md#codex-1)) |
@@ -60,7 +60,7 @@ The daemon runs as a child of the Mac app. It also runs on its own (`denrei daem
 - **Umask.** The daemon, `denrei init` and `denrei dev-client` run with the umask `077`, so what they create is the user's alone. The agent commands the daemon runs for launches get the user's own umask back, so what they make in a project has its usual modes.
 - **Repair at start.** At every start the daemon sets the data directory to `0700`. It then takes group and other access away from these, as earlier setups may have made them:
   - the data directory;
-  - the config file and its directory (when that is denrei's own, not one `DENREI_CONFIG` points into);
+  - the config file and its directory (when that is Denrei's own, not one `DENREI_CONFIG` points into);
   - the log directory;
   - the database files;
   - any host key files.
@@ -80,7 +80,7 @@ The daemon runs as a child of the Mac app. It also runs on its own (`denrei daem
 
   | First line | From | What follows |
   | --- | --- | --- |
-  | `{"type":"hook",...}` | The `denrei hook` of denrei up to 0.1.4, run by an agent plugin | One `result` without output, at once. What else the request carries isn't read ([02-agent-adapters](02-agent-adapters.md#the-agent-plugins)) |
+  | `{"type":"hook",...}` | The `denrei hook` of Denrei up to 0.1.4, run by an agent plugin | One `result` without output, at once. What else the request carries isn't read ([02-agent-adapters](02-agent-adapters.md#the-agent-plugins)) |
   | `{"type":"cli","cmd":"...","args":{...}}` | The CLI and the Mac app | One `result`. `cmd` is `ping` (the version, and in `peers` whether and how the daemon checks signatures), `status` (with `outdated` and `installed_plugins` as the app's `status` has them), `off` (what `denrei end` sends; `args.session`: an id, or the id without its `claude:` or `codex:` prefix; or `args.all`: `true` for every open session; anything else, neither of them included, is an error and ends nothing), `local` (the local path's port), `internet` (the internet path's state), `devices.list` (`args.all` includes revoked devices), `devices.revoke` (`args.device`), `devices.rename` (`args.device`, `args.name`), `resume.list` (the conversations devices started or resumed) or `resume.release` (`args.session`, `args.interrupt_turn`: hands one to a terminal, answered once it is free or can't be; [02-agent-adapters](02-agent-adapters.md#opening-them-at-the-mac)) |
   | `{"type":"app","cmd":"...","args":{...}}` | The Mac app | One `result` ([below](#requests-from-the-mac-app)) |
   | `{"type":"pair"}` | The Mac app, and `denrei pair` in a build without the signature check | `pair_ticket` (the link to show as a QR code), `pair_candidate` (the device's name, model and the six words to compare), answered by `{"type":"pair_confirm","ok":true\|false}`, then `pair_done` (`ok`, `message`, and the message's `detail` from [05-protocol](05-protocol.md#text-codes)): when both have confirmed and the device is added, or when the attempt ends otherwise (a cancel on either side, the device leaving, or 5 minutes after the device's request). An `ok: false` after an `ok: true` still cancels while the device hasn't confirmed; closing the connection cancels ([06-security](06-security.md#pairing)) |
@@ -109,13 +109,13 @@ The Mac app sends `{"type": "app", "cmd": "status"}`, one request per connection
 ```
 
 - `local` is `null` when the local path isn't running. `devices` counts paired devices that aren't revoked.
-- `outdated` lists the paired devices last refused for their protocol revisions: a channel whose `hello` doesn't fit, or a sealed command written in a revision the daemon doesn't speak ([05-protocol](05-protocol.md#versions-and-compatibility)), by their current name: `too_old` is `device` (update denrei on the device) or `mac` (update denrei for Mac). A fitting `hello` from the device takes it off. The list is kept in the database, so it outlasts a restart of the daemon; revoking a device, or pairing it anew, takes it off too.
+- `outdated` lists the paired devices last refused for their protocol revisions: a channel whose `hello` doesn't fit, or a sealed command written in a revision the daemon doesn't speak ([05-protocol](05-protocol.md#versions-and-compatibility)), by their current name: `too_old` is `device` (update denrei on the device) or `mac` (update Denrei for Mac). A fitting `hello` from the device takes it off. The list is kept in the database, so it outlasts a restart of the daemon; revoking a device, or pairing it anew, takes it off too.
 - `continued` lists the conversations that were open in a terminal at the Mac and went on on a device in the last 5 minutes ([02-agent-adapters](02-agent-adapters.md#closing-a-terminal-for-a-device)), each with an `id`, `title?`, `device` and `at` (ms), and those opened in a terminal while a turn of a device ran, with `opened`: the terminal doesn't have that turn. The app posts a notification for each it hasn't seen.
-- `installed_plugins` lists denrei's agent plugins that are still installed, with the shell commands that uninstall each ([02-agent-adapters](02-agent-adapters.md#the-agent-plugins)). While there is one, the menu has **denrei's Plugins Aren't Needed Anymore…**, which shows the commands.
+- `installed_plugins` lists Denrei's agent plugins that are still installed, with the shell commands that uninstall each ([02-agent-adapters](02-agent-adapters.md#the-agent-plugins)). While there is one, the menu has **Denrei's Plugins Aren't Needed Anymore…**, which shows the commands.
 - `relay` is the relay connection's state: `connected` with `since` (Unix seconds), `connecting` with the `reason` the last try ended, if any, or `off` with a `reason`: `local network only`, `no relay gateway` (none given) or `this Mac has no host keys`.
 - `internet.enabled` is false, with one of the same reasons, when there is no relay.
 - `internet.attempts` counts the attempts open, and `internet.pairing` says whether devices may pair over the internet path.
-- `internet.no_address` is `true` when the latest answer the daemon gathered had no candidate (no STUN reply and no router mapping), absent otherwise. On a Mac, Local Network access for denrei for Mac is the usual cause. While the relay is connected, the menu then says so and offers to open Privacy & Security.
+- `internet.no_address` is `true` when the latest answer the daemon gathered had no candidate (no STUN reply and no router mapping), absent otherwise. On a Mac, Local Network access for Denrei for Mac is the usual cause. While the relay is connected, the menu then says so and offers to open Privacy & Security.
 - `internet.last` is the last attempt (`null` before the first). Its `result` is `connected` (its data channel opened), `failed` or `rejected`. The last two carry a `reason`: a `closed` reason of `denrei-rtc` ([04-transport](04-transport.md#denrei-rtc)), a rejection code, or a local one.
 - `denrei status` shows the relay and the internet path; `denrei doctor` checks the internet path and its last attempt.
 
@@ -173,7 +173,7 @@ CREATE TABLE sessions (
   agent_session_id    TEXT NOT NULL,       -- the agent's own id
   cwd                 TEXT NOT NULL,
   label               TEXT,                -- user-chosen short name (also used on the lock screen)
-  surface             TEXT NOT NULL,       -- launched (terminal | desktop: sessions denrei up to 0.1.4 followed)
+  surface             TEXT NOT NULL,       -- launched (terminal | desktop: sessions Denrei up to 0.1.4 followed)
   status              TEXT NOT NULL,       -- active | closed
   rc                  INTEGER NOT NULL,    -- 1 = on
   rc_epoch            INTEGER NOT NULL,    -- +1 on each rc on
@@ -184,7 +184,7 @@ CREATE TABLE sessions (
   turn_origin         TEXT,                -- pc | device
   turn_prompt_id      TEXT,                -- unused (NULL)
   delivery_command_id TEXT,                -- instruction handed over that nothing showed the agent received yet
-  stop_requested      INTEGER NOT NULL DEFAULT 0,  -- only read, as set by denrei up to 0.1.4
+  stop_requested      INTEGER NOT NULL DEFAULT 0,  -- only read, as set by Denrei up to 0.1.4
   approval_seq        INTEGER NOT NULL DEFAULT 0,  -- the latest approval number n
   created_by          TEXT NOT NULL,       -- pc | device
   created_at          INTEGER NOT NULL,
@@ -426,7 +426,7 @@ daemon/                  Rust workspace
   crates/denrei/         the denrei binary (daemon, CLI)
   vendor/                vendored str0m crates
 gateway/                 the gateway: Cloudflare Worker (TypeScript, cf CLI; modes.ts names each mode's Worker)
-mac/                     denrei for Mac: Xcode project (XcodeGen), bundles the denrei binary
+mac/                     Denrei for Mac: Xcode project (XcodeGen), bundles the denrei binary
   DenreiMac/             the app
   DenreiControl/         Swift package: the control socket client
   homebrew/              the Homebrew cask's template

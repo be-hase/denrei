@@ -361,7 +361,7 @@ fn a_release_waits_for_the_turn_or_interrupts_it() {
     assert_eq!(
         r.message
             .as_deref()
-            .map(|m| m.starts_with("denrei lets go")),
+            .map(|m| m.starts_with("Denrei lets go")),
         Some(true)
     );
     assert_eq!(r.data.as_ref().unwrap().get("attach_hint"), None);

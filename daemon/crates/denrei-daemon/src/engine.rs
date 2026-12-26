@@ -27,7 +27,7 @@ use crate::transcript;
 use crate::util::{now_ms, truncate_chars};
 
 pub const STOP_REASON: &str =
-    "Stopped from denrei. Do not use more tools; report the current state and finish.";
+    "Stopped from Denrei. Do not use more tools; report the current state and finish.";
 /// What the list of an instruction's images starts with, after its text.
 pub const ATTACHED: &str = "\n\n[denrei] Attached images";
 const MAX_EVENT_TEXT: usize = 64 * 1024;
@@ -4086,8 +4086,8 @@ impl Engine {
             Decision::Deny => PermOutcome::Deny {
                 message: reason
                     .clone()
-                    .map(|r| format!("Denied from denrei: {r}"))
-                    .unwrap_or_else(|| "Denied from denrei.".into()),
+                    .map(|r| format!("Denied from Denrei: {r}"))
+                    .unwrap_or_else(|| "Denied from Denrei.".into()),
             },
         };
         // What was applied: a session-wide allow with no rule to add is an allow-once.

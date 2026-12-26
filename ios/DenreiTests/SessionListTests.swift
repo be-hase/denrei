@@ -79,7 +79,7 @@ struct SessionListTests {
         for surface in ["terminal", "desktop"] {
             let on = try session(#""surface":"\#(surface)","rc":true,"status":"active","turn":"running""#)
             #expect(on.actions(in: host) == [.disconnect, .rename])
-            #expect(on.disconnectMessage(in: host).contains(String(localized: "Its agent keeps running at the Mac. To continue on this device later, close the session at the Mac, update denrei for Mac, and resume it here.")))
+            #expect(on.disconnectMessage(in: host).contains(String(localized: "Its agent keeps running at the Mac. To continue on this device later, close the session at the Mac, update Denrei for Mac, and resume it here.")))
             // Off: its agent may have it open there still.
             let off = try session(#""surface":"\#(surface)","rc":false,"status":"active","turn":"idle""#)
             #expect(off.actions(in: host) == [.rename] && off.maybeOpenAtMac)
@@ -87,7 +87,7 @@ struct SessionListTests {
             // Closed at the Mac: resumed once the Mac is updated.
             let closed = try session(#""surface":"\#(surface)","rc":false,"status":"closed","turn":"idle""#)
             #expect(closed.actions(in: host) == [.rename] && !closed.maybeOpenAtMac)
-            #expect(closed.endedText(in: host) == String(localized: "This session has ended. Update denrei for Mac to resume it here."))
+            #expect(closed.endedText(in: host) == String(localized: "This session has ended. Update Denrei for Mac to resume it here."))
         }
         // One it started from the app: End, also while its agent may still run after it.
         let launched = try session(#""surface":"launched","rc":true,"status":"active","turn":"idle""#, launch: #""attach_hint":"claude attach 6f1e""#)

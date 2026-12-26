@@ -90,7 +90,7 @@ impl Conversation {
                 Some("other") => "open in another program at this Mac".into(),
                 _ => "open in a terminal at this Mac".into(),
             },
-            ("leftover", _) => "held by a Claude Code process from before denrei restarted".into(),
+            ("leftover", _) => "held by a Claude Code process from before Denrei restarted".into(),
             ("shared", true) => "running a turn; opens here beside it".into(),
             ("shared", false) => "opens here at any time".into(),
             (other, _) => other.to_owned(),
@@ -131,7 +131,7 @@ pub fn short_ids(list: &[Conversation]) -> Vec<String> {
 pub fn render(list: &[Conversation], home: Option<&str>, numbered: bool) -> String {
     if list.is_empty() {
         return "No conversations from your devices: one a device starts or resumes is listed \
-                here while denrei runs it.\n"
+                here while Denrei runs it.\n"
             .into();
     }
     let mut out = String::from("Conversations from your devices, newest first:\n\n");
@@ -265,7 +265,7 @@ pub fn run(
         anyhow::bail!(
             "{}",
             message.unwrap_or_else(
-                || "this denrei daemon doesn't list conversations; update it".into()
+                || "this Denrei daemon doesn't list conversations; update it".into()
             )
         );
     };
@@ -299,14 +299,14 @@ pub fn run(
     };
     let Some(want) = c.args() else {
         anyhow::bail!(
-            "denrei doesn't know how to open a conversation of {}",
+            "Denrei doesn't know how to open a conversation of {}",
             c.agent
         );
     };
     // Found before anything is let go of.
     let Some(program) = agent_program(&c) else {
         eprintln!(
-            "denrei: {} isn't found: set launch.{} in denrei's config, or put it on PATH",
+            "denrei: {} isn't found: set launch.{} in Denrei's config, or put it on PATH",
             c.agent, c.agent
         );
         return Ok(Err(ExitCode::FAILURE));
@@ -336,7 +336,7 @@ pub fn run(
             "free" => {
                 if r.args != want || !Path::new(&r.cwd).is_absolute() {
                     anyhow::bail!(
-                        "the daemon's command for the conversation isn't what denrei runs"
+                        "the daemon's command for the conversation isn't what Denrei runs"
                     );
                 }
                 let opening = Opening {

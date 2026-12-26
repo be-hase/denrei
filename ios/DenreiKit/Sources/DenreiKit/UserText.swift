@@ -42,9 +42,9 @@ extension ConnectionError: LocalizedError {
         case .noAnswer: String(localized: "The Mac didn't answer over the internet.", bundle: .module)
         case .noDirectPath: String(localized: "This network can't connect directly to the Mac.", bundle: .module)
         case .relay(let error): error.errorDescription
-        case .outdated(.app): String(localized: "Update denrei on this iPhone.", bundle: .module)
-        case .outdated(.mac(let name?)): String(localized: "Update denrei for Mac on \(name).", bundle: .module)
-        case .outdated(.mac(nil)): String(localized: "Update denrei for Mac.", bundle: .module)
+        case .outdated(.app): String(localized: "Update Denrei on this iPhone.", bundle: .module)
+        case .outdated(.mac(let name?)): String(localized: "Update Denrei for Mac on \(name).", bundle: .module)
+        case .outdated(.mac(nil)): String(localized: "Update Denrei for Mac.", bundle: .module)
         case .macRefused(let why): String(localized: "The Mac refused: \(why.userText)", bundle: .module)
         case .hubUnreachable(let hub, let mac):
             String(localized: "\(hub) couldn't reach \(mac). Connect to \(mac) on its network once, so the app learns its address.", bundle: .module)
@@ -59,7 +59,7 @@ extension ConnectionError: LocalizedError {
     public static func reason(_ why: String) -> String {
         switch why {
         case LocalBrowser.deniedMessage:
-            String(localized: "local network access is off for denrei", bundle: .module)
+            String(localized: "local network access is off for Denrei", bundle: .module)
         case Reason.busy: String(localized: "the Mac is busy with other connections", bundle: .module)
         case Reason.revoked: String(localized: "this device was removed at the Mac", bundle: .module)
         case Reason.codeClosed:
@@ -100,8 +100,8 @@ extension ConnectionError: LocalizedError {
     /// sent it: its text is never shown as it came.
     public static func refusalReason(_ why: String) -> String? {
         switch outdated(abort: why) {
-        case .app?: return String(localized: "this iPhone's denrei is too old", bundle: .module)
-        case .mac?: return String(localized: "denrei for Mac is too old", bundle: .module)
+        case .app?: return String(localized: "this iPhone's Denrei is too old", bundle: .module)
+        case .mac?: return String(localized: "Denrei for Mac is too old", bundle: .module)
         case nil: break
         }
         return switch why {
@@ -141,7 +141,7 @@ extension RelayError: LocalizedError {
         switch self {
         case .badURL: String(localized: "The gateway's URL isn't valid.", bundle: .module)
         case .offline:
-            String(localized: "The Mac isn't reachable over the internet. Check that denrei for Mac is running and the Mac is awake.", bundle: .module)
+            String(localized: "The Mac isn't reachable over the internet. Check that Denrei for Mac is running and the Mac is awake.", bundle: .module)
         case .noReply: String(localized: "The Mac didn't reply in time.", bundle: .module)
         case .replayed: String(localized: "The gateway refused a repeated request.", bundle: .module)
         case .rateLimited(let after):
@@ -163,9 +163,9 @@ extension RelayError: LocalizedError {
 extension PairingLink.ParseError: LocalizedError {
     public var errorDescription: String? {
         switch self {
-        case .notAPairingLink: String(localized: "This is not a denrei pairing link.", bundle: .module)
+        case .notAPairingLink: String(localized: "This is not a Denrei pairing link.", bundle: .module)
         case .unsupportedVersion:
-            String(localized: "This pairing link is for a newer version of denrei. Update the app.", bundle: .module)
+            String(localized: "This pairing link is for a newer version of Denrei. Update the app.", bundle: .module)
         case .missing, .invalid, .hostMismatch:
             String(localized: "This pairing link is damaged. Copy it again, or scan the QR code.", bundle: .module)
         }
@@ -299,10 +299,10 @@ public struct MacText: Hashable, Sendable {
         case "background_stopped_by_restart":
             guard let what = string("what") else { return nil }
             return LocalizedStringResource(
-                "denrei on the Mac restarted, which stopped what ran in the background: \(what)", bundle: kit)
+                "Denrei on the Mac restarted, which stopped what ran in the background: \(what)", bundle: kit)
         case "launches_full":
             guard let n = count("running") else { return nil }
-            return LocalizedStringResource("denrei keeps \(n) sessions at most; end one first", bundle: kit)
+            return LocalizedStringResource("Denrei keeps \(n) sessions at most; end one first", bundle: kit)
         case "command_not_found":
             guard let agent = string("agent"), ["claude", "codex"].contains(agent) else { return nil }
             return LocalizedStringResource("the \(agent) command wasn't found", bundle: kit)
@@ -340,11 +340,11 @@ public struct MacText: Hashable, Sendable {
             return LocalizedStringResource("Approval needed at the Mac (\(why)): \(summary)", bundle: kit)
         case "launch_stopped":
             guard let what = string("agent").flatMap(started) else { return nil }
-            return LocalizedStringResource("denrei stopped \(what) this launch started.", bundle: kit)
+            return LocalizedStringResource("Denrei stopped \(what) this launch started.", bundle: kit)
         case "launch_stop_failed":
             guard let what = string("agent").flatMap(started), let why = reason() else { return nil }
             return LocalizedStringResource(
-                "denrei couldn't stop \(what) this launch started (\(why)). End tries again; it can also be ended at the Mac.",
+                "Denrei couldn't stop \(what) this launch started (\(why)). End tries again; it can also be ended at the Mac.",
                 bundle: kit)
         case "claude_settings_kept":
             guard let why = reason() else { return nil }
@@ -363,15 +363,15 @@ public struct MacText: Hashable, Sendable {
                 : LocalizedStringResource("A request devices can't show waits at the Mac (\(why)): \(summary)", bundle: kit)
         // Sent by daemons that told devices when they let go of a conversation.
         case "let_go":
-            return LocalizedStringResource("denrei let go of the conversation; you can continue it at the Mac", bundle: kit)
+            return LocalizedStringResource("Denrei let go of the conversation; you can continue it at the Mac", bundle: kit)
         case "released":
             guard let hint = string("hint") else { return nil }
             return LocalizedStringResource(
-                "denrei let go of the conversation; continue it at the Mac with \(hint)", bundle: kit)
+                "Denrei let go of the conversation; continue it at the Mac with \(hint)", bundle: kit)
         case "claude_too_old":
             guard let version = string("version"), let minimum = string("minimum") else { return nil }
             return LocalizedStringResource(
-                "Claude Code \(version) is older than \(minimum), the oldest denrei runs; update Claude Code",
+                "Claude Code \(version) is older than \(minimum), the oldest Denrei runs; update Claude Code",
                 bundle: kit)
         case "dir_changed":
             guard let path = string("path") else { return nil }
@@ -381,7 +381,7 @@ public struct MacText: Hashable, Sendable {
         case "leftover_running":
             guard let pid = string("pid") else { return nil }
             return LocalizedStringResource(
-                "a Claude Code process denrei ran before it restarted may still run this conversation (pid \(pid)), and denrei couldn't end it; end it at the Mac, then send again",
+                "a Claude Code process Denrei ran before it restarted may still run this conversation (pid \(pid)), and Denrei couldn't end it; end it at the Mac, then send again",
                 bundle: kit)
         case "records_unreadable":
             return LocalizedStringResource(
@@ -409,16 +409,16 @@ public struct MacText: Hashable, Sendable {
         case "codex_too_old":
             guard let version = string("version"), let minimum = string("minimum") else { return nil }
             return LocalizedStringResource(
-                "Codex \(version) is older than \(minimum), the oldest denrei runs; update Codex", bundle: kit)
+                "Codex \(version) is older than \(minimum), the oldest Denrei runs; update Codex", bundle: kit)
         case "codex_not_started":
             guard let why = reason() else { return nil }
             return LocalizedStringResource(
-                "denrei couldn't open the Codex thread (\(why)); send the instruction again to try once more",
+                "Denrei couldn't open the Codex thread (\(why)); send the instruction again to try once more",
                 bundle: kit)
         case "codex_exited":
             guard let why = reason() else { return nil }
             return LocalizedStringResource(
-                "denrei lost the Codex thread (\(why)). The next instruction opens it again.", bundle: kit)
+                "Denrei lost the Codex thread (\(why)). The next instruction opens it again.", bundle: kit)
         case "codex_turn_refused":
             guard let why = reason() else { return nil }
             return LocalizedStringResource("Codex didn't start the turn (\(why))", bundle: kit)
@@ -428,25 +428,25 @@ public struct MacText: Hashable, Sendable {
         case "codex_unsure_work":
             guard let what = string("what") else { return nil }
             return LocalizedStringResource(
-                "Still running, and maybe started at the Mac, so denrei left it: \(what). End again to end it too.",
+                "Still running, and maybe started at the Mac, so Denrei left it: \(what). End again to end it too.",
                 bundle: kit)
         case "codex_work_left":
             guard let why = reason() else { return nil }
             return LocalizedStringResource(
-                "Codex stopped the turn, but denrei couldn't end the command it was waiting for (\(why)). Background Tasks shows what still runs.",
+                "Codex stopped the turn, but Denrei couldn't end the command it was waiting for (\(why)). Background Tasks shows what still runs.",
                 bundle: kit)
         case "codex_unshown_request":
             guard let method = string("method") else { return nil }
             return LocalizedStringResource(
-                "Codex asked for something denrei can't show (\(method)); answer it at the Mac", bundle: kit)
+                "Codex asked for something Denrei can't show (\(method)); answer it at the Mac", bundle: kit)
         case "codex_unshown_declined":
             guard let method = string("method") else { return nil }
             return LocalizedStringResource(
-                "Codex asked for something denrei can't show in full (\(method)), so denrei declined it", bundle: kit)
+                "Codex asked for something Denrei can't show in full (\(method)), so Denrei declined it", bundle: kit)
         case "codex_left_to_mac":
             guard let method = string("method") else { return nil }
             return LocalizedStringResource(
-                "Codex asked for something (\(method)) in a turn that may be the Mac's, so denrei left it to the Mac; answer it there",
+                "Codex asked for something (\(method)) in a turn that may be the Mac's, so Denrei left it to the Mac; answer it there",
                 bundle: kit)
         case "codex_settings_kept":
             guard let why = reason() else { return nil }
@@ -455,7 +455,7 @@ public struct MacText: Hashable, Sendable {
         case "claude_not_resumed":
             guard let why = reason(), let hint = string("hint") else { return nil }
             return LocalizedStringResource(
-                "denrei didn't resume Claude Code (\(why)). The next instruction tries again; it can also be continued at the Mac with \(hint).",
+                "Denrei didn't resume Claude Code (\(why)). The next instruction tries again; it can also be continued at the Mac with \(hint).",
                 bundle: kit)
         case "claude_resume_stopped":
             guard let why = reason(), let hint = string("hint") else { return nil }
@@ -526,7 +526,7 @@ public struct MacText: Hashable, Sendable {
         case "profile_disabled": String(localized: "runs with its permission profile disabled", bundle: .module)
         case "unrestricted_files": String(localized: "has unrestricted file-system access", bundle: .module)
         case "writes_anywhere": String(localized: "can write anywhere on the disk", bundle: .module)
-        case "unclassified_rule": String(localized: "has a writable file-system rule denrei can't classify", bundle: .module)
+        case "unclassified_rule": String(localized: "has a writable file-system rule Denrei can't classify", bundle: .module)
         default: nil
         }
     }
@@ -558,7 +558,7 @@ public struct MacText: Hashable, Sendable {
         // A conversation the daemon runs, let go or open at the Mac.
         case "busy_releasing":
             LocalizedStringResource(
-                "denrei lets go of this conversation when its turn ends; send it again once the conversation is free",
+                "Denrei lets go of this conversation when its turn ends; send it again once the conversation is free",
                 bundle: kit)
         case "open_at_mac":
             LocalizedStringResource("the conversation is open at the Mac; close it there, then send again", bundle: kit)
@@ -566,14 +566,14 @@ public struct MacText: Hashable, Sendable {
             LocalizedStringResource("the conversation was cleared, and goes on as a new session", bundle: kit)
         case "ran_in_background":
             LocalizedStringResource(
-                "it ran as a background session, which denrei doesn't drive; resume the conversation to go on",
+                "it ran as a background session, which Denrei doesn't drive; resume the conversation to go on",
                 bundle: kit)
         case "ran_with_exec":
             LocalizedStringResource(
-                "it ran with codex exec, which denrei doesn't drive; resume the conversation to go on", bundle: kit)
+                "it ran with codex exec, which Denrei doesn't drive; resume the conversation to go on", bundle: kit)
         case "started_at_mac":
             LocalizedStringResource(
-                "it was started at the Mac, where denrei doesn't drive it; close it there if it is still open, then resume the conversation to go on",
+                "it was started at the Mac, where Denrei doesn't drive it; close it there if it is still open, then resume the conversation to go on",
                 bundle: kit)
         case "ended_at_mac": LocalizedStringResource("ended at the Mac with denrei end", bundle: kit)
         case "codex_open_in_app":
@@ -599,10 +599,10 @@ public struct MacText: Hashable, Sendable {
         case "codex_still_runs":
             LocalizedStringResource("Codex still runs what the session started", bundle: kit)
         case "session_ending":
-            LocalizedStringResource("denrei is ending this session", bundle: kit)
+            LocalizedStringResource("Denrei is ending this session", bundle: kit)
         case "codex_unsure_turn":
             LocalizedStringResource(
-                "A turn runs in this conversation that may have been started at the Mac, so denrei left it. End again to end it too.",
+                "A turn runs in this conversation that may have been started at the Mac, so Denrei left it. End again to end it too.",
                 bundle: kit)
         // Background tasks.
         case "task_unknown": LocalizedStringResource("the Mac doesn't know this task any more", bundle: kit)
@@ -650,13 +650,13 @@ public struct MacText: Hashable, Sendable {
             LocalizedStringResource("the session didn't come back within 2 minutes", bundle: kit)
         case "session_moved": LocalizedStringResource("the session's directory changed", bundle: kit)
         // Settings refused.
-        case "bad_model": LocalizedStringResource("not a model name denrei accepts", bundle: kit)
+        case "bad_model": LocalizedStringResource("not a model name Denrei accepts", bundle: kit)
         case "bad_effort": LocalizedStringResource("not an effort level this agent takes", bundle: kit)
-        case "bad_mode": LocalizedStringResource("not a permission mode denrei offers", bundle: kit)
+        case "bad_mode": LocalizedStringResource("not a permission mode Denrei offers", bundle: kit)
         case "codex_no_mode":
             LocalizedStringResource("Codex sessions have no permission mode here", bundle: kit)
         case "unsafe_mode_refused":
-            LocalizedStringResource("denrei doesn't run sessions that bypass permission prompts", bundle: kit)
+            LocalizedStringResource("Denrei doesn't run sessions that bypass permission prompts", bundle: kit)
         case "codex_no_default":
             LocalizedStringResource(
                 "Codex can't take a running session back to its default model, effort or permission mode; choose one", bundle: kit)
@@ -744,14 +744,14 @@ public struct MacText: Hashable, Sendable {
                 bundle: kit)
         case "releasing":
             LocalizedStringResource(
-                "denrei is letting go of the conversation; continue it at the Mac once it says it has", bundle: kit)
+                "Denrei is letting go of the conversation; continue it at the Mac once it says it has", bundle: kit)
         case "release_after_turn":
             LocalizedStringResource(
-                "denrei lets go of the conversation when this turn ends; continue it at the Mac once it says it has",
+                "Denrei lets go of the conversation when this turn ends; continue it at the Mac once it says it has",
                 bundle: kit)
         case "unsafe_start":
             LocalizedStringResource(
-                "Claude Code ran in a permission mode denrei doesn't allow (bypassPermissions), so denrei ended it",
+                "Claude Code ran in a permission mode Denrei doesn't allow (bypassPermissions), so Denrei ended it",
                 bundle: kit)
         case "no_answer": LocalizedStringResource("Claude Code didn't answer", bundle: kit)
         case "file_changed_denied":
@@ -806,23 +806,23 @@ public struct MacText: Hashable, Sendable {
         case "images_busy":
             LocalizedStringResource("the Mac is busy with other images; try again", bundle: kit)
         case "db_unwritable":
-            LocalizedStringResource("the denrei daemon can't write its database", bundle: kit)
+            LocalizedStringResource("the Denrei daemon can't write its database", bundle: kit)
         case "db_unreadable":
-            LocalizedStringResource("the denrei daemon can't read its database", bundle: kit)
-        case "daemon_stopping": LocalizedStringResource("the denrei daemon is stopping", bundle: kit)
+            LocalizedStringResource("the Denrei daemon can't read its database", bundle: kit)
+        case "daemon_stopping": LocalizedStringResource("the Denrei daemon is stopping", bundle: kit)
         case "command_unfinished":
-            LocalizedStringResource("the denrei daemon couldn't finish the command", bundle: kit)
+            LocalizedStringResource("the Denrei daemon couldn't finish the command", bundle: kit)
         case "attachments_unwritable":
-            LocalizedStringResource("the denrei daemon can't store attachments", bundle: kit)
+            LocalizedStringResource("the Denrei daemon can't store attachments", bundle: kit)
         case "upload_unwritten":
-            LocalizedStringResource("the denrei daemon couldn't write the upload", bundle: kit)
+            LocalizedStringResource("the Denrei daemon couldn't write the upload", bundle: kit)
         case "upload_unread":
-            LocalizedStringResource("the denrei daemon couldn't read the upload", bundle: kit)
+            LocalizedStringResource("the Denrei daemon couldn't read the upload", bundle: kit)
         case "result_too_large": LocalizedStringResource("the result is too large to send", bundle: kit)
         // Why an instruction wasn't delivered.
         case "reconnected": LocalizedStringResource("the session was reconnected", bundle: kit)
         case "turn_stopped": LocalizedStringResource("the turn was stopped", bundle: kit)
-        case "daemon_restarted": LocalizedStringResource("the denrei daemon restarted", bundle: kit)
+        case "daemon_restarted": LocalizedStringResource("the Denrei daemon restarted", bundle: kit)
         case "not_continued":
             LocalizedStringResource("Codex ended the turn without going on with it (another hook may have stopped it); send it again if needed", bundle: kit)
         case "sender_revoked": LocalizedStringResource("the device that sent it was revoked", bundle: kit)
@@ -839,17 +839,17 @@ public struct MacText: Hashable, Sendable {
         case "launch_sandbox_unverified": LocalizedStringResource("the session's sandbox can't be verified", bundle: kit)
         case "launch_approval_unknown":
             LocalizedStringResource(
-                "the session's approval policy isn't one denrei knows; choose a permission mode to go on", bundle: kit)
+                "the session's approval policy isn't one Denrei knows; choose a permission mode to go on", bundle: kit)
         case "launch_writes_outside":
             LocalizedStringResource(
                 "the session's sandbox lets it write outside its directory; choose a permission mode to go on", bundle: kit)
         case "launch_profile_outside":
             LocalizedStringResource(
-                "your Codex permission profile lets a session write outside its directory, which denrei doesn't run",
+                "your Codex permission profile lets a session write outside its directory, which Denrei doesn't run",
                 bundle: kit)
         case "launch_permissions_unkept":
             LocalizedStringResource(
-                "the conversation was given permissions at the Mac that denrei can't keep; choose your usual ones for it there",
+                "the conversation was given permissions at the Mac that Denrei can't keep; choose your usual ones for it there",
                 bundle: kit)
         case "compact_settings_changed":
             LocalizedStringResource("the thread's settings changed before /compact", bundle: kit)
@@ -884,7 +884,7 @@ public struct MacText: Hashable, Sendable {
         case "claude_turn_running": LocalizedStringResource("a turn is running in it", bundle: kit)
         case "claude_open_at_mac": LocalizedStringResource("it is open in a terminal at the Mac", bundle: kit)
         case "claude_state_unknown":
-            LocalizedStringResource("denrei couldn't tell whether it is idle", bundle: kit)
+            LocalizedStringResource("Denrei couldn't tell whether it is idle", bundle: kit)
         case "claude_may_be_asking":
             LocalizedStringResource("it may be waiting at the Mac for a permission or an answer", bundle: kit)
         // Pairing.
@@ -913,7 +913,7 @@ public struct MacText: Hashable, Sendable {
         case "it_failed": LocalizedStringResource("it failed", bundle: kit)
         case "claude_background_running":
             LocalizedStringResource("a background task it started is still running", bundle: kit)
-        case "claude_stopped_elsewhere": LocalizedStringResource("it was stopped outside denrei", bundle: kit)
+        case "claude_stopped_elsewhere": LocalizedStringResource("it was stopped outside Denrei", bundle: kit)
         case "command_slow": LocalizedStringResource("it didn't finish in time", bundle: kit)
         case "nothing_said": LocalizedStringResource("it said nothing", bundle: kit)
         // Pairing (cont.).
@@ -923,12 +923,12 @@ public struct MacText: Hashable, Sendable {
         case "bad_confirmation":
             LocalizedStringResource("the device sent something other than its confirmation", bundle: kit)
         // Versions.
-        case "app_too_old": LocalizedStringResource("denrei on this device is too old for this Mac; update it", bundle: kit)
+        case "app_too_old": LocalizedStringResource("Denrei on this device is too old for this Mac; update it", bundle: kit)
         case "mac_too_old":
             LocalizedStringResource(
-                "denrei for Mac on this Mac is too old for denrei on this device; update denrei for Mac", bundle: kit)
+                "Denrei for Mac on this Mac is too old for Denrei on this device; update Denrei for Mac", bundle: kit)
         case "unknown_command":
-            LocalizedStringResource("denrei for Mac on this Mac doesn't know this command; update denrei for Mac", bundle: kit)
+            LocalizedStringResource("Denrei for Mac on this Mac doesn't know this command; update Denrei for Mac", bundle: kit)
         // Notices.
         case "stopped": LocalizedStringResource("Stopped.", bundle: kit)
         case "event_withheld":
@@ -939,7 +939,7 @@ public struct MacText: Hashable, Sendable {
             LocalizedStringResource("The new settings apply once the conversation goes on here.", bundle: kit)
         case "schedule_waits":
             LocalizedStringResource(
-                "denrei on the Mac restarted. What is scheduled in this conversation runs again once you send something.",
+                "Denrei on the Mac restarted. What is scheduled in this conversation runs again once you send something.",
                 bundle: kit)
         case "opened_at_mac_waits":
             LocalizedStringResource(
@@ -958,7 +958,7 @@ public struct MacText: Hashable, Sendable {
         case "mac_changed":
             LocalizedStringResource("another session at the Mac has this conversation open now", bundle: kit)
         case "mac_not_closable":
-            LocalizedStringResource("denrei can't close this session at the Mac; close it there", bundle: kit)
+            LocalizedStringResource("Denrei can't close this session at the Mac; close it there", bundle: kit)
         case "mac_suspended":
             LocalizedStringResource(
                 "the session at the Mac is suspended (Ctrl-Z); bring it back with fg and close it there", bundle: kit)
@@ -976,10 +976,10 @@ public struct MacText: Hashable, Sendable {
         // Sent by daemons that refused instructions while a conversation was open at the Mac.
         case "opened_at_mac":
             LocalizedStringResource(
-                "The conversation was opened at the Mac. denrei lets go of it when this turn ends, and refuses instructions from devices until it is closed there.",
+                "The conversation was opened at the Mac. Denrei lets go of it when this turn ends, and refuses instructions from devices until it is closed there.",
                 bundle: kit)
         case "turn_interrupted":
-            LocalizedStringResource("The turn was interrupted: the denrei daemon restarted.", bundle: kit)
+            LocalizedStringResource("The turn was interrupted: the Denrei daemon restarted.", bundle: kit)
         case "codex_settings_changed": LocalizedStringResource("The new settings apply from Codex's next turn.", bundle: kit)
         case "compacted_plain": LocalizedStringResource("Compacted the conversation.", bundle: kit)
         case "earlier_turns_left_out": LocalizedStringResource("Earlier turns at the Mac aren't shown here.", bundle: kit)

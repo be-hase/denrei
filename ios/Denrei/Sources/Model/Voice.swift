@@ -420,7 +420,7 @@ enum VoiceError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .noMicrophone: String(localized: "denrei may not use the microphone. Allow it in Settings.")
+        case .noMicrophone: String(localized: "Denrei may not use the microphone. Allow it in Settings.")
         case .unavailable: String(localized: "Speech recognition isn't available on this device.")
         case .language(let id):
             String(localized: "Speech recognition doesn't support \(Locale.current.localizedString(forIdentifier: id) ?? id) on this device.")

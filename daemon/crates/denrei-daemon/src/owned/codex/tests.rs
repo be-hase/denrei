@@ -3430,7 +3430,7 @@ async fn a_turn_an_unanswered_start_began_is_told_and_its_requests_go_on() {
         tokio::time::sleep(Duration::from_millis(50)).await;
         let notes = notices(&drain(&mut events), "approval.unshown");
         let said = match client {
-            Some("ours") => "so denrei declined it",
+            Some("ours") => "so Denrei declined it",
             None => "may be the Mac's",
             _ => "answer it at the Mac",
         };
@@ -6562,7 +6562,7 @@ async fn end_leaves_what_may_be_the_macs_until_it_is_asked_again() {
     assert_eq!(
         notices(&evs, "launch.stop_failed"),
         [
-            "Still running, and maybe started at the Mac, so denrei left it: `npm run dev`. \
+            "Still running, and maybe started at the Mac, so Denrei left it: `npm run dev`. \
              End again to end it too."
         ]
     );

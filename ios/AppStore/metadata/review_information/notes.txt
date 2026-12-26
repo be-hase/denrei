@@ -1,9 +1,9 @@
-denrei is a companion app. It controls Claude Code and Codex, coding agents that the user runs on their own Mac, through denrei for Mac, a free menu bar app (notarized, from https://github.com/be-hase/denrei/releases). The app has no accounts, no sign-in and no in-app purchases. The iPhone connects to the paired Mac directly; over the internet, our gateway relays only short end-to-end encrypted messages: the ones that set the connection up, pair a device and unpair it. The app sends and receives no push notifications.
+Denrei is a companion app. It controls Claude Code and Codex, coding agents that the user runs on their own Mac, through Denrei for Mac, a free menu bar app (notarized, from https://github.com/be-hase/denrei/releases). The app has no accounts, no sign-in and no in-app purchases. The iPhone connects to the paired Mac directly; over the internet, our gateway relays only short end-to-end encrypted messages: the ones that set the connection up, pair a device and unpair it. The app sends and receives no push notifications.
 
 A video of the app in use is attached: pairing, starting a session, approving what the agent asks, reading its reply and sending the next instruction.
 
 To try it yourself, you need a Mac with macOS 26 or later and Claude Code (2.1.354 or later), installed and signed in. Codex (0.179.0 or later) works the same way.
-1. Install denrei for Mac (brew install --cask be-hase/tap/denrei, or the zip from the link above) and open it. It appears in the menu bar. Allow access to the local network when macOS asks.
+1. Install Denrei for Mac (brew install --cask be-hase/tap/denrei, or the zip from the link above) and open it. It appears in the menu bar. Allow access to the local network when macOS asks.
 2. In a terminal, go to a project directory (a new folder in the home folder, such as ~/my-app), run claude, accept its question about trusting the folder, send it a message, and quit it with /exit. The app lists the directories where Claude Code has been used on the Mac, so this puts the directory on the list. Nothing is installed in Claude Code.
 3. With the iPhone and the Mac on the same Wi-Fi, choose Pair a New Device… in the menu bar app. In the iOS app, tap Pair a Mac, scan the QR code, and allow access to the local network. Check that the six words are the same on both, then tap Words match on the iPhone and click Words Match on the Mac.
 4. In the app, open the Mac and tap +. Pick Claude Code and the directory from step 2, write an instruction such as "Create a file hello.txt that says hello", and tap Launch. The session opens. When Claude Code asks to write the file, the app shows the request with buttons to deny or allow it. Nothing is sent as a notification: what waits for the user shows in the app and in its widget.
@@ -19,4 +19,4 @@ Permissions:
 
 Encryption: the app uses standard algorithms only (CryptoKit, and DTLS for a WebRTC data channel), for its own end-to-end encrypted communication with the user's Mac.
 
-denrei is open source: https://github.com/be-hase/denrei. It is an independent project, not affiliated with Anthropic or OpenAI.
+Denrei is open source: https://github.com/be-hase/denrei. It is an independent project, not affiliated with Anthropic or OpenAI.

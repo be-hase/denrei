@@ -6,13 +6,13 @@ import Foundation
 extension ControlError: LocalizedError, CustomStringConvertible {
     public var description: String {
         switch self {
-        case .notRunning: "the denrei daemon is not running"
+        case .notRunning: "the Denrei daemon is not running"
         case .otherUser: "the control socket is served by another user"
-        case .unsupported(let what): "this denrei daemon doesn't support \(what) yet"
-        case .closed: "the denrei daemon closed the connection"
-        case .daemonChanged: "a different denrei daemon answered"
-        case .timedOut: "the denrei daemon didn't answer in time"
-        case .badReply(let why): "the denrei daemon sent a reply the app can't read: \(why)"
+        case .unsupported(let what): "this Denrei daemon doesn't support \(what) yet"
+        case .closed: "the Denrei daemon closed the connection"
+        case .daemonChanged: "a different Denrei daemon answered"
+        case .timedOut: "the Denrei daemon didn't answer in time"
+        case .badReply(let why): "the Denrei daemon sent a reply the app can't read: \(why)"
         case .failed(let message): message
         case .pathTooLong(let path): "the control socket path is too long: \(path)"
         case .system(let code): String(cString: strerror(code))
@@ -22,15 +22,15 @@ extension ControlError: LocalizedError, CustomStringConvertible {
 
     public var errorDescription: String? {
         switch self {
-        case .notRunning: String(localized: "The denrei daemon is not running.", bundle: .module)
+        case .notRunning: String(localized: "The Denrei daemon is not running.", bundle: .module)
         case .otherUser: String(localized: "The control socket is served by another user.", bundle: .module)
         case .unsupported(let what):
-            String(localized: "This denrei daemon doesn't support \(what) yet.", bundle: .module)
-        case .closed: String(localized: "The denrei daemon closed the connection.", bundle: .module)
-        case .daemonChanged: String(localized: "A different denrei daemon answered.", bundle: .module)
-        case .timedOut: String(localized: "The denrei daemon didn't answer in time.", bundle: .module)
+            String(localized: "This Denrei daemon doesn't support \(what) yet.", bundle: .module)
+        case .closed: String(localized: "The Denrei daemon closed the connection.", bundle: .module)
+        case .daemonChanged: String(localized: "A different Denrei daemon answered.", bundle: .module)
+        case .timedOut: String(localized: "The Denrei daemon didn't answer in time.", bundle: .module)
         case .badReply(let why):
-            String(localized: "The denrei daemon sent a reply the app can't read: \(why)", bundle: .module)
+            String(localized: "The Denrei daemon sent a reply the app can't read: \(why)", bundle: .module)
         case .failed(let message): DaemonText.shown(message)
         case .pathTooLong(let path):
             String(localized: "The control socket path is too long: \(path)", bundle: .module)
@@ -98,7 +98,7 @@ public enum DaemonText {
             return String(localized: "The device sent something other than its confirmation.", bundle: .module)
         case "bad_device_name":
             return String(localized: "A device's name has 1 to 64 characters, and no control characters.", bundle: .module)
-        case "daemon_stopping": return String(localized: "The denrei daemon is stopping.", bundle: .module)
+        case "daemon_stopping": return String(localized: "The Denrei daemon is stopping.", bundle: .module)
         case "name_taken":
             guard let name else { break }
             // Quoted, as the daemon's English has it.
@@ -109,9 +109,9 @@ public enum DaemonText {
         // A pairing the daemon refused for the device's revisions, or one the device
         // cancelled for the Mac's.
         case "app_too_old":
-            return String(localized: "denrei on the device is too old for this Mac. Update it on the device.", bundle: .module)
+            return String(localized: "Denrei on the device is too old for this Mac. Update it on the device.", bundle: .module)
         case "mac_too_old":
-            return String(localized: "denrei on this Mac is too old for the device. Update denrei.", bundle: .module)
+            return String(localized: "Denrei on this Mac is too old for the device. Update Denrei.", bundle: .module)
         case "local_path_down":
             return String(
                 localized: "The daemon's local network service isn't running. Check [transport] in its config, and its log.", bundle: .module)
@@ -127,8 +127,9 @@ public enum DaemonText {
         // The devices (`devices.rename`, `devices.revoke`).
         case "a device name has 1 to 64 characters and no control characters":
             return String(localized: "A device's name has 1 to 64 characters, and no control characters.", bundle: .module)
-        case "the denrei daemon is stopping", "the daemon is stopping":
-            return String(localized: "The denrei daemon is stopping.", bundle: .module)
+        // In lowercase from a daemon up to 0.2.9.
+        case "the Denrei daemon is stopping", "the denrei daemon is stopping", "the daemon is stopping":
+            return String(localized: "The Denrei daemon is stopping.", bundle: .module)
         case "cannot revoke the device: the database failed":
             return String(localized: "The device couldn't be revoked: the daemon's database failed.", bundle: .module)
         // The relay.
@@ -142,17 +143,17 @@ public enum DaemonText {
         default: break
         }
         // The daemon's start, over a database a newer version wrote.
-        if message.hasPrefix("the database is from a newer denrei for Mac (") {
-            return String(localized: "The daemon's database is from a newer denrei. Update denrei.", bundle: .module)
+        if message.hasPrefix("the database is from a newer Denrei for Mac (") {
+            return String(localized: "The daemon's database is from a newer Denrei. Update Denrei.", bundle: .module)
         }
         if let name = message.dropping(suffix: " is being paired right now; try again in a moment") {
             return String(localized: "\(name) is being paired right now. Try again in a moment.", bundle: .module)
         }
-        if let lock = message.dropping(prefix: "another denrei daemon is already running (lock ")?.dropping(suffix: ")") {
-            return String(localized: "another denrei daemon is already running (lock \(lock))", bundle: .module)
+        if let lock = message.dropping(prefix: "another Denrei daemon is already running (lock ")?.dropping(suffix: ")") {
+            return String(localized: "another Denrei daemon is already running (lock \(lock))", bundle: .module)
         }
-        if let socket = message.dropping(prefix: "another denrei daemon is already running (")?.dropping(suffix: ")") {
-            return String(localized: "another denrei daemon is already running (\(socket))", bundle: .module)
+        if let socket = message.dropping(prefix: "another Denrei daemon is already running (")?.dropping(suffix: ")") {
+            return String(localized: "another Denrei daemon is already running (\(socket))", bundle: .module)
         }
         if let path = message.dropping(suffix: " exists and is not a socket; refusing to replace it") {
             return String(localized: "\(path) isn't a socket, so the daemon doesn't replace it", bundle: .module)

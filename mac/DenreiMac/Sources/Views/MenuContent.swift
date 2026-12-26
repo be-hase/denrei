@@ -24,11 +24,11 @@ struct MenuContent: View {
         }
         AttentionItems()
         if let version = model.updater.waitingVersion {
-            Button("Update to denrei \(version)…") { model.updater.checkNow() }
+            Button("Update to Denrei \(version)…") { model.updater.checkNow() }
         }
         // Nothing to hurry for: they do no harm.
         if !model.installedPlugins.isEmpty {
-            Button("denrei's Plugins Aren't Needed Anymore…") { InstalledPlugins.explain(model.installedPlugins) }
+            Button("Denrei's Plugins Aren't Needed Anymore…") { InstalledPlugins.explain(model.installedPlugins) }
         }
         if let conversations = model.conversations {
             Divider()
@@ -47,14 +47,14 @@ struct MenuContent: View {
             .disabled(!model.supervisor.isReachable)
         Divider()
         Menu("Settings") { SettingsItems() }
-        Menu("About denrei") { AboutItems(open: open) }
+        Menu("About Denrei") { AboutItems(open: open) }
         // Only in a build that updates itself (Updater).
         if model.updater.isAvailable {
             Button("Check for Updates…") { model.updater.checkNow() }
                 .disabled(!model.updater.canCheck)
         }
         Divider()
-        Button("Quit denrei") { model.quit() }
+        Button("Quit Denrei") { model.quit() }
             .keyboardShortcut("q")
     }
 
@@ -75,7 +75,7 @@ struct AttentionItems: View {
         }
         if model.needsLocalNetwork {
             // System Settings has no link to the Local Network pane itself: the item names it.
-            Button("Turn On denrei in Privacy & Security > Local Network…") {
+            Button("Turn On Denrei in Privacy & Security > Local Network…") {
                 model.openLocalNetworkSettings()
             }
         }

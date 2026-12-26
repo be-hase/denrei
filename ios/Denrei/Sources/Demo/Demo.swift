@@ -614,7 +614,7 @@ enum Demo: String {
             event("claude:docs", "session.connected", minutes: 30, ["by": "device"]),
             event("claude:docs", "notice", minutes: 29, [
                 "level": "warn", "code": "claude_not_resumed",
-                "text": "denrei didn't resume Claude Code (its transcript wasn't found). The next instruction tries again; it can also be continued at the Mac with claude attach 6f1e.",
+                "text": "Denrei didn't resume Claude Code (its transcript wasn't found). The next instruction tries again; it can also be continued at the Mac with claude attach 6f1e.",
                 "detail": ["code": "claude_not_resumed", "reason": "its transcript wasn't found", "hint": "claude attach 6f1e"],
             ]),
         ]

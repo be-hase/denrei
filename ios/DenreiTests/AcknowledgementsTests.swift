@@ -8,7 +8,7 @@ import Testing
 struct AcknowledgementsTests {
     @Test func theAppCarriesTheNotices() throws {
         let text = try #require(AcknowledgementsView.notices)
-        #expect(text.hasPrefix("denrei: licenses\n\ndenrei (MIT OR Apache-2.0)\n"))
+        #expect(text.hasPrefix("Denrei: licenses\n\nDenrei (MIT OR Apache-2.0)\n"))
         #expect(text.contains("Copyright (c) 2026 be-hase"))
         #expect(text.contains("\nRust standard library (Apache-2.0 OR MIT)\n"))
         #expect(text.contains("\nstr0m 0.26.0 (MIT OR Apache-2.0)\n"))

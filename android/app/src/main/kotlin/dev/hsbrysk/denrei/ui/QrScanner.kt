@@ -81,7 +81,7 @@ fun QrScanner(found: (String) -> Unit) {
             Camera(found)
         } else if (answered) {
             Column(Modifier.padding(16.dp)) {
-                Quiet(tr("denrei can't use the camera. Allow it in Android's settings, or paste the link below."))
+                Quiet(tr("Denrei can't use the camera. Allow it in Android's settings, or paste the link below."))
                 SmallButton(tr("Open Settings")) {
                     context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
                 }

@@ -126,22 +126,22 @@
         }
       }
     },
-    "%@ isn't reachable over the internet. Is it awake, with denrei for Mac running?" : {
+    "%@ isn't reachable over the internet. Is it awake, with Denrei for Mac running?" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "インターネット経由で%@に接続できません。スリープしておらず、denrei for Macが起動しているか確認してください。"
+            "value" : "インターネット経由で%@に接続できません。スリープしておらず、Denrei for Macが起動しているか確認してください。"
           }
         }
       }
     },
-    "%@ keeps this device until you revoke it there, in Paired Devices… in the denrei menu." : {
+    "%@ keeps this device until you revoke it there, in Paired Devices… in the Denrei menu." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiメニューの「ペアリング済みのデバイス…」で登録解除するまで、%@にはこのデバイスが残ります。"
+            "value" : "Denreiメニューの「ペアリング済みのデバイス…」で登録解除するまで、%@にはこのデバイスが残ります。"
           }
         }
       }
@@ -187,12 +187,12 @@
         }
       }
     },
-    "%@ wasn't told. To remove this device there too, choose Paired Devices… in the denrei menu on the Mac, and revoke it." : {
+    "%@ wasn't told. To remove this device there too, choose Paired Devices… in the Denrei menu on the Mac, and revoke it." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@には伝わっていません。そちらからもこのデバイスを削除するには、Macのdenreiメニューで「ペアリング済みのデバイス…」を選び、登録解除してください。"
+            "value" : "%@には伝わっていません。そちらからもこのデバイスを削除するには、MacのDenreiメニューで「ペアリング済みのデバイス…」を選び、登録解除してください。"
           }
         }
       }
@@ -1359,12 +1359,12 @@
         }
       }
     },
-    "Can't reach the Mac: %@. If local network access is off for denrei, turn it on in Settings." : {
+    "Can't reach the Mac: %@. If local network access is off for Denrei, turn it on in Settings." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Macに接続できません：%@。denreiのローカルネットワークへのアクセスがオフの場合は、「設定」でオンにしてください。"
+            "value" : "Macに接続できません：%@。Denreiのローカルネットワークへのアクセスがオフの場合は、「設定」でオンにしてください。"
           }
         }
       }
@@ -1459,22 +1459,22 @@
         }
       }
     },
-    "Choose Pair a New Device in the denrei menu on your Mac, then copy the link below its QR code." : {
+    "Choose Pair a New Device in the Denrei menu on your Mac, then copy the link below its QR code." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Macのdenreiメニューで「新しいデバイスをペアリング…」を選び、QRコードの下のリンクをコピーしてください。"
+            "value" : "MacのDenreiメニューで「新しいデバイスをペアリング…」を選び、QRコードの下のリンクをコピーしてください。"
           }
         }
       }
     },
-    "Choose Pair a New Device in the denrei menu on your Mac, then scan its QR code." : {
+    "Choose Pair a New Device in the Denrei menu on your Mac, then scan its QR code." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Macのdenreiメニューで「新しいデバイスをペアリング…」を選び、表示されたQRコードを読み取ってください。"
+            "value" : "MacのDenreiメニューで「新しいデバイスをペアリング…」を選び、表示されたQRコードを読み取ってください。"
           }
         }
       }
@@ -2249,7 +2249,7 @@
         }
       }
     },
-    "denrei keeps %lld sessions at most. End one first." : {
+    "Denrei keeps %lld sessions at most. End one first." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3290,12 +3290,12 @@
         }
       }
     },
-    "Its agent keeps running at the Mac. To continue on this device later, close the session at the Mac, update denrei for Mac, and resume it here." : {
+    "Its agent keeps running at the Mac. To continue on this device later, close the session at the Mac, update Denrei for Mac, and resume it here." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "エージェントはMacで動き続けます。あとでこのデバイスで続けるには、Macでセッションを閉じ、denrei for Macをアップデートしてから、ここで再開してください。"
+            "value" : "エージェントはMacで動き続けます。あとでこのデバイスで続けるには、Macでセッションを閉じ、Denrei for Macをアップデートしてから、ここで再開してください。"
           }
         }
       }
@@ -4859,12 +4859,12 @@
         }
       }
     },
-    "Set a passcode on this device to unlock denrei." : {
+    "Set a passcode on this device to unlock Denrei." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiのロックを解除するには、このデバイスにパスコードを設定してください。"
+            "value" : "Denreiのロックを解除するには、このデバイスにパスコードを設定してください。"
           }
         }
       }
@@ -5520,12 +5520,12 @@
         }
       }
     },
-    "The Mac didn't answer over the internet. Is it still showing the QR code, with denrei for Mac running?" : {
+    "The Mac didn't answer over the internet. Is it still showing the QR code, with Denrei for Mac running?" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "インターネット経由でMacから応答がありませんでした。MacにQRコードが表示されたままで、denrei for Macが起動しているか確認してください。"
+            "value" : "インターネット経由でMacから応答がありませんでした。MacにQRコードが表示されたままで、Denrei for Macが起動しているか確認してください。"
           }
         }
       }
@@ -5640,12 +5640,12 @@
         }
       }
     },
-    "The Mac isn't reachable over the internet. Is it awake, with denrei for Mac running?" : {
+    "The Mac isn't reachable over the internet. Is it awake, with Denrei for Mac running?" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "インターネット経由でMacに接続できません。Macがスリープしておらず、denrei for Macが起動しているか確認してください。"
+            "value" : "インターネット経由でMacに接続できません。Macがスリープしておらず、Denrei for Macが起動しているか確認してください。"
           }
         }
       }
@@ -5770,12 +5770,12 @@
         }
       }
     },
-    "The Mac wasn't found on this network. Is it awake, with denrei running, on the same Wi-Fi or Personal Hotspot?" : {
+    "The Mac wasn't found on this network. Is it awake, with Denrei running, on the same Wi-Fi or Personal Hotspot?" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このネットワークでMacが見つかりませんでした。Macがスリープしていないこと、denreiが実行中であること、同じWi-Fiまたはインターネット共有に接続していることを確認してください。"
+            "value" : "このネットワークでMacが見つかりませんでした。Macがスリープしていないこと、Denreiが実行中であること、同じWi-Fiまたはインターネット共有に接続していることを確認してください。"
           }
         }
       }
@@ -6355,12 +6355,12 @@
         }
       }
     },
-    "This session has ended. Update denrei for Mac to resume it here." : {
+    "This session has ended. Update Denrei for Mac to resume it here." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このセッションは終了しました。ここで再開するには、denrei for Macをアップデートしてください。"
+            "value" : "このセッションは終了しました。ここで再開するには、Denrei for Macをアップデートしてください。"
           }
         }
       }
@@ -6656,12 +6656,12 @@
         }
       }
     },
-    "Unlock denrei" : {
+    "Unlock Denrei" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiのロックを解除"
+            "value" : "Denreiのロックを解除"
           }
         }
       }
@@ -6686,52 +6686,52 @@
         }
       }
     },
-    "Update denrei for Mac on %@." : {
+    "Update Denrei for Mac on %@." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@のdenrei for Macをアップデートしてください。"
+            "value" : "%@のDenrei for Macをアップデートしてください。"
           }
         }
       }
     },
-    "Update denrei for Mac to do this from this device." : {
+    "Update Denrei for Mac to do this from this device." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このデバイスからこの操作をするには、denrei for Macをアップデートしてください。"
+            "value" : "このデバイスからこの操作をするには、Denrei for Macをアップデートしてください。"
           }
         }
       }
     },
-    "Update denrei for Mac to resume conversations from this device." : {
+    "Update Denrei for Mac to resume conversations from this device." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denrei for Macをアップデートすると、このデバイスから会話を再開できます。"
+            "value" : "Denrei for Macをアップデートすると、このデバイスから会話を再開できます。"
           }
         }
       }
     },
-    "Update denrei for Mac." : {
+    "Update Denrei for Mac." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denrei for Macをアップデートしてください。"
+            "value" : "Denrei for Macをアップデートしてください。"
           }
         }
       }
     },
-    "Update denrei on this iPhone." : {
+    "Update Denrei on this iPhone." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このiPhoneのdenreiをアップデートしてください。"
+            "value" : "このiPhoneのDenreiをアップデートしてください。"
           }
         }
       }
@@ -7149,10 +7149,10 @@
         }
       }
     },
-    "denrei" : {
+    "Denrei" : {
       "shouldTranslate" : false
     },
-    "denrei couldn't stop what this launch started on the Mac." : {
+    "Denrei couldn't stop what this launch started on the Mac." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -7162,12 +7162,12 @@
         }
       }
     },
-    "denrei may not use the microphone. Allow it in Settings." : {
+    "Denrei may not use the microphone. Allow it in Settings." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiにマイクの使用が許可されていません。「設定」で許可してください。"
+            "value" : "Denreiにマイクの使用が許可されていません。「設定」で許可してください。"
           }
         }
       }
@@ -7230,12 +7230,12 @@
     "−%lld" : {
       "shouldTranslate" : false
     },
-    "Or choose it in the denrei menu on the Mac." : {
+    "Or choose it in the Denrei menu on the Mac." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Macのdenreiメニューから選んで開くこともできます。"
+            "value" : "MacのDenreiメニューから選んで開くこともできます。"
           }
         }
       }

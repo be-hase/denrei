@@ -2068,14 +2068,14 @@ final class MemoryTransport: FrameTransport {
 
     /// What each side to update reads as, and a handshake abort that names one.
     @Test func anOutdatedSideIsNamed() {
-        #expect(ConnectionError.outdated(.app).userText == "Update denrei on this iPhone.")
-        #expect(ConnectionError.outdated(.mac(name: "my-mac")).userText == "Update denrei for Mac on my-mac.")
+        #expect(ConnectionError.outdated(.app).userText == "Update Denrei on this iPhone.")
+        #expect(ConnectionError.outdated(.mac(name: "my-mac")).userText == "Update Denrei for Mac on my-mac.")
         let newer = ConnectionError.channel(.aborted("handshake version 2 is newer than this Mac's denrei; update denrei for Mac"))
         #expect(newer.outdated == .mac(name: nil))
         let older = ConnectionError.channel(.aborted("handshake version 0 is too old for this Mac; update denrei on the device"))
         #expect(older.outdated == .app)
         #expect(ConnectionError.channel(.aborted("handshake version 2 is evil")).outdated == nil)
-        #expect(ConnectionError.refusalReason("handshake version 2 is newer than this Mac's denrei; update denrei for Mac") == "denrei for Mac is too old")
+        #expect(ConnectionError.refusalReason("handshake version 2 is newer than this Mac's denrei; update denrei for Mac") == "Denrei for Mac is too old")
         #expect(ConnectionError.closed.outdated == nil)
     }
 

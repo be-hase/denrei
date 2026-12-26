@@ -1,11 +1,11 @@
-denrei: licenses
+Denrei: licenses
 
-denrei (MIT OR Apache-2.0)
+Denrei (MIT OR Apache-2.0)
   LICENSE-APACHE: license text [1]
   LICENSE-MIT: license text [2]
     Copyright (c) 2026 be-hase
 
-This app is built from denrei's own code and the libraries below.
+This app is built from Denrei's own code and the libraries below.
 
 Libraries
 ---------
@@ -205,7 +205,7 @@ Checker Framework qualifiers (MIT)
   LICENSE: license text [6]
     Copyright 2004-present by the Checker Framework developers
 
-Its core, which connects to the Macs, is built from denrei's own code and the Rust crates below.
+Its core, which connects to the Macs, is built from Denrei's own code and the Rust crates below.
 
 Rust crates
 -----------
@@ -1058,12 +1058,12 @@ str0m 0.26.0 (MIT OR Apache-2.0)
   src/packet/LICENSE-APACHE.txt: license text [11]
 
 str0m-proto 0.8.0 (MIT OR Apache-2.0)
-  With changes made for denrei (the copy in daemon/vendor/str0m-proto).
+  With changes made for Denrei (the copy in daemon/vendor/str0m-proto).
   LICENSE-MIT.txt: license text [12]
     Copyright 2022 Martin Algesten
 
 str0m-rust-crypto 0.7.0 (MIT OR Apache-2.0)
-  With changes made for denrei (the copy in daemon/vendor/str0m-rust-crypto).
+  With changes made for Denrei (the copy in daemon/vendor/str0m-rust-crypto).
   LICENSE-MIT.txt: license text [12]
     Copyright 2022 Martin Algesten
 

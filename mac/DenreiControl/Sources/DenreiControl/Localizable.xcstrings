@@ -41,12 +41,12 @@
         }
       }
     },
-    "A different denrei daemon answered." : {
+    "A different Denrei daemon answered." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "別のdenreiデーモンが応答しました。"
+            "value" : "別のDenreiデーモンが応答しました。"
           }
         }
       }
@@ -137,12 +137,12 @@
         }
       }
     },
-    "The daemon's database is from a newer denrei. Update denrei." : {
+    "The daemon's database is from a newer Denrei. Update Denrei." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "デーモンのデータベースは新しいdenreiのものです。denreiをアップデートしてください。"
+            "value" : "デーモンのデータベースは新しいDenreiのものです。Denreiをアップデートしてください。"
           }
         }
       }
@@ -157,52 +157,52 @@
         }
       }
     },
-    "The denrei daemon closed the connection." : {
+    "The Denrei daemon closed the connection." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiデーモンが接続を閉じました。"
+            "value" : "Denreiデーモンが接続を閉じました。"
           }
         }
       }
     },
-    "The denrei daemon didn't answer in time." : {
+    "The Denrei daemon didn't answer in time." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiデーモンが時間内に応答しませんでした。"
+            "value" : "Denreiデーモンが時間内に応答しませんでした。"
           }
         }
       }
     },
-    "The denrei daemon is not running." : {
+    "The Denrei daemon is not running." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiデーモンが実行されていません。"
+            "value" : "Denreiデーモンが実行されていません。"
           }
         }
       }
     },
-    "The denrei daemon is stopping." : {
+    "The Denrei daemon is stopping." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiデーモンは停止処理中です。"
+            "value" : "Denreiデーモンは停止処理中です。"
           }
         }
       }
     },
-    "The denrei daemon sent a reply the app can't read: %@" : {
+    "The Denrei daemon sent a reply the app can't read: %@" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiデーモンの応答を読み取れませんでした：%@"
+            "value" : "Denreiデーモンの応答を読み取れませんでした：%@"
           }
         }
       }
@@ -287,12 +287,12 @@
         }
       }
     },
-    "This denrei daemon doesn't support %@ yet." : {
+    "This Denrei daemon doesn't support %@ yet." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このdenreiデーモンは%@に未対応です。"
+            "value" : "このDenreiデーモンは%@に未対応です。"
           }
         }
       }
@@ -327,22 +327,22 @@
         }
       }
     },
-    "another denrei daemon is already running (%@)" : {
+    "another Denrei daemon is already running (%@)" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "別のdenreiデーモンがすでに実行されています（%@）"
+            "value" : "別のDenreiデーモンがすでに実行されています（%@）"
           }
         }
       }
     },
-    "another denrei daemon is already running (lock %@)" : {
+    "another Denrei daemon is already running (lock %@)" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "別のdenreiデーモンがすでに実行されています（ロックファイル：%@）"
+            "value" : "別のDenreiデーモンがすでに実行されています（ロックファイル：%@）"
           }
         }
       }
@@ -357,22 +357,22 @@
         }
       }
     },
-    "denrei on this Mac is too old for the device. Update denrei." : {
+    "Denrei on this Mac is too old for the device. Update Denrei." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このMacのdenreiがデバイスには古すぎます。denreiをアップデートしてください。"
+            "value" : "このMacのDenreiがデバイスには古すぎます。Denreiをアップデートしてください。"
           }
         }
       }
     },
-    "denrei on the device is too old for this Mac. Update it on the device." : {
+    "Denrei on the device is too old for this Mac. Update it on the device." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "デバイスのdenreiがこのMacには古すぎます。デバイスでアップデートしてください。"
+            "value" : "デバイスのDenreiがこのMacには古すぎます。デバイスでアップデートしてください。"
           }
         }
       }

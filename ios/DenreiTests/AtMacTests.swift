@@ -117,7 +117,7 @@ struct AtMacTests {
                                              detail: .object(["code": .string("open_at_mac")])))
         #expect(atMac.userText == String(localized: "This conversation is open at the Mac. Close it there to continue here."))
         // While the Mac lets go after the turn: its words, as they are.
-        let releasing = MacText("denrei lets go of this conversation when its turn ends; send it again once the conversation is free",
+        let releasing = MacText("Denrei lets go of this conversation when its turn ends; send it again once the conversation is free",
                                 detail: .object(["code": .string("busy_releasing")]))
         #expect(HostConnection.CommandFailed(code: "busy", message: releasing).userText == releasing.userText)
     }
@@ -139,7 +139,7 @@ struct AtMacTests {
         // A new conversation has none.
         #expect(LaunchRequest(agent: .claude, candidate: dir, worktree: false, prompt: "go", takeOver: take).takeOver == nil)
         // Why the Mac wouldn't close it reads as it is, whatever the code.
-        let refused = MacText("denrei can't close this session at the Mac; close it there",
+        let refused = MacText("Denrei can't close this session at the Mac; close it there",
                               detail: .object(["code": .string("mac_not_closable")]))
         #expect(HostConnection.CommandFailed(code: "not_allowed", message: refused).userText == refused.userText)
     }

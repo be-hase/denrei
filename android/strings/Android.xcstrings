@@ -11,7 +11,7 @@
         }
       }
     },
-    "Can't reach the Mac: %@. If local network access is off for denrei, turn it on in Settings." : {
+    "Can't reach the Mac: %@. If local network access is off for Denrei, turn it on in Settings." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -95,18 +95,18 @@
         }
       }
     },
-    "Set a passcode on this device to unlock denrei." : {
+    "Set a passcode on this device to unlock Denrei." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Set a screen lock on this device to unlock denrei."
+            "value" : "Set a screen lock on this device to unlock Denrei."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiのロックを解除するには、このデバイスに画面ロックを設定してください。"
+            "value" : "Denreiのロックを解除するには、このデバイスに画面ロックを設定してください。"
           }
         }
       }
@@ -153,18 +153,18 @@
         }
       }
     },
-    "The Mac wasn't found on this network. Is it awake, with denrei running, on the same Wi-Fi or Personal Hotspot?" : {
+    "The Mac wasn't found on this network. Is it awake, with Denrei running, on the same Wi-Fi or Personal Hotspot?" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The Mac wasn't found on this network. Is it awake, with denrei running, on the same Wi-Fi or this device's hotspot?"
+            "value" : "The Mac wasn't found on this network. Is it awake, with Denrei running, on the same Wi-Fi or this device's hotspot?"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このネットワークでMacが見つかりませんでした。Macがスリープしていないこと、denreiが実行中であること、同じWi-Fiまたはこのデバイスのテザリングに接続していることを確認してください。"
+            "value" : "このネットワークでMacが見つかりませんでした。Macがスリープしていないこと、Denreiが実行中であること、同じWi-Fiまたはこのデバイスのテザリングに接続していることを確認してください。"
           }
         }
       }
@@ -217,12 +217,12 @@
         }
       }
     },
-    "This device has no speech recognition of its own, so there is no voice input: denrei never sends audio over the network." : {
+    "This device has no speech recognition of its own, so there is no voice input: Denrei never sends audio over the network." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このデバイスには端末内の音声認識がないため、音声入力は使えません。denreiが音声をネットワークに送ることはありません。"
+            "value" : "このデバイスには端末内の音声認識がないため、音声入力は使えません。Denreiが音声をネットワークに送ることはありません。"
           }
         }
       }
@@ -237,12 +237,12 @@
         }
       }
     },
-    "This device's key or its list of Macs can't be read. To start over, clear denrei's storage in Android's settings, then pair again." : {
+    "This device's key or its list of Macs can't be read. To start over, clear Denrei's storage in Android's settings, then pair again." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このデバイスの鍵、またはMacのリストを読み込めません。最初からやり直すには、Androidの設定でdenreiのストレージを消去し、もう一度ペアリングしてください。"
+            "value" : "このデバイスの鍵、またはMacのリストを読み込めません。最初からやり直すには、Androidの設定でDenreiのストレージを消去し、もう一度ペアリングしてください。"
           }
         }
       }
@@ -279,74 +279,74 @@
         }
       }
     },
-    "Update denrei on this iPhone." : {
+    "Update Denrei on this iPhone." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Update denrei on this device."
+            "value" : "Update Denrei on this device."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このデバイスのdenreiをアップデートしてください。"
+            "value" : "このデバイスのDenreiをアップデートしてください。"
           }
         }
       }
     },
-    "denrei can't start" : {
+    "Denrei can't start" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiを起動できません"
+            "value" : "Denreiを起動できません"
           }
         }
       }
     },
-    "denrei can't use the camera. Allow it in Android's settings, or paste the link below." : {
+    "Denrei can't use the camera. Allow it in Android's settings, or paste the link below." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiはカメラを使えません。Androidの設定で許可するか、下にリンクをペーストしてください。"
+            "value" : "Denreiはカメラを使えません。Androidの設定で許可するか、下にリンクをペーストしてください。"
           }
         }
       }
     },
-    "denrei is locked" : {
+    "Denrei is locked" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiはロックされています"
+            "value" : "Denreiはロックされています"
           }
         }
       }
     },
-    "denrei can't use the camera. Allow it in Android's settings." : {
+    "Denrei can't use the camera. Allow it in Android's settings." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiはカメラを使えません。Androidの設定で許可してください。"
+            "value" : "Denreiはカメラを使えません。Androidの設定で許可してください。"
           }
         }
       }
     },
-    "this iPhone's denrei is too old" : {
+    "this iPhone's Denrei is too old" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "this device's denrei is too old"
+            "value" : "this device's Denrei is too old"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このデバイスのdenreiが古すぎます"
+            "value" : "このデバイスのDenreiが古すぎます"
           }
         }
       }

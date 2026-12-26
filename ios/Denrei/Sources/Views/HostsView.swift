@@ -23,7 +23,7 @@ struct HostsView: View {
                     ContentUnavailableView {
                         Label("No Macs yet", systemImage: "laptopcomputer")
                     } description: {
-                        Text("Choose Pair a New Device in the denrei menu on your Mac, then scan its QR code.")
+                        Text("Choose Pair a New Device in the Denrei menu on your Mac, then scan its QR code.")
                     } actions: {
                         Button("Pair a Mac") { pairing = true }
                             .buttonStyle(.borderedProminent)
@@ -69,7 +69,7 @@ struct HostsView: View {
                 }
                 FailedSharesSection(host: nil)
             }
-            .navigationTitle("denrei")
+            .navigationTitle("Denrei")
             .navigationDestination(for: String.self) { id in
                 if let host = model.host(id) {
                     SessionsView(host: host)
@@ -97,7 +97,7 @@ struct HostsView: View {
             ) { pending in
                 Button("Stop Trying", role: .destructive) { model.stopUnpairing(pending.id) }
             } message: { pending in
-                Text("\(pending.name) keeps this device until you revoke it there, in Paired Devices… in the denrei menu.")
+                Text("\(pending.name) keeps this device until you revoke it there, in Paired Devices… in the Denrei menu.")
             }
             .confirmationDialog(
                 forgetting.map { String(localized: "Forget \($0.hostName)?") } ?? "",

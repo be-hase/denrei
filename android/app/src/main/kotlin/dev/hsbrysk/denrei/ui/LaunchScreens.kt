@@ -691,7 +691,7 @@ fun LaunchScreen(host: HostConnection, id: String, screens: Screens) {
                     }) { Text(tr("Change the Request")) }
                 }
                 if (id in host.stopFailures) {
-                    Quiet(tr("denrei couldn't stop what this launch started on the Mac."))
+                    Quiet(tr("Denrei couldn't stop what this launch started on the Mac."))
                     OutlinedButton({ confirming = true }, enabled = !ending && host.online) { Text(tr("End Again")) }
                 }
             }

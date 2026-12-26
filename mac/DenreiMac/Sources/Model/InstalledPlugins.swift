@@ -21,7 +21,7 @@ enum InstalledPlugins {
     static func alert(_ plugins: [DaemonStatus.Plugin]) -> NSAlert {
         let alert = NSAlert()
         alert.alertStyle = .informational
-        alert.messageText = String(localized: "denrei's plugins aren't needed anymore")
+        alert.messageText = String(localized: "Denrei's plugins aren't needed anymore")
         alert.informativeText = String(
             localized:
                 "The ones installed for Claude Code and Codex do nothing. To remove them, run this in a terminal, then restart the sessions that run:\n\n\(commands(plugins))")

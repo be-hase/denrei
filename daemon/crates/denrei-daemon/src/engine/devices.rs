@@ -60,10 +60,10 @@ impl TooOld {
         let name = crate::util::printable(name);
         match self {
             Self::Device => format!(
-                "{name} was refused: denrei there is too old for this Mac; update denrei on {name}"
+                "{name} was refused: Denrei there is too old for this Mac; update Denrei on {name}"
             ),
             Self::Mac => format!(
-                "{name} was refused: denrei for Mac is too old for denrei there; update denrei for Mac"
+                "{name} was refused: Denrei for Mac is too old for Denrei there; update Denrei for Mac"
             ),
         }
     }
@@ -728,7 +728,7 @@ mod tests {
         );
         assert_eq!(
             TooOld::Device.describe("phone"),
-            "phone was refused: denrei there is too old for this Mac; update denrei on phone"
+            "phone was refused: Denrei there is too old for this Mac; update Denrei on phone"
         );
         assert_eq!(TooOld::parse(TooOld::Mac.as_str()), Some(TooOld::Mac));
         // A fitting channel, a revocation, a new pairing.

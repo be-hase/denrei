@@ -344,9 +344,9 @@ def main(work):
 
         # I. Release: idle, shown released once the process has exited, with no notice; then
         # nothing to let go of.
-        released = f"denrei let go of the conversation; continue it at the Mac with claude --resume {uuid_}"
+        released = f"Denrei let go of the conversation; continue it at the Mac with claude --resume {uuid_}"
         let_go = f"ok: {released}"
-        releasing = "ok: denrei is letting go of the conversation; continue it at the Mac once it says it has"
+        releasing = "ok: Denrei is letting go of the conversation; continue it at the Mac once it says it has"
         send("/release")
         until(lambda l: l.strip() == releasing, "the release's result", 10)
         until(lambda l: "held: released" in l, "the release", 10)
@@ -358,10 +358,10 @@ def main(work):
         got = delivered("slow: the release", "the slow instruction")
         pid = got["pid"]
         send("/release")
-        until(lambda l: l.strip() == "ok: denrei lets go of the conversation when this turn ends; continue it at "
+        until(lambda l: l.strip() == "ok: Denrei lets go of the conversation when this turn ends; continue it at "
               "the Mac once it says it has", "the release after the turn", 10)
         send("one more")
-        until(lambda l: "error (busy): denrei lets go of this conversation when its turn ends" in l,
+        until(lambda l: "error (busy): Denrei lets go of this conversation when its turn ends" in l,
               "the instruction refused while letting go", 10)
         finish(work)
         until(lambda l: "held: released" in l, "released after the turn", 10)
@@ -867,7 +867,7 @@ def main(work):
         daemon.restart()
         client = spawn([DENREI, "dev-client", "--device", "--addr", daemon.addr, "--history", "20"], env)
         # The notice, among the events the client is sent as it connects.
-        until(lambda l: l.rstrip().endswith("The turn was interrupted: the denrei daemon restarted."),
+        until(lambda l: l.rstrip().endswith("The turn was interrupted: the Denrei daemon restarted."),
               "the interrupted turn's notice")
         # Shown free only once the watcher has looked for the conversation since the restart.
         until(lambda l: uuid2[:8] in l and "held: released" in l, "the first look after the restart", 10)

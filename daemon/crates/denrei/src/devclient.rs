@@ -574,7 +574,7 @@ async fn connect(
     }
     let stream = UnixStream::connect(&paths.socket).await.with_context(|| {
         format!(
-            "cannot connect to the denrei daemon at {} (is `denrei daemon` running?)",
+            "cannot connect to the Denrei daemon at {} (is `denrei daemon` running?)",
             paths.socket.display()
         )
     })?;

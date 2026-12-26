@@ -82,10 +82,10 @@ OUTPUTS = [
         "path": "mac/DenreiMac/Resources/ThirdPartyNotices.txt",
         "package": "denrei",
         "targets": ["aarch64-apple-darwin", "x86_64-apple-darwin"],
-        "title": "denrei for Mac",
-        "swift_intro": "The app is built from denrei's own code and, for its in-app updates, the "
+        "title": "Denrei for Mac",
+        "swift_intro": "The app is built from Denrei's own code and, for its in-app updates, the "
                        "Swift package below.",
-        "intro": "The denrei command in this app, which runs its daemon, is built from denrei's "
+        "intro": "The denrei command in this app, which runs its daemon, is built from Denrei's "
                  "own code and the Rust crates below.",
     },
     {
@@ -93,10 +93,10 @@ OUTPUTS = [
         "path": "ios/Denrei/Resources/ThirdPartyNotices.txt",
         "package": "denrei-rtc",
         "targets": ["aarch64-apple-ios"],
-        "title": "denrei",
-        "swift_intro": "The app is built from denrei's own code and, for the colors of code in "
+        "title": "Denrei",
+        "swift_intro": "The app is built from Denrei's own code and, for the colors of code in "
                        "replies, the Swift package below.",
-        "intro": "This app and its extensions are built from denrei's own code and, for the "
+        "intro": "This app and its extensions are built from Denrei's own code and, for the "
                  "connection over the internet, the Rust crates below.",
     },
     {
@@ -104,9 +104,9 @@ OUTPUTS = [
         "path": "android/app/src/main/assets/ThirdPartyNotices.txt",
         "package": "denrei-device",
         "targets": ["aarch64-linux-android", "x86_64-linux-android"],
-        "title": "denrei",
-        "java_intro": "This app is built from denrei's own code and the libraries below.",
-        "intro": "Its core, which connects to the Macs, is built from denrei's own code and the "
+        "title": "Denrei",
+        "java_intro": "This app is built from Denrei's own code and the libraries below.",
+        "intro": "Its core, which connects to the Macs, is built from Denrei's own code and the "
                  "Rust crates below.",
     },
 ]
@@ -658,7 +658,7 @@ def generate(outputs):
         packages[key] = p
 
     own = {
-        "name": "denrei", "version": "", "license": "MIT OR Apache-2.0",
+        "name": "Denrei", "version": "", "license": "MIT OR Apache-2.0",
         "files": file_entries(ROOT, ["LICENSE-APACHE", "LICENSE-MIT"]),
     }
     results, missing, used = {}, [], set()
@@ -681,7 +681,7 @@ def generate(outputs):
                 raise Failure(f"{p['name']} {p['version']} declares no license")
             if p["source"] is None:
                 rel = os.path.relpath(directory, ROOT).replace(os.sep, "/")
-                entry["note"] = f"With changes made for denrei (the copy in {rel})."
+                entry["note"] = f"With changes made for Denrei (the copy in {rel})."
             files = license_files(directory, p.get("license_file"))
             # A notice or copyright file alone isn't a license, nor is a file with no text but
             # copyright lines.

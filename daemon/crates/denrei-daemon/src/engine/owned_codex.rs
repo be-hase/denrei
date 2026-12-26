@@ -209,7 +209,7 @@ impl Engine {
         let sid = format!("codex:{thread}");
         if self.sessions.contains_key(&sid) {
             // A thread id Codex gave before: never another session's.
-            tracing::warn!(sid, "Codex started a thread denrei already has");
+            tracing::warn!(sid, "Codex started a thread Denrei already has");
             self.codex_launch_failed(lid, run, Some(Text::it_failed()));
             return None;
         }

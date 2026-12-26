@@ -186,7 +186,7 @@ fn review_step(
     if let (Some(id), Some(_)) = (v.get("id"), v.get("method")) {
         return Flow::Send(vec![
             json!({"jsonrpc": "2.0", "id": id,
-                "error": {"code": -32601, "message": "denrei answers no requests"}})
+                "error": {"code": -32601, "message": "Denrei answers no requests"}})
             .to_string(),
         ]);
     }

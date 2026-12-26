@@ -259,10 +259,10 @@ struct LaunchTests {
         #expect(LaunchRefusal.text(HostConnection.CommandFailed(code: "bad_request", message: nil), for: .candidates)
             != LaunchRefusal.text(HostConnection.CommandFailed(code: "bad_request", message: nil), for: .start))
         let limit = LaunchRefusal.text(HostConnection.CommandFailed(
-            code: "limit", message: MacText("denrei keeps 3 sessions at most; end one first", detail: .object([
+            code: "limit", message: MacText("Denrei keeps 3 sessions at most; end one first", detail: .object([
                 "code": .string("launches_full"), "running": .integer(3),
             ]))), for: .start)
-        #expect(limit == "denrei keeps 3 sessions at most. End one first.")
+        #expect(limit == "Denrei keeps 3 sessions at most. End one first.")
         // An unknown code: the Mac's own words.
         #expect(LaunchRefusal.text(HostConnection.CommandFailed(code: "odd", message: MacText("odd thing")), for: .start) == "The Mac refused: odd thing")
         #expect(LaunchRefusal.advice(
@@ -341,7 +341,7 @@ struct LaunchTests {
             switch message["op"] {
             case .string("launch.start"): return ["data": .object(["launch": .string("k7")])]
             case .string("launch.settings") where message["model"] == .string("bad"):
-                return ["ok": .bool(false), "code": .string("bad_setting"), "message": .string("not a model name denrei accepts")]
+                return ["ok": .bool(false), "code": .string("bad_setting"), "message": .string("not a model name Denrei accepts")]
             case .string("launch.settings"): return ["message": .string("restarting")]
             default: return nil
             }
@@ -383,7 +383,7 @@ struct LaunchTests {
             Issue.record("a bad model was taken")
         } catch {
             let text = LaunchRefusal.text(error, for: .settings)
-            #expect(text == "The Mac didn't take these settings.\n(not a model name denrei accepts)")
+            #expect(text == "The Mac didn't take these settings.\n(not a model name Denrei accepts)")
         }
         await host.stop()?.value
         #expect(session.settingsBlocked(in: host) != nil, "not while offline")

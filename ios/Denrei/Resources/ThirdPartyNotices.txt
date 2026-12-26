@@ -1,11 +1,11 @@
-denrei: licenses
+Denrei: licenses
 
-denrei (MIT OR Apache-2.0)
+Denrei (MIT OR Apache-2.0)
   LICENSE-APACHE: license text [1]
   LICENSE-MIT: license text [2]
     Copyright (c) 2026 be-hase
 
-The app is built from denrei's own code and, for the colors of code in replies, the Swift package below.
+The app is built from Denrei's own code and, for the colors of code in replies, the Swift package below.
 
 Swift packages
 --------------
@@ -18,7 +18,7 @@ HighlightSwift 1.2.0 (MIT AND BSD-3-Clause)
     Copyright (c) 2006, Ivan Sagalaev.
   NOTICE of highlight.js: license text [4]
 
-This app and its extensions are built from denrei's own code and, for the connection over the internet, the Rust crates below.
+This app and its extensions are built from Denrei's own code and, for the connection over the internet, the Rust crates below.
 
 Rust crates
 -----------
@@ -713,12 +713,12 @@ str0m 0.26.0 (MIT OR Apache-2.0)
   src/packet/LICENSE-APACHE.txt: license text [9]
 
 str0m-proto 0.8.0 (MIT OR Apache-2.0)
-  With changes made for denrei (the copy in daemon/vendor/str0m-proto).
+  With changes made for Denrei (the copy in daemon/vendor/str0m-proto).
   LICENSE-MIT.txt: license text [10]
     Copyright 2022 Martin Algesten
 
 str0m-rust-crypto 0.7.0 (MIT OR Apache-2.0)
-  With changes made for denrei (the copy in daemon/vendor/str0m-rust-crypto).
+  With changes made for Denrei (the copy in daemon/vendor/str0m-rust-crypto).
   LICENSE-MIT.txt: license text [10]
     Copyright 2022 Martin Algesten
 

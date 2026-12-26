@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Publishes a release of denrei for Mac that mac/scripts/release.sh built: the zip on GitHub
+# Publishes a release of Denrei for Mac that mac/scripts/release.sh built: the zip on GitHub
 # Releases, its item in the appcast (site/appcast.xml), and the Homebrew cask
 # (docs/spec/08-setup-and-operations.md#publishing-the-mac-app).
 #
@@ -8,7 +8,7 @@
 # It refuses, before publishing anything:
 #   - a checkout with changes, or whose commit isn't on main at GitHub (the release's tag points
 #     at it), or whose site/appcast.xml isn't the one on main;
-#   - a zip that isn't one app, "denrei.app", with the name its version and build give and
+#   - a zip that isn't one app, "Denrei.app", with the name its version and build give and
 #     a whole-number build; an app that fails release.sh's checks of a Developer ID release (its
 #     code, signatures, team, Sparkle and update settings, the official appcast and an EdDSA key),
 #     that Gatekeeper doesn't accept as notarized Developer ID, or whose stapled ticket doesn't
@@ -48,7 +48,7 @@ mac=$(cd "$(dirname "$0")/.." && pwd)
 root=$(cd "$mac/.." && pwd)
 repo=be-hase/denrei
 gh_repo=github.com/$repo
-app_name="denrei"
+app_name="Denrei"
 official_bundle_id=io.github.be-hase.denrei.mac
 appcast="$root/site/appcast.xml"
 template="$mac/homebrew/denrei.rb.template"
@@ -231,7 +231,7 @@ sed -n '/^cask /,$p' "$template" |
   sed -e "s/@VERSION@/$version/g" -e "s/@BUILD@/$build/g" -e "s/@SHA256@/$sha/g" >"$work/denrei.rb"
 
 case "$upload" in
-  create) release_command=(gh release create "$tag" "$zip" -R "$gh_repo" --target "$commit" --title "denrei for Mac $version" --notes-file "$notes") ;;
+  create) release_command=(gh release create "$tag" "$zip" -R "$gh_repo" --target "$commit" --title "Denrei for Mac $version" --notes-file "$notes") ;;
   add) release_command=(gh release upload "$tag" "$zip" -R "$gh_repo") ;;
   none) release_command=() ;;
 esac
@@ -241,7 +241,7 @@ if [[ "$dry_run" == yes ]]; then
   rm -rf "$preview"
   mkdir -p "$preview"
   echo
-  echo "== dry run: denrei for Mac $version (build $build), $name"
+  echo "== dry run: Denrei for Mac $version (build $build), $name"
   echo "   SHA-256 $sha, $length bytes, EdDSA signature $signature"
   if [[ ${#release_command[@]} -gt 0 ]]; then
     printf '== would run:'; printf ' %q' "${release_command[@]}"; echo

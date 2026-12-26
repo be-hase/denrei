@@ -116,7 +116,7 @@ fun AddImages(draft: ImageDraft, enabled: Boolean = true, commands: (() -> Unit)
     }
     // The camera app asks for it too, as this app has a scanner that uses the camera itself.
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { if (it) takePhoto() else refused = true }
-    if (refused) Told(null, tr("denrei can't use the camera. Allow it in Android's settings.")) { refused = false }
+    if (refused) Told(null, tr("Denrei can't use the camera. Allow it in Android's settings.")) { refused = false }
     val full = draft.remaining == 0
     Box {
         IconButton({ open = true }, enabled = enabled) {

@@ -304,7 +304,7 @@ fn parallel_approvals_are_held() {
     );
     assert!(r.ok);
     match p1.rx.try_recv().unwrap() {
-        PermOutcome::Deny { message } => assert_eq!(message, "Denied from denrei: no"),
+        PermOutcome::Deny { message } => assert_eq!(message, "Denied from Denrei: no"),
         other => panic!("{other:?}"),
     }
     // The held request is shown next.

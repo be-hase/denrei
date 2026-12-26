@@ -42,9 +42,9 @@ import ServiceManagement
         if status == .requiresApproval, !askingApproval {
             askingApproval = true
             let alert = NSAlert()
-            alert.messageText = String(localized: "Allow denrei in System Settings")
+            alert.messageText = String(localized: "Allow Denrei in System Settings")
             alert.informativeText = String(
-                localized: "macOS asks you to allow denrei to open at login, in General > Login Items & Extensions.")
+                localized: "macOS asks you to allow Denrei to open at login, in General > Login Items & Extensions.")
             alert.addButton(withTitle: String(localized: "Open System Settings"))
             alert.addButton(withTitle: String(localized: "Later"))
             Task {
@@ -72,10 +72,10 @@ import ServiceManagement
 
     static func question() -> NSAlert {
         let alert = NSAlert()
-        alert.messageText = String(localized: "Open denrei at login?")
+        alert.messageText = String(localized: "Open Denrei at login?")
         alert.informativeText = String(
             localized:
-                "denrei runs a daemon on this Mac. Your devices can reach this Mac only while it runs. You can change this later in its menu, under Settings.")
+                "Denrei runs a daemon on this Mac. Your devices can reach this Mac only while it runs. You can change this later in its menu, under Settings.")
         alert.addButton(withTitle: String(localized: "Open at Login"))
         alert.addButton(withTitle: String(localized: "Not Now"))
         return alert

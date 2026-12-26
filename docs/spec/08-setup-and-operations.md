@@ -2,7 +2,7 @@
 
 Related ADRs: [0003](../adr/0003-rust-host.md), [0009](../adr/0009-direct-connections-only.md), [0010](../adr/0010-mac-app-runs-the-daemon.md), [0011](../adr/0011-official-builds-and-push-gateway.md), [0013](../adr/0013-mac-distribution.md), [0015](../adr/0015-local-network-only.md), [0017](../adr/0017-signaling-through-a-relay.md), [0018](../adr/0018-reaching-a-mac-through-another-mac.md), [0019](../adr/0019-letting-connections-go-in-the-background.md)
 
-denrei for Mac has official builds (section 1). At the Mac, the app is named denrei; "denrei for Mac" tells it from the apps on the devices. The iOS app isn't on the App Store, so on the iPhone the way to run denrei is to build it yourself: [Building it yourself](#building-it-yourself) walks through it, from the Apple Developer setup to pairing. Sections 1 to 3 describe installing the official builds; section 3 applies once the iOS app is on the App Store. Everything from [Connecting](#connecting) on applies to both.
+Denrei for Mac has official builds (section 1). At the Mac, the app is named Denrei; "Denrei for Mac" tells it from the apps on the devices. The iOS app isn't on the App Store, so on the iPhone the way to run Denrei is to build it yourself: [Building it yourself](#building-it-yourself) walks through it, from the Apple Developer setup to pairing. Sections 1 to 3 describe installing the official builds; section 3 applies once the iOS app is on the App Store. Everything from [Connecting](#connecting) on applies to both.
 
 ## What you need
 
@@ -15,22 +15,22 @@ With the official builds, nothing else is needed: no developer account and no cl
 
 ## 1. Install the Mac app
 
-1. Install denrei for Mac, in one of two ways:
+1. Install Denrei for Mac, in one of two ways:
    - with Homebrew: `brew install --cask be-hase/tap/denrei`, which puts the app in `/Applications`;
    - from [GitHub Releases](https://github.com/be-hase/denrei/releases): download `denrei-mac-<version>.zip` (the notarized app), open it, and move the app to Applications.
 
-   Either way it is the same notarized app, and it updates itself ([Updating denrei for Mac](#updating-denrei-for-mac)).
+   Either way it is the same notarized app, and it updates itself ([Updating Denrei for Mac](#updating-denrei-for-mac)).
 2. Open it. On its first start it asks whether to open at login (macOS may then ask you to allow it in System Settings, under General > Login Items & Extensions). It creates the host keys in the login keychain (with `denrei init`) and `~/.config/denrei/config.toml`, starts the daemon, and shows its state in the menu bar.
 
    The config file has every item commented out at its default; `denrei init` and `denrei daemon` also create it when it is missing, and never replace one.
-3. Choose **Settings > Install Command Line Tool…** in its menu. This links `denrei` into `~/.local/bin`, or into another directory you choose, for the terminal. A link into `denrei for Mac.app`, which Homebrew replaces with `denrei.app`, is pointed at the new app when that starts its daemon, in `~/.local/bin` and the folders on your `PATH`.
+3. Choose **Settings > Install Command Line Tool…** in its menu. This links `denrei` into `~/.local/bin`, or into another directory you choose, for the terminal. A link into `denrei for Mac.app`, which Homebrew replaces with `Denrei.app`, is pointed at the new app when that starts its daemon, in `~/.local/bin` and the folders on your `PATH`.
 4. Allow what macOS asks for: access to the local network (to announce itself with Bonjour and accept devices), and incoming connections if the firewall is on. The local path needs both.
 
 The app's questions open as ordinary windows, not as modal dialogs: a modal run loop would hold back what follows a question, such as starting the daemon, until it is answered.
 
 ## 2. Install the iOS app and pair
 
-1. Install denrei from the App Store (or TestFlight) on the iPhone or iPad. Allow local network access when it asks.
+1. Install Denrei from the App Store (or TestFlight) on the iPhone or iPad. Allow local network access when it asks.
 2. On the Mac, choose **Pair a New Device…** in the menu. It shows a QR code, valid for 5 minutes, and below it **Copy Link**, which copies a link with the same content, for a device that can't scan the screen. `denrei pair` does the same in a terminal, but only with a daemon that isn't signed with a team identifier, such as one built with `cargo`: a signed daemon takes pairing only from its app ([06-security](06-security.md#control-socket)).
 3. In the app, choose **Pair a Mac** and scan the QR code (or paste the link). Pairing works on the same network, and also over the internet when the networks allow it ([06-security](06-security.md#pairing)).
 4. Compare the six words shown on the Mac and on the device. If they are the same, tap **Words match** on the device and confirm on the Mac, in either order: the device is paired only once both are confirmed, and the side that confirmed first waits for the other (up to 5 minutes from when the words appeared). **Cancel** on either side ends it on both. A link opened from outside the app, such as with the iPhone's Camera, first asks whether to pair: tap **Continue** only if you have just started pairing on your own Mac.
@@ -50,15 +50,15 @@ The Mac app's **Paired Devices…** window (or `denrei devices`) lists the paire
 
 In the app, tap **+** to start a session in one of the directories you use with the agent, or to resume a conversation, one you began at the Mac included. A Claude Code conversation is in one place at a time. One you left open in a terminal at the Mac can be picked too: the app has it closed there, and asks first while it works. One the Claude app shows needs nothing. To go on at the Mac, open it there with `denrei resume` or from the menu ([02-agent-adapters](02-agent-adapters.md#where-a-claude-code-conversation-is)).
 
-The menu bar icon can be hidden in System Settings, under Menu Bar: denrei for Mac goes on running, and opening the app again shows its menu at the pointer. Allowed there again, the icon comes back at once. An app's icon is also hidden with that of the app it was once started from (a terminal, say), as macOS counts it as that app's. The menu's first line says whether the daemon runs and how devices reach the Mac: "On · local network and internet", "On · local network only", or the internet path connecting or reconnecting. Below it come what needs the user, each with a warning sign, which the menu bar icon shows too: a device to update, or an internet answer without an address. While an agent plugin of denrei's is installed, **denrei's Plugins Aren't Needed Anymore…** shows the command that removes it ([Removing the agent plugins](#removing-the-agent-plugins)). Then the conversations devices started or resumed (**Conversations from your devices**), as a submenu with their count, so that the menu's height doesn't grow with them, each with where it is. Each has **Open in a Terminal**, which opens a window that runs `denrei resume` for it (it asks first during a Claude Code turn), and **Copy Command**, which puts that command on the pasteboard, with the path of the app's own binary. One open at the Mac already, being opened in a terminal, held by a process from before a restart, or still without its first prompt, is shown but can't be chosen. **Settings** holds Open at Login, Check for Updates Automatically, the hub, Open Conversations In (which terminal, where several are installed; by default macOS's app for `.command` files if it is a terminal, else Terminal) and Install Command Line Tool…; **About denrei** gives the app's version and build, the daemon's version and local port, **Open Logs** and **Acknowledgements…**. When a device goes on with a conversation that was open in a terminal, a notification says so ("Continued on <device>"); macOS asks once whether denrei for Mac may show them. When the daemon keeps stopping, the menu says "denrei can't start" with the reason, and offers **Try Again** and **Open Logs**.
+The menu bar icon can be hidden in System Settings, under Menu Bar: Denrei for Mac goes on running, and opening the app again shows its menu at the pointer. Allowed there again, the icon comes back at once. An app's icon is also hidden with that of the app it was once started from (a terminal, say), as macOS counts it as that app's. The menu's first line says whether the daemon runs and how devices reach the Mac: "On · local network and internet", "On · local network only", or the internet path connecting or reconnecting. Below it come what needs the user, each with a warning sign, which the menu bar icon shows too: a device to update, or an internet answer without an address. While an agent plugin of Denrei's is installed, **Denrei's Plugins Aren't Needed Anymore…** shows the command that removes it ([Removing the agent plugins](#removing-the-agent-plugins)). Then the conversations devices started or resumed (**Conversations from your devices**), as a submenu with their count, so that the menu's height doesn't grow with them, each with where it is. Each has **Open in a Terminal**, which opens a window that runs `denrei resume` for it (it asks first during a Claude Code turn), and **Copy Command**, which puts that command on the pasteboard, with the path of the app's own binary. One open at the Mac already, being opened in a terminal, held by a process from before a restart, or still without its first prompt, is shown but can't be chosen. **Settings** holds Open at Login, Check for Updates Automatically, the hub, Open Conversations In (which terminal, where several are installed; by default macOS's app for `.command` files if it is a terminal, else Terminal) and Install Command Line Tool…; **About Denrei** gives the app's version and build, the daemon's version and local port, **Open Logs** and **Acknowledgements…**. When a device goes on with a conversation that was open in a terminal, a notification says so ("Continued on <device>"); macOS asks once whether Denrei for Mac may show them. When the daemon keeps stopping, the menu says "Denrei can't start" with the reason, and offers **Try Again** and **Open Logs**.
 
 CLI:
 
 | Command | Purpose |
 | --- | --- |
 | `denrei status` | The daemon's version, the devices connected, the relay connection's state, devices to update, agent plugins that can be removed, the internet path's state, and its sessions that aren't closed, each `open` or `ended` |
-| `denrei end <session>`, `denrei end --all` | End one session that a device started or resumed (its id as `denrei status` shows it, or the id without its `claude:` or `codex:` prefix), or every one. A turn that runs is interrupted; the conversation stays, and can be resumed. It needs a session or `--all`, and exits with an error when the session isn't open. `denrei off` is another name of it. The `denrei off` of denrei up to 0.1.4 without a session, which ended every one, ends nothing with this daemon and says what to use |
-| `denrei resume [<id>] [--interrupt]` | Without an argument, list the conversations devices started or resumed that the daemon runs, newest first, with where each is and its id; in a terminal, they are numbered and it asks which to open. With an id (the session id, the agent's id, or a prefix of it that names one alone), open it in this terminal: `claude --resume <id>` or `codex resume <id>` in its directory, once denrei has handed a Claude Code conversation over. During a Claude Code turn it asks whether to stop the turn; `--interrupt` stops it without asking. A Codex thread opens at any time, beside the daemon ([02-agent-adapters](02-agent-adapters.md#opening-them-at-the-mac)) |
+| `denrei end <session>`, `denrei end --all` | End one session that a device started or resumed (its id as `denrei status` shows it, or the id without its `claude:` or `codex:` prefix), or every one. A turn that runs is interrupted; the conversation stays, and can be resumed. It needs a session or `--all`, and exits with an error when the session isn't open. `denrei off` is another name of it. The `denrei off` of Denrei up to 0.1.4 without a session, which ended every one, ends nothing with this daemon and says what to use |
+| `denrei resume [<id>] [--interrupt]` | Without an argument, list the conversations devices started or resumed that the daemon runs, newest first, with where each is and its id; in a terminal, they are numbered and it asks which to open. With an id (the session id, the agent's id, or a prefix of it that names one alone), open it in this terminal: `claude --resume <id>` or `codex resume <id>` in its directory, once Denrei has handed a Claude Code conversation over. During a Claude Code turn it asks whether to stop the turn; `--interrupt` stops it without asking. A Codex thread opens at any time, beside the daemon ([02-agent-adapters](02-agent-adapters.md#opening-them-at-the-mac)) |
 | `denrei pair` | Pair a new device, in the terminal: compare the words and answer `y`, then it waits for the device to confirm too (Ctrl-C cancels). Only with a daemon that isn't signed with a team identifier; a signed one answers that pairing is done from the Mac app |
 | `denrei devices [list [--all]]` | List the paired devices; `--all` includes revoked ones |
 | `denrei devices revoke <device>` | Revoke a device, by its id or its name. The device is told on its next attempt to connect; the daemon logs "revoked a device", and "a device unpaired itself" when a device's **Forget** revoked it |
@@ -73,7 +73,7 @@ The daemon's logs are files ([Logs](#logs)); there is no log command.
 
 ### One Codex for the ChatGPT app too
 
-A Codex conversation is open in one Codex at a time. The terminal and denrei share the user's resident app-server, so both can have a conversation open at once. The ChatGPT app, in which the Codex app is, runs an app-server of its own:
+A Codex conversation is open in one Codex at a time. The terminal and Denrei share the user's resident app-server, so both can have a conversation open at once. The ChatGPT app, in which the Codex app is, runs an app-server of its own:
 
 ```
 the ChatGPT app ── its own app-server
@@ -85,7 +85,7 @@ So a conversation open in the app can only be read or copied on a device, and th
 
 The app can be started so that it uses the resident app-server instead. Then there is one Codex, and the app, the terminal and devices have the same conversations open at the same time, with nothing to hand over or copy.
 
-**Settings > Same Codex Conversations in the ChatGPT App…** in denrei for Mac's menu does it, where the ChatGPT app is installed. It asks first, since the app has to quit and what Codex does in it stops. Then it starts the resident app-server if it doesn't run, quits the app, and opens it again on that. By hand:
+**Settings > Same Codex Conversations in the ChatGPT App…** in Denrei for Mac's menu does it, where the ChatGPT app is installed. It asks first, since the app has to quit and what Codex does in it stops. Then it starts the resident app-server if it doesn't run, quits the app, and opens it again on that. By hand:
 
 ```sh
 codex app-server daemon start     # unless it runs already
@@ -97,13 +97,13 @@ open --env "CODEX_APP_SERVER_WS_URL=ws+unix://localhost${CODEX_HOME:-$HOME/.code
 - **The host is `localhost`.** The app sends any other host, an empty one too, through a proxy for remote machines. It then stops with "ChatGPT failed to start".
 - **For one start.** `open --env` sets it for that start alone. Started as usual, the app has its own app-server again, which also undoes this.
 - **It isn't official.** OpenAI doesn't document the setting, and an update of the app may drop it. What only the app has, such as controlling its browser, may not work this way.
-- **One for all.** When the resident app-server restarts, for an update of Codex say, the app, the terminal and denrei all lose their connection to it.
+- **One for all.** When the resident app-server restarts, for an update of Codex say, the app, the terminal and Denrei all lose their connection to it.
 
-denrei needs none of this, and never does it unasked.
+Denrei needs none of this, and never does it unasked.
 
 ## Configuration
 
-`~/.config/denrei/config.toml` (override with `DENREI_CONFIG`). Every item has a default, so a missing file is valid. An unknown section or key, or a value out of range, is an error (except where the table below says a value is adjusted): the daemon doesn't start, and `denrei config check` says which item is wrong. `attach.return_on_input`, which files written by denrei up to 0.1.4 may set, is read and ignored. The file the daemon writes on its first start shows these items, each commented out at its default (`host.name` isn't in it):
+`~/.config/denrei/config.toml` (override with `DENREI_CONFIG`). Every item has a default, so a missing file is valid. An unknown section or key, or a value out of range, is an error (except where the table below says a value is adjusted): the daemon doesn't start, and `denrei config check` says which item is wrong. `attach.return_on_input`, which files written by Denrei up to 0.1.4 may set, is read and ignored. The file the daemon writes on its first start shows these items, each commented out at its default (`host.name` isn't in it):
 
 ```toml
 [transport]
@@ -157,7 +157,7 @@ Durations are written like `"30s"`, `"10m"` or `"7d"`. The other specification d
 | `transport.listen_port` | 0 to 65535 | The TCP port of the local path; 0 lets the system choose | [04 Local path](04-transport.md#local-path) |
 | `transport.stun` | `stun:host[:port]`, without credentials | The STUN servers of the internet path. An empty list turns STUN lookups off; host candidates, and the router's mapping when `port_mapping` gets one, remain | [04 ICE](04-transport.md#ice) |
 | `transport.port_mapping` | | Whether the daemon asks the router for a mapping, with PCP or NAT-PMP | [04 Port mapping](04-transport.md#port-mapping) |
-| `transport.hub` | | Whether the Mac is a hub: it relays its paired devices' channels to other Macs on its network. Only with `transport.internet`. denrei for Mac starts the daemon with `--hub` or `--no-hub`, from its menu, which decides over this item | [04 Through a hub](04-transport.md#through-a-hub) |
+| `transport.hub` | | Whether the Mac is a hub: it relays its paired devices' channels to other Macs on its network. Only with `transport.internet`. Denrei for Mac starts the daemon with `--hub` or `--no-hub`, from its menu, which decides over this item | [04 Through a hub](04-transport.md#through-a-hub) |
 | `relay.gateway` | `https` without credentials, query or fragment; `http` only to this Mac's loopback address | Unset, the daemon uses the gateway the Mac app passes it (`denrei daemon --gateway`, which must be `https` to a public host name). Set, it overrides that one, for example with a local gateway during development. `[push] gateway` is read as the same item | [04 Relay](04-transport.md#relay) |
 | `attach.approval_wait` | 10 s to 7 days | How long devices can answer an approval in a turn a terminal started on a Codex thread | `approvalWait`, [02 Codex](02-agent-adapters.md#codex) |
 | `attach.stop_wait` | 10 s to 7 days | How long devices can answer an approval in a turn started from a device | `stopWait`, [02 Claude Code](02-agent-adapters.md#claude-code) |
@@ -168,7 +168,7 @@ Durations are written like `"30s"`, `"10m"` or `"7d"`. The other specification d
 | `limits.stale_threshold` | 10 s to 7 days | How old a device command may be when it arrives | `staleThreshold`, [03 Ordering and freshness](03-session-lifecycle.md#ordering-and-freshness) |
 | `limits.max_launched` | 1 to 50 | Launches from devices that may count at once | `maxLaunched`, [02 Limits](02-agent-adapters.md#limits) |
 | `launch.claude`, `launch.codex` | An absolute path | The agent command a launch runs | [02 Launching sessions from a device](02-agent-adapters.md#launching-sessions-from-a-device) |
-| `launch.claude_models` | Up to 32 entries `{ id = "...", name = "..." }`: each `id` 1 to 64 ASCII letters, digits and `.-_:[]`, not starting with `-`, once; each `name` 1 to 64 characters, without control characters or spaces around it | Claude Code's models in the app's AI Model picker, in this order, in place of the ones Claude Code lists (and of denrei's own, Opus 5.5, Fable 5.2, Sonnet 5.5, Haiku 5.5, which stand in when Claude Code's can't be read): list the ones wanted, a newer release's included, and the app shows them with no update. `id` goes to `claude --model`; `name` is shown. Each takes `low` to `max` effort. An empty list leaves Default and Other… only | [02 Models](02-agent-adapters.md#models) |
+| `launch.claude_models` | Up to 32 entries `{ id = "...", name = "..." }`: each `id` 1 to 64 ASCII letters, digits and `.-_:[]`, not starting with `-`, once; each `name` 1 to 64 characters, without control characters or spaces around it | Claude Code's models in the app's AI Model picker, in this order, in place of the ones Claude Code lists (and of Denrei's own, Opus 5.5, Fable 5.2, Sonnet 5.5, Haiku 5.5, which stand in when Claude Code's can't be read): list the ones wanted, a newer release's included, and the app shows them with no update. `id` goes to `claude --model`; `name` is shown. Each takes `low` to `max` effort. An empty list leaves Default and Other… only | [02 Models](02-agent-adapters.md#models) |
 | `launch.release_after` | 5 s to 7 days | How long a Claude Code process the daemon runs for a launched session may be idle before the daemon lets it go; the next instruction starts it again with `--resume` | [02 Where a Claude Code conversation is](02-agent-adapters.md#where-a-claude-code-conversation-is) |
 | `launch.dev_local_clients` | | Development only: lets local clients (`denrei dev-client` without `--device`, in builds with the `dev-client` feature) launch | |
 | `events.retain_per_session` | 100 or more (a smaller value counts as 100) | Events kept per session. Older ones are deleted once they are also older than 30 days | [01 Persistence](01-architecture.md#persistence-daemon-sqlite) |
@@ -187,15 +187,15 @@ Prints one line per check: `ok`, `WARN`, `FAIL`, or `-` for a check that doesn't
 | --- | --- |
 | `config` | FAIL when the config file can't be read or is invalid |
 | `daemon` | FAIL when the control socket doesn't answer (it waits up to 10 s), or is served by another user |
-| `data directory`, `config directory`, `config file`, `log directory`, `database`, `database WAL`, `database shared memory` | One line for each that exists, with its path and mode. FAIL when it belongs to another user, when it can't be looked at, or when group or others have any access ("chmod go-rwx it (the daemon does at start)"). A symbolic link of the user's is `ok`, with a note that its target's mode isn't checked. The config directory has a line of its own only when it is denrei's own (not one `DENREI_CONFIG` points into) and isn't the data directory |
+| `data directory`, `config directory`, `config file`, `log directory`, `database`, `database WAL`, `database shared memory` | One line for each that exists, with its path and mode. FAIL when it belongs to another user, when it can't be looked at, or when group or others have any access ("chmod go-rwx it (the daemon does at start)"). A symbolic link of the user's is `ok`, with a note that its target's mode isn't checked. The config directory has a line of its own only when it is Denrei's own (not one `DENREI_CONFIG` points into) and isn't the data directory |
 | `host signing key`, `host box key` | In a build that isn't signed with a team identifier, the key files, checked like the items above |
 | `host keys` | In a signed build, WARN when key files are still in the data directory: the daemon moves them into the keychain at its next start |
 | `control socket` | Shown when the daemon answers. Who may pair and make the Mac app's requests, as the running daemon reports it. `ok` when only its app may; FAIL when the daemon is signed but can't tell which app it belongs to, so it refuses them all; WARN when the daemon isn't signed with a team identifier and checks no peer ([06-security](06-security.md#control-socket)) |
 | `local path` | FAIL when the local path is on but the daemon reports no TCP port. Skipped when `transport.local` is `false` |
 | `internet path` | ok when the running daemon uses the local network only (`transport.internet`). Otherwise WARN when it is off, with the reason (no relay gateway, or the daemon has no host keys: only the local path works), when its last attempt failed or was rejected, with the reason, or, while the relay is connected, when the latest answer it gathered had no address a device could reach (no STUN reply or router mapping; on a Mac, Local Network access is the usual cause) |
-| `device revisions` | A WARN for each paired device the daemon last refused for its protocol revisions (a channel, or a sealed command of a revision the daemon doesn't speak), naming the side to update: denrei on the device, or denrei for Mac ([05-protocol](05-protocol.md#when-the-two-dont-fit)). The daemon keeps these notes across restarts, until the device connects with revisions in common, is revoked or is paired again |
+| `device revisions` | A WARN for each paired device the daemon last refused for its protocol revisions (a channel, or a sealed command of a revision the daemon doesn't speak), naming the side to update: Denrei on the device, or Denrei for Mac ([05-protocol](05-protocol.md#when-the-two-dont-fit)). The daemon keeps these notes across restarts, until the device connects with revisions in common, is revoked or is paired again |
 | `claude`, `codex` | The version of each agent found on `PATH`, or `-` when it isn't there |
-| `Claude Code plugin`, `Codex plugin` | Only when denrei's plugin for the agent is installed: a WARN that denrei doesn't need it, with the commands that remove it ([Removing the agent plugins](#removing-the-agent-plugins)) |
+| `Claude Code plugin`, `Codex plugin` | Only when Denrei's plugin for the agent is installed: a WARN that Denrei doesn't need it, with the commands that remove it ([Removing the agent plugins](#removing-the-agent-plugins)) |
 
 The design also has `denrei doctor` check the Mac app, the gateway's `/v1/healthz`, whether any device is paired, `allow_unsafe_modes`, and the Mac app's Local Network permission itself (the `internet path` check sees only its effect, an answer without an address). This version doesn't check them yet. The Mac app doesn't run these checks; its menu shows the daemon's state.
 
@@ -204,7 +204,7 @@ The design also has `denrei doctor` check the Mac app, the gateway's `/v1/health
 | File | Contents |
 | --- | --- |
 | `~/Library/Logs/denrei/daemon.jsonl` | Operational log (no content), one JSON object per line: `ts`, `level`, `target`, `msg` and `fields`. Written by the daemon alongside its readable output on standard error. At 10 MiB it moves to `daemon.jsonl.1`, replacing the one there |
-| `~/Library/Logs/denrei/daemon.stderr.log` | The daemon's standard output and error, kept by the Mac app: start-up failures and crashes. When the app starts the daemon and the file is over 5 MB, it moves to `daemon.stderr.log.1`. **Open Logs** in the menu (under **About denrei**) opens this folder |
+| `~/Library/Logs/denrei/daemon.stderr.log` | The daemon's standard output and error, kept by the Mac app: start-up failures and crashes. When the app starts the daemon and the file is over 5 MB, it moves to `daemon.stderr.log.1`. **Open Logs** in the menu (under **About Denrei**) opens this folder |
 | `~/Library/Logs/denrei/audit.jsonl` | The audit log ([06-security](06-security.md#audit-log)). This version doesn't write it yet |
 
 The level comes from `DENREI_LOG`, a `tracing` filter such as `debug` or `denrei_daemon=debug` (default `info`). `DENREI_HOME` moves the state, the config file and the logs under one directory, and `DENREI_CONTROL_SOCK` moves only the control socket; the Mac app passes both on to the daemon it starts ([mac/README.md](../../mac/README.md#running-unsigned-for-development)).
@@ -215,18 +215,18 @@ Start with `denrei doctor` and the menu bar.
 
 | Symptom | Cause and fix |
 | --- | --- |
-| `denrei pair` says "pairing is done from the denrei for Mac menu bar app in signed builds" | The daemon is signed with a team identifier, and takes pairing only from its app. Choose **Pair a New Device…** in the menu |
+| `denrei pair` says "pairing is done from the Denrei for Mac menu bar app in signed builds" | The daemon is signed with a team identifier, and takes pairing only from its app. Choose **Pair a New Device…** in the menu |
 | Pairing ends with "Cancelled on the iPhone.", "Cancelled on the Mac." or "The pairing timed out." | The other side cancelled, or the words weren't confirmed on both sides within 5 minutes. Nothing was stored on either side: start pairing again |
-| Pairing ends with "denrei on this Mac is too old for the device." or "denrei on the device is too old for this Mac." | The app and the Mac speak no protocol revision in common ([Other upgrades](#other-upgrades)). Update the side it names (denrei for Mac with **Check for Updates…**, the app from the App Store), then pair again |
+| Pairing ends with "Denrei on this Mac is too old for the device." or "Denrei on the device is too old for this Mac." | The app and the Mac speak no protocol revision in common ([Other upgrades](#other-upgrades)). Update the side it names (Denrei for Mac with **Check for Updates…**, the app from the App Store), then pair again |
 | A Mac still lists a device that was forgotten in the app | The app tells the Mac at once over an open channel, or else through the relay, and on the local network while the app is open, for up to 30 days. While the app's list says "Removing from <Mac>…", open the app with the Mac awake and its app running. If the Mac uses the local network only and never shows up on the same network, or after **Stop Trying**, the Mac doesn't hear of it: revoke the device in the Mac app |
-| The daemon doesn't start, saying it "cannot read the host keys in the login keychain" | The login keychain is locked, or denrei was denied access to its items. Unlock it (or allow access), then quit and reopen the Mac app. The daemon never makes new keys in that case |
-| A session shows as ended with "it was started at the Mac, where denrei doesn't drive it", or `/denrei:on` or `$denrei:on` is blocked | denrei follows the conversations it runs for a device. Close the conversation at the Mac if it is open there, then resume it from the app |
-| "the denrei daemon is not running" | Open the Mac app, or run `denrei daemon` |
-| The menu says "This build has no bundled daemon" | A self-built app was built before the daemon: build the daemon, then the app again ([Build and install denrei for Mac](#build-and-install-denrei-for-mac)) |
+| The daemon doesn't start, saying it "cannot read the host keys in the login keychain" | The login keychain is locked, or Denrei was denied access to its items. Unlock it (or allow access), then quit and reopen the Mac app. The daemon never makes new keys in that case |
+| A session shows as ended with "it was started at the Mac, where Denrei doesn't drive it", or `/denrei:on` or `$denrei:on` is blocked | Denrei follows the conversations it runs for a device. Close the conversation at the Mac if it is open there, then resume it from the app |
+| "the Denrei daemon is not running" | Open the Mac app, or run `denrei daemon` |
+| The menu says "This build has no bundled daemon" | A self-built app was built before the daemon: build the daemon, then the app again ([Build and install Denrei for Mac](#build-and-install-denrei-for-mac)) |
 | The menu says "On · local network only (no gateway in this build)" | The app was built without a gateway (`DENREI_GATEWAY_URL_DEVELOPMENT` or `_PRODUCTION`, [Local settings](#local-settings)), and `relay.gateway` isn't set. Only the local path works |
 | The menu stays at "On · internet path connecting…" or "reconnecting…" | The daemon can't keep its relay connection. Check that `curl <gateway>/v1/healthz` answers `ok`, and see `denrei status`, which gives the last try's reason, and the daemon log ([Logs](#logs)) |
 | `curl` to a new gateway fails with a TLS error | A new workers.dev subdomain can take a few minutes before its TLS certificate works. Wait and try again |
-| The menu says "Internet path: this Mac found no address for devices" | The daemon's latest answer had no address: its STUN lookups got no reply. On a Mac this is usually Local Network access: macOS asks once whether denrei may use the local network, and until it is allowed the daemon's UDP sends fail. Choose **Turn On denrei in Privacy & Security > Local Network…** in the menu, which opens Privacy & Security, open **Local Network**, and turn denrei on. A build signed differently (a Debug build, say) counts as another app and is asked again. Otherwise a firewall blocks UDP |
+| The menu says "Internet path: this Mac found no address for devices" | The daemon's latest answer had no address: its STUN lookups got no reply. On a Mac this is usually Local Network access: macOS asks once whether Denrei may use the local network, and until it is allowed the daemon's UDP sends fail. Choose **Turn On Denrei in Privacy & Security > Local Network…** in the menu, which opens Privacy & Security, open **Local Network**, and turn Denrei on. A build signed differently (a Debug build, say) counts as another app and is asked again. Otherwise a firewall blocks UDP |
 | The app can't reach the Mac over the internet | Both networks block direct connections, or the Mac didn't answer (asleep, offline, or its app not running: the relay then says the Mac is offline). The app tells a failed direct connection apart from a missing answer. Join the Mac to the iPhone's Personal Hotspot |
 | `xcodebuild` fails at signing: no account, no profile, or a device that isn't registered | Sign in to Xcode with an account of the team (Xcode > Settings > Accounts), and pass `-allowProvisioningUpdates`, plus `-allowProvisioningDeviceRegistration` the first time you build for a new Mac or iPhone ([Signing](#signing)) |
 
@@ -252,42 +252,42 @@ Start with `denrei doctor` and the menu bar.
 
 ## Upgrades
 
-### Updating denrei for Mac
+### Updating Denrei for Mac
 
-- **Checks.** denrei for Mac checks for updates once a day, without asking first, and **Check for Updates…** in its menu checks at once. **Settings > Check for Updates Automatically** in the menu turns the daily check off and on again. It fetches the appcast, `https://denrei.hsbrysk.dev/appcast.xml`, and downloads an update from GitHub Releases ([ADR-0013](../adr/0013-mac-distribution.md)). It sends no system profile.
-- **An update found.** The app shows it with its release notes: at once when the check was asked for or the app has just started, and otherwise as **Update to denrei <version>…** in its menu, so that no window opens over other work. The window offers to install it now, later or never, and to download and install later updates by themselves.
+- **Checks.** Denrei for Mac checks for updates once a day, without asking first, and **Check for Updates…** in its menu checks at once. **Settings > Check for Updates Automatically** in the menu turns the daily check off and on again. It fetches the appcast, `https://denrei.hsbrysk.dev/appcast.xml`, and downloads an update from GitHub Releases ([ADR-0013](../adr/0013-mac-distribution.md)). It sends no system profile.
+- **An update found.** The app shows it with its release notes: at once when the check was asked for or the app has just started, and otherwise as **Update to Denrei <version>…** in its menu, so that no window opens over other work. The window offers to install it now, later or never, and to download and install later updates by themselves.
 - **Integrity.** The app installs only an update signed with the project's key, or one signed with Developer ID by the same team, which is how a new key reaches it ([06-security](06-security.md#updates-of-denrei-for-mac)).
-- **What an update does.** It replaces the whole app; the daemon and the CLI are inside it, so they change with it. To install, Sparkle asks the app to quit, as **Quit denrei** does: the app stops its daemon (`SIGTERM`, then `SIGKILL` after 3 seconds), and once the app has exited Sparkle puts the new one in its place, under the file name the old one had (an app installed as `denrei for Mac.app` keeps that name). **Install and Relaunch** then opens the new app, which starts its own daemon as at every start; an update downloaded in the background installs when the app quits, and the new app runs from its next start.
+- **What an update does.** It replaces the whole app; the daemon and the CLI are inside it, so they change with it. To install, Sparkle asks the app to quit, as **Quit Denrei** does: the app stops its daemon (`SIGTERM`, then `SIGKILL` after 3 seconds), and once the app has exited Sparkle puts the new one in its place, under the file name the old one had (an app installed as `denrei for Mac.app` keeps that name). **Install and Relaunch** then opens the new app, which starts its own daemon as at every start; an update downloaded in the background installs when the app quits, and the new app runs from its next start.
 - **Running sessions.** The new daemon starts from the state in its database, as after any restart of the daemon ([03-session-lifecycle](03-session-lifecycle.md#daemon-restart)):
   - sessions stay open, and devices reconnect; the next instruction goes on with the conversation;
   - a Claude Code turn under way is interrupted, and a Codex one goes on and is followed again;
   - approvals waiting on a device and queued instructions are dropped, with a notice to the device;
-  - a session of a terminal that denrei up to 0.1.4 had connected (`/denrei:on`) is ended: close it at the Mac, then resume it from the device;
+  - a session of a terminal that Denrei up to 0.1.4 had connected (`/denrei:on`) is ended: close it at the Mac, then resume it from the device;
   - a launch that was still starting fails.
 - **Homebrew.** The cask declares `auto_updates true`: the app updates itself, and `brew upgrade` replaces it only when the installed app is older than the cask's version (it hasn't installed the release yet), quitting it first. When the app has already updated itself, `brew upgrade` leaves it alone.
 - **Builds without updates.** Only a build given an appcast and its key (`DENREI_SPARKLE_FEED_URL` and `DENREI_SPARKLE_PUBLIC_KEY`, [Local settings](#local-settings)) has an updater. Others, such as Debug builds and apps built by someone else, show no update items in the menu, and are updated by building them again.
-- **Uninstalling.** Quit the app and move it to the Trash, or `brew uninstall --cask denrei` (`--zap` also removes denrei's data, configuration, logs, preferences and caches). The host keys stay in the login keychain until you delete the items `denrei host_sign` and `denrei host_box`, and an installed command-line tool stays a link in `~/.local/bin`.
+- **Uninstalling.** Quit the app and move it to the Trash, or `brew uninstall --cask denrei` (`--zap` also removes Denrei's data, configuration, logs, preferences and caches). The host keys stay in the login keychain until you delete the items `denrei host_sign` and `denrei host_box`, and an installed command-line tool stays a link in `~/.local/bin`.
 
 ### Removing the agent plugins
 
-denrei up to 0.1.4 needed a plugin in Claude Code and Codex. denrei doesn't use them: one that is installed does nothing, and stays until you remove it, but that Claude Code uninstalls it by itself after its copy of the marketplace is updated ([02-agent-adapters](02-agent-adapters.md#the-agent-plugins)). `denrei doctor`, `denrei status` and the Mac app's menu say when one is there, with the command for that install:
+Denrei up to 0.1.4 needed a plugin in Claude Code and Codex. Denrei doesn't use them: one that is installed does nothing, and stays until you remove it, but that Claude Code uninstalls it by itself after its copy of the marketplace is updated ([02-agent-adapters](02-agent-adapters.md#the-agent-plugins)). `denrei doctor`, `denrei status` and the Mac app's menu say when one is there, with the command for that install:
 
 ```sh
 claude plugin uninstall denrei@denrei
 codex plugin remove denrei@denrei
 ```
 
-Then restart the Claude Code and Codex sessions that run. One started before keeps running the plugin's hooks. The marketplace stays configured. If you added it for denrei alone, `claude plugin marketplace remove denrei` and `codex plugin marketplace remove denrei` take it out too.
+Then restart the Claude Code and Codex sessions that run. One started before keeps running the plugin's hooks. The marketplace stays configured. If you added it for Denrei alone, `claude plugin marketplace remove denrei` and `codex plugin marketplace remove denrei` take it out too.
 
-That an installed plugin does nothing holds for the `denrei` its hooks run: `DENREI_BIN` if it is set, then the one inside denrei for Mac, then an installed one ([02-agent-adapters](02-agent-adapters.md#the-agent-plugins) has the order). When `DENREI_BIN` names one of denrei up to 0.1.4, or denrei for Mac isn't in an Applications folder and such a one is installed elsewhere, its hooks still ask the daemon, which answers with nothing: tool calls and prompts go through, but `/denrei:on` and `$denrei:on` aren't answered with how to go on. Update or remove that one.
+That an installed plugin does nothing holds for the `denrei` its hooks run: `DENREI_BIN` if it is set, then the one inside Denrei for Mac, then an installed one ([02-agent-adapters](02-agent-adapters.md#the-agent-plugins) has the order). When `DENREI_BIN` names one of Denrei up to 0.1.4, or Denrei for Mac isn't in an Applications folder and such a one is installed elsewhere, its hooks still ask the daemon, which answers with nothing: tool calls and prompts go through, but `/denrei:on` and `$denrei:on` aren't answered with how to go on. Update or remove that one.
 
 ### Other upgrades
 
 - The Mac app contains the daemon and the CLI, so they always match. Updating the app restarts the daemon.
-- The iOS app and denrei for Mac work together across releases. The protocol revision changes only with a breaking change, and each side keeps speaking older revisions for as long as it can, at least the one before its own ([05-protocol](05-protocol.md#versions-and-compatibility)). Further apart than that, the side that is too old is named: the iPhone shows "Update denrei on this iPhone." or "Update denrei for Mac on <Mac>.", and the Mac's menu shows "Update denrei on <device>" or "A newer iPhone app needs this Mac's app updated", until the device connects with revisions in common (across restarts of the daemon too); `denrei status` and `denrei doctor` name them as well. Pairing across that gap fails with the same texts on both sides (when it is the iPhone that gives up, an older denrei for Mac says only "Cancelled on the iPhone."), and stores nothing.
+- The iOS app and Denrei for Mac work together across releases. The protocol revision changes only with a breaking change, and each side keeps speaking older revisions for as long as it can, at least the one before its own ([05-protocol](05-protocol.md#versions-and-compatibility)). Further apart than that, the side that is too old is named: the iPhone shows "Update Denrei on this iPhone." or "Update Denrei for Mac on <Mac>.", and the Mac's menu shows "Update Denrei on <device>" or "A newer iPhone app needs this Mac's app updated", until the device connects with revisions in common (across restarts of the daemon too); `denrei status` and `denrei doctor` name them as well. Pairing across that gap fails with the same texts on both sides (when it is the iPhone that gives up, an older Denrei for Mac says only "Cancelled on the iPhone."), and stores nothing.
 - Devices paired before the direct paths (M4 to M6) lack the discovery key, and pair again.
-- A Claude Code session launched from a device as a background session (`claude --bg`) is ended at the daemon's start, with the reason "it ran as a background session, which denrei doesn't drive; resume the conversation to go on", and its session goes rc off. The background session itself is left running: stop it with `claude stop <short id>` or keep using it at the Mac (`claude attach`). Resuming the conversation from a device goes on with it in the daemon's process once nothing else runs it ([02](02-agent-adapters.md#where-a-claude-code-conversation-is)).
-- Event log schema migrations run on daemon start. An older denrei for Mac doesn't start over a database a newer one has migrated: it says the database is from a newer denrei for Mac, and leaves it alone. Install the newer app again.
+- A Claude Code session launched from a device as a background session (`claude --bg`) is ended at the daemon's start, with the reason "it ran as a background session, which Denrei doesn't drive; resume the conversation to go on", and its session goes rc off. The background session itself is left running: stop it with `claude stop <short id>` or keep using it at the Mac (`claude attach`). Resuming the conversation from a device goes on with it in the daemon's process once nothing else runs it ([02](02-agent-adapters.md#where-a-claude-code-conversation-is)).
+- Event log schema migrations run on daemon start. An older Denrei for Mac doesn't start over a database a newer one has migrated: it says the database is from a newer Denrei for Mac, and leaves it alone. Install the newer app again.
 - A signed daemon that finds host key files in the data directory (from a build that kept them there) moves them into the login keychain at its start: it stores them, reads them back and compares them, and only then overwrites the files with zeros and removes them. If the keychain is locked or refuses access, the daemon doesn't start, and says so; it never makes new keys in that case. A key file that differs from the keychain's key stops it too, naming the file ([06-security](06-security.md#host-key-storage)).
 - At every start the daemon takes group and other access away from its data, config and log directories, the config file and the database ([01-architecture](01-architecture.md#files)).
 
@@ -298,7 +298,7 @@ Everything can be built from this repository. A self-built iOS app is a differen
 1. [Apple Developer setup](#apple-developer-setup-once): bundle IDs and App Groups.
 2. [Deploy your gateway](#deploy-your-gateway), for the internet path.
 3. Put your values in `ios/Config/Local.xcconfig` and `mac/Config/Local.xcconfig` ([Local settings](#local-settings)).
-4. [Build and install denrei for Mac](#build-and-install-denrei-for-mac), then [the iOS app](#build-and-install-the-ios-app).
+4. [Build and install Denrei for Mac](#build-and-install-denrei-for-mac), then [the iOS app](#build-and-install-the-ios-app).
 5. For Android, [build and install the Android app](#build-and-install-the-android-app).
 6. Pair as in [2](#2-install-the-ios-app-and-pair), from its step 2.
 
@@ -321,7 +321,7 @@ Choose your bundle IDs: a prefix for the iOS app (for example `com.example.denre
 | `Denrei` (the iOS app) | `com.example.denrei` | App Groups (`group.com.example.denrei`, `group.com.example.denrei.widget`, `group.com.example.denrei.share`), Keychain Sharing (`com.example.denrei.shared`) |
 | `DenreiWidgets` | `com.example.denrei.Widgets` | App Groups (`group.com.example.denrei.widget`) |
 | `DenreiShare` | `com.example.denrei.Share` | App Groups (`group.com.example.denrei.share`) |
-| `DenreiMac` (denrei for Mac) | `com.example.denrei.mac` | None |
+| `DenreiMac` (Denrei for Mac) | `com.example.denrei.mac` | None |
 
 The App Group and keychain group names follow from the prefix (`ios/Config/Base.xcconfig`). With automatic signing, the projects' default, the first build with `-allowProvisioningUpdates` (or from Xcode's UI) registers the App IDs, turns on their capabilities and registers the App Groups. You can also create them by hand in the developer portal (Certificates, Identifiers & Profiles).
 
@@ -374,11 +374,11 @@ cp mac/Config/Local.xcconfig.example mac/Config/Local.xcconfig
 | `mac/` | `CODE_SIGN_IDENTITY` | `Apple Development` for Debug builds signed by your team |
 | `mac/` | `CODE_SIGN_STYLE[config=Release]`, `CODE_SIGN_IDENTITY[config=Release]` | Optional: Developer ID signing by hand for Release builds made in Xcode itself. `mac/scripts/release.sh` passes its own signing settings ([The Mac app](#the-mac-app)) |
 | `mac/` | `DENREI_DAEMON_BINARY` | Optional: another `denrei` to bundle, such as a debug build |
-| `mac/` | `DENREI_SPARKLE_FEED_URL`, `DENREI_SPARKLE_PUBLIC_KEY` | Optional: in-app updates, from your own appcast (`https:/$()/…`), with updates signed with your own EdDSA key, whose public key goes here (a `//` in it too is written `/$()/`). Empty by default: the app then has no updater ([Updating denrei for Mac](#updating-denrei-for-mac)). The official ones are for the official releases only |
+| `mac/` | `DENREI_SPARKLE_FEED_URL`, `DENREI_SPARKLE_PUBLIC_KEY` | Optional: in-app updates, from your own appcast (`https:/$()/…`), with updates signed with your own EdDSA key, whose public key goes here (a `//` in it too is written `/$()/`). Empty by default: the app then has no updater ([Updating Denrei for Mac](#updating-denrei-for-mac)). The official ones are for the official releases only |
 
 Give both apps the same gateways: the iOS app sends its requests to the gateway it was built with, and they reach a Mac only through the gateway that Mac's daemon is connected to. Xcode reads `Local.xcconfig` at every build, so a change to it needs no new `xcodegen generate`.
 
-### Build and install denrei for Mac
+### Build and install Denrei for Mac
 
 ```sh
 (cd daemon && cargo build --release)          # the daemon a Debug build bundles
@@ -387,8 +387,8 @@ xcodegen generate
 xcodebuild -project DenreiMac.xcodeproj -scheme DenreiMac -configuration Debug \
   -destination 'platform=macOS' -derivedDataPath build/dd \
   -allowProvisioningUpdates -allowProvisioningDeviceRegistration build
-ditto "build/dd/Build/Products/Debug/denrei.app" "/Applications/denrei.app"
-open "/Applications/denrei.app"
+ditto "build/dd/Build/Products/Debug/Denrei.app" "/Applications/Denrei.app"
+open "/Applications/Denrei.app"
 cd ..
 ```
 
@@ -457,7 +457,7 @@ An emulator has a network of its own, where the app may not find a Mac. `scripts
 The development client pairs and connects like a device, over the local path.
 
 - **Builds.** It exists only in builds with the Cargo feature `dev-client`, which the release checks refuse, and `denrei pair` needs a daemon that isn't signed with a team identifier, as a `cargo` build is.
-- **Next to denrei for Mac.** Only one daemon runs per data directory, and a `cargo` build refuses to make key files where denrei for Mac keeps keys in the login keychain for the same directory. On a Mac where denrei for Mac runs, give these terminals a directory of their own with `DENREI_HOME`.
+- **Next to Denrei for Mac.** Only one daemon runs per data directory, and a `cargo` build refuses to make key files where Denrei for Mac keeps keys in the login keychain for the same directory. On a Mac where Denrei for Mac runs, give these terminals a directory of their own with `DENREI_HOME`.
 
 Build it, and put `daemon/target/debug` on `PATH`:
 
@@ -474,7 +474,7 @@ Without `--device`, `denrei dev-client` talks to the daemon over the local contr
 
 ### End-to-end checks
 
-The scripts in `scripts/` run a daemon in a temporary directory, and never touch your own denrei, Claude Code or Codex setup. Each one's header says how to build what it needs. Those that play the device with `denrei dev-client` (`local-e2e.py`, `attach-e2e.py`, `launch-e2e.py`, `transcript-e2e.py`), and `local-e2e.py --swift`, which starts a session as a local client, need a build with `--features dev-client`, and stop with that advice when the binary lacks it; the `e2e-unsignaled-classes` build of `internet-e2e.py` includes the feature.
+The scripts in `scripts/` run a daemon in a temporary directory, and never touch your own Denrei, Claude Code or Codex setup. Each one's header says how to build what it needs. Those that play the device with `denrei dev-client` (`local-e2e.py`, `attach-e2e.py`, `launch-e2e.py`, `transcript-e2e.py`), and `local-e2e.py --swift`, which starts a session as a local client, need a build with `--features dev-client`, and stop with that advice when the binary lacks it; the `e2e-unsignaled-classes` build of `internet-e2e.py` includes the feature.
 
 | Script | Checks |
 | --- | --- |
@@ -661,7 +661,7 @@ The script:
 
 One release runs at a time in an output directory: a second one stops at once.
 
-Gatekeeper's verdicts, with `spctl -a -t exec -vv "denrei.app"`:
+Gatekeeper's verdicts, with `spctl -a -t exec -vv "Denrei.app"`:
 
 | Build | Verdict |
 | --- | --- |
@@ -673,7 +673,7 @@ Gatekeeper's verdicts, with `spctl -a -t exec -vv "denrei.app"`:
 
 ```sh
 DENREI_SPARKLE_FEED_URL=https://denrei.hsbrysk.dev/appcast.xml DENREI_SPARKLE_PUBLIC_KEY=<a public key> \
-  mac/scripts/release.sh --local-check      # mac/build/local-check/denrei.app
+  mac/scripts/release.sh --local-check      # mac/build/local-check/Denrei.app
 ```
 
 1. Like a release, it first checks that the third-party notices are up to date.
@@ -691,7 +691,7 @@ DENREI_SPARKLE_FEED_URL=https://denrei.hsbrysk.dev/appcast.xml DENREI_SPARKLE_PU
 
 ```sh
 DENREI_TAP_DIR=~/src/homebrew-tap mac/scripts/publish.sh --notes notes.md mac/build/release/denrei-mac-<version>.zip
-git add site/appcast.xml && git commit -m "denrei for Mac <version>" && git push    # the website workflow deploys the appcast
+git add site/appcast.xml && git commit -m "Denrei for Mac <version>" && git push    # the website workflow deploys the appcast
 (cd ~/src/homebrew-tap && git add Casks/denrei.rb && git commit -m "denrei <version>" && git push)
 ```
 
@@ -699,7 +699,7 @@ git add site/appcast.xml && git commit -m "denrei for Mac <version>" && git push
 
 1. It checks the checkout: no changes, its commit on `main` at GitHub, and its `site/appcast.xml` the one on `main`.
 2. It copies the zip, and checks the copy, which is what it publishes. It refuses it unless:
-   - it holds `denrei.app` alone, named as the app's version and build say, with a whole-number build and the official bundle ID;
+   - it holds `Denrei.app` alone, named as the app's version and build say, with a whole-number build and the official bundle ID;
    - the app's feed is `https://denrei.hsbrysk.dev/appcast.xml`;
    - the app passes `release.sh --verify`, the checks of a Developer ID release after notarization ([The Mac app](#the-mac-app)): the code in it, its signatures and team, Sparkle and the update settings, and an EdDSA public key;
    - Gatekeeper accepts it as notarized Developer ID, and its stapled ticket validates.
@@ -740,7 +740,7 @@ Sparkle compares build numbers (`CFBundleVersion`), not versions: the app offers
 - declares `auto_updates true`, since the app updates itself;
 - has a `livecheck` on the appcast (`strategy :sparkle`);
 - quits the app before uninstalling, which stops its daemon;
-- lists for `zap` denrei's data (`~/Library/Application Support/denrei`), configuration (`~/.config/denrei`) and logs (`~/Library/Logs/denrei`), and the app's preferences, caches and HTTP storage under its bundle ID. A cask can't remove keychain items, so the host keys stay in the login keychain ([Updating denrei for Mac](#updating-denrei-for-mac)).
+- lists for `zap` Denrei's data (`~/Library/Application Support/denrei`), configuration (`~/.config/denrei`) and logs (`~/Library/Logs/denrei`), and the app's preferences, caches and HTTP storage under its bundle ID. A cask can't remove keychain items, so the host keys stay in the login keychain ([Updating Denrei for Mac](#updating-denrei-for-mac)).
 
 #### The update signing key
 
@@ -760,7 +760,7 @@ The EdDSA (Ed25519) key that signs every update. The app holds its public key (`
 
 ### Third-party notices
 
-Each app carries the licenses of the code it is built from, in a text file it shows: denrei for Mac in its menu's **About denrei > Acknowledgements…** window, the iOS app and the Android app in **Settings > Acknowledgements**.
+Each app carries the licenses of the code it is built from, in a text file it shows: Denrei for Mac in its menu's **About Denrei > Acknowledgements…** window, the iOS app and the Android app in **Settings > Acknowledgements**.
 
 | File | What it covers |
 | --- | --- |
@@ -770,7 +770,7 @@ Each app carries the licenses of the code it is built from, in a text file it sh
 
 `scripts/third-party-notices.py` writes them from `daemon/Cargo.lock`. Each file has, in this order:
 
-1. denrei's own license (MIT or Apache-2.0);
+1. Denrei's own license (MIT or Apache-2.0);
 2. the Swift packages from outside the repository (below), and in the Android app's file the libraries of `android/app/gradle.lockfile`, by publisher, with the licenses the script lists for them. It fails for a publisher it doesn't list;
 3. every crate that `cargo tree -e normal` gives for the package on those targets (dependencies of tests and build scripts are left out; procedural macros are kept), with:
    - its version;
@@ -782,12 +782,12 @@ The text of each license file is given once, numbered, for all the crates whose 
 The Rust standard library, which is part of every Rust program, has an entry of its own:
 
 - its in-tree licenses and copyrights from the Rust toolchain's `share/doc/rust/COPYRIGHT-library.html`, with the license texts in `share/doc/rust/licenses`;
-- the crates from outside the Rust project it is built from (addr2line, gimli, hashbrown, libc, memchr, object and others: `STD_CRATES` in the script, with their licenses; denrei uses them under Apache-2.0, and memchr under the Unlicense);
+- the crates from outside the Rust project it is built from (addr2line, gimli, hashbrown, libc, memchr, object and others: `STD_CRATES` in the script, with their licenses; Denrei uses them under Apache-2.0, and memchr under the Unlicense);
 - the parts of LLVM's compiler-rt in `compiler_builtins` (Apache-2.0 WITH LLVM-exception).
 
 The script fails if the standard library of the toolchain has a crate it doesn't list. So the notices depend on the toolchain too: `mise.toml` pins it.
 
-The copies of str0m crates in `daemon/vendor/` are marked as changed for denrei. `cargo` runs with `--locked --offline`, and again with network access, saying so, when the registry lacks a crate's sources.
+The copies of str0m crates in `daemon/vendor/` are marked as changed for Denrei. `cargo` runs with `--locked --offline`, and again with network access, saying so, when the registry lacks a crate's sources.
 
 A crate whose package has no license file (a `NOTICE` or `COPYRIGHT` file alone isn't one, nor an empty file) fails the script, unless the script's `ALLOWLIST` names it, by name and version, with the license it declares, the one of them whose standard text (`scripts/licenses/<SPDX id>.txt`) stands in for the file, and the copyright line with its source. An entry fails the script once the crate's version or declared license changes or the package gains a license file, so each one is looked at again.
 

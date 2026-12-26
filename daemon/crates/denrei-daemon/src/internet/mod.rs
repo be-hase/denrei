@@ -229,7 +229,7 @@ pub struct InternetStatus {
 }
 
 /// What the status says after an answer without candidates.
-pub const NO_ADDRESS: &str = "the last answer had no address a device could reach (no STUN reply or router mapping); on a Mac, check that denrei for Mac may use the local network (System Settings > Privacy & Security > Local Network)";
+pub const NO_ADDRESS: &str = "the last answer had no address a device could reach (no STUN reply or router mapping); on a Mac, check that Denrei for Mac may use the local network (System Settings > Privacy & Security > Local Network)";
 
 impl std::fmt::Display for InternetStatus {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

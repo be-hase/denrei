@@ -114,7 +114,7 @@ The checks are random simulation and the scenario tests. `quint verify` (Apalach
 Left out:
 
 - whether a session's mode is safe (the model has no unsafe modes: the checks at binding and before a delivery are not modeled);
-- the sessions of terminals that a database of denrei up to 0.1.4 holds, and the step that ends them as the daemon starts;
+- the sessions of terminals that a database of Denrei up to 0.1.4 holds, and the step that ends them as the daemon starts;
 - the candidate-directory check of `launch.start`;
 - the deadlines (`stopWait`, `offSessionCloseAfter`, `release_after`), which are actions that may happen at any time;
 - Codex's `sent` delivery state and how its turns are identified;

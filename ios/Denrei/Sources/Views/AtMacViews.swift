@@ -393,7 +393,7 @@ struct OpenOnMacSheet: View {
                         CommandToCopy(command: command)
                         // `denrei resume`, which the denrei menu on the Mac runs too.
                         if session.handsOverAtMac(in: host) {
-                            Text("Or choose it in the denrei menu on the Mac.")
+                            Text("Or choose it in the Denrei menu on the Mac.")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                         }

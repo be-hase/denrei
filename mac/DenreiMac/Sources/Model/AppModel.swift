@@ -166,7 +166,7 @@ import os
         case .running, .external: runningLine
         case .restarting(_, let reason):
             String(localized: "The daemon stopped (\(Self.short(reason, limit: 50))); restarting…")
-        case .failed: String(localized: "denrei can't start")
+        case .failed: String(localized: "Denrei can't start")
         case .notBundled: String(localized: "This build has no bundled daemon")
         }
     }
@@ -221,7 +221,7 @@ import os
         guard supervisor.isReachable, statusError == nil, let status else { return [] }
         var lines: [String] = []
         for o in status.outdated where o.tooOld == .device {
-            lines.append(String(localized: "Update denrei on \(Self.short(o.device, limit: 40))"))
+            lines.append(String(localized: "Update Denrei on \(Self.short(o.device, limit: 40))"))
         }
         if status.outdated.contains(where: { $0.tooOld == .mac }) {
             lines.append(String(localized: "A newer app on your device needs this Mac's app updated"))
@@ -282,7 +282,7 @@ import os
             return c.busy ? String(localized: "Running from your device") : String(localized: "Can be opened at the Mac")
         case .releasing, .released: return String(localized: "Can be opened at the Mac")
         case .mac: return String(localized: "Open at the Mac")
-        case .leftover: return String(localized: "In use by a process from before denrei restarted")
+        case .leftover: return String(localized: "In use by a process from before Denrei restarted")
         case .shared: return c.busy ? String(localized: "Running a turn") : nil
         case .other(let word): return word
         }
@@ -403,8 +403,8 @@ import os
         guard on != hub else { return }
         Task {
             guard await mayStop(
-                String(localized: "Restart denrei now?"), go: String(localized: "Restart"),
-                why: String(localized: "This setting takes effect once denrei has restarted.")), on != hub
+                String(localized: "Restart Denrei now?"), go: String(localized: "Restart"),
+                why: String(localized: "This setting takes effect once Denrei has restarted.")), on != hub
             else { return }
             hub = on
             UserDefaults.standard.set(on, forKey: DaemonSupervisor.hubKey)
@@ -415,7 +415,7 @@ import os
     /// The menu's Quit.
     func quit() {
         Task {
-            if await mayStop(String(localized: "Quit denrei?"), go: String(localized: "Quit")) { AppDelegate.quit() }
+            if await mayStop(String(localized: "Quit Denrei?"), go: String(localized: "Quit")) { AppDelegate.quit() }
         }
     }
 
@@ -435,7 +435,7 @@ import os
         alert.alertStyle = .warning
         alert.messageText = title
         alert.informativeText = lost.map { Self.stopText($0, why: why) } ?? [
-            why, String(localized: "denrei didn't say whether something still runs from your devices. It would stop."),
+            why, String(localized: "Denrei didn't say whether something still runs from your devices. It would stop."),
         ].compactMap(\.self).joined(separator: "\n")
         alert.addButton(withTitle: go)
         alert.addButton(withTitle: stay)

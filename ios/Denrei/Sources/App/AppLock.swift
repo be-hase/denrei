@@ -33,7 +33,7 @@ final class AppLock {
     }
 
     func unlock() async {
-        if await Self.authenticate(reason: String(localized: "Unlock denrei")) {
+        if await Self.authenticate(reason: String(localized: "Unlock Denrei")) {
             locked = false
         }
     }
@@ -71,7 +71,7 @@ struct LockedView: View {
         VStack(spacing: 16) {
             Image(systemName: "lock.fill").font(.largeTitle).foregroundStyle(.secondary)
             if !AppLock.available {
-                Text("Set a passcode on this device to unlock denrei.")
+                Text("Set a passcode on this device to unlock Denrei.")
                     .font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
             Button("Unlock") { Task { await lock.unlock() } }

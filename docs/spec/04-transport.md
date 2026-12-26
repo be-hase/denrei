@@ -19,7 +19,7 @@ The local path is a TCP connection to the daemon on the same network. It needs n
 
 ### Discovery
 
-Discovery lets a device find the daemon on the local network without the network learning which denrei host it is.
+Discovery lets a device find the daemon on the local network without the network learning which Denrei host it is.
 
 **Listener.**
 - The daemon listens on TCP on all interfaces (one dual-stack socket). `[transport] local = false` turns the local path off ([08-setup-and-operations](08-setup-and-operations.md#configuration)).
@@ -45,7 +45,7 @@ Discovery lets a device find the daemon on the local network without the network
 - The TXT record is `v=1`, nothing else.
 - **Name conflicts.** A tag that another service already uses is not renamed, because a renamed tag is no tag. The daemon drops it, logs it ("a Bonjour tag is not announced"), and tries again a minute later. Devices then find the host over the internet path.
 
-**What a tag hides.** The tag hides only which denrei host this is. The Mac's host name in the service's target record and its IP address are visible on the network, as for any Bonjour service. Anyone on the network can copy a tag and announce it.
+**What a tag hides.** The tag hides only which Denrei host this is. The Mac's host name in the service's target record and its IP address are visible on the network, as for any Bonjour service. Anyone on the network can copy a tag and announce it.
 
 **Discovery is a hint.** A device treats a discovered service as a candidate. When the TCP connection or the handshake fails, it tries the next candidate, and the first such failure also starts the internet attempt ([Choosing a path](#choosing-a-path)). Only the handshake authenticates the host.
 
@@ -63,7 +63,7 @@ Discovery lets a device find the daemon on the local network without the network
 **Permissions.**
 - On iOS, the app declares `_denrei._tcp` in `NSBonjourServices` and a purpose string in `NSLocalNetworkUsageDescription`. It asks for local network access the first time it looks for a host.
 - On macOS, the Mac app declares the same keys. The system may ask for the permission when the daemon first announces or accepts connections.
-- A refused registration shows in the daemon's log, as a tag that is not announced, retried every minute. `denrei doctor` checks only that the local path listens on a port; the Mac app shows that port in its menu, under **About denrei**.
+- A refused registration shows in the daemon's log, as a tag that is not announced, retried every minute. `denrei doctor` checks only that the local path listens on a port; the Mac app shows that port in its menu, under **About Denrei**.
 
 **Networks.** With Personal Hotspot, the Mac joins the iPhone's network, and Bonjour usually works on it as on any Wi-Fi ([Q16](../open-questions.md#q16-bonjour-on-personal-hotspot-and-home-wi-fi)). Some Wi-Fi networks (public ones, many offices) isolate their clients. There the local path fails and the internet path is used.
 
@@ -128,7 +128,7 @@ Each attempt is one str0m session on each side, set up through str0m's direct AP
 
 - **ICE servers.** `stun:stun.cloudflare.com:3478` by default. The daemon's `[transport] stun` sets the list; an empty list turns STUN off, which leaves host candidates and, while `[transport] port_mapping` is on, the router's mapping ([Port mapping](#port-mapping)). The app uses the default. There is no TURN.
 - **No trickling.** Each side gathers for at most 2 s, and usually much less ([Gathering](#gathering)), then sends all its candidates in one message. An attempt therefore takes one offer and one answer, plus resends when a relay request gets no answer ([Signaling](#signaling)).
-- **No SDP.** Both ends are denrei, so the signaling messages carry only what differs between attempts: the ICE username fragment and password, the DTLS certificate fingerprint (SHA-256) and the candidates, in a compact form ([05-protocol](05-protocol.md#signaling-messages)). Each side applies the peer's values directly to its session.
+- **No SDP.** Both ends are Denrei, so the signaling messages carry only what differs between attempts: the ICE username fragment and password, the DTLS certificate fingerprint (SHA-256) and the candidates, in a compact form ([05-protocol](05-protocol.md#signaling-messages)). Each side applies the peer's values directly to its session.
 - **No mDNS names.** Candidates carry IP addresses; host candidates are never hidden behind mDNS names.
 - **Binding to identities.** The fingerprints are inside the signed, sealed messages, so the data channel is bound to the identities of both sides. The channel handshake runs on top as usual.
 
@@ -323,7 +323,7 @@ Each attempt has one deadline on the monotonic clock: `open_by`, by which its da
 #### Delivery and what the app shows
 
 - **The relay answers at once.** A request reaches the Mac within the gateway's round trip, or the gateway says why not, so the app knows within seconds whether the Mac is reachable over the internet.
-- **Mac not connected.** A `503` means that the Mac's daemon isn't connected to the relay (the Mac app isn't running, the Mac is asleep or offline, or the Mac uses the local network only). The attempt ends at once, and the app says that the Mac isn't reachable over the internet, and to check that denrei for Mac is running and the Mac is awake.
+- **Mac not connected.** A `503` means that the Mac's daemon isn't connected to the relay (the Mac app isn't running, the Mac is asleep or offline, or the Mac uses the local network only). The attempt ends at once, and the app says that the Mac isn't reachable over the internet, and to check that Denrei for Mac is running and the Mac is awake.
 - **Waiting for the answer.** The app shows "Connecting…" with "Asking the Mac over the internet…". Once 15 s have passed without an answer (checked as each request comes back, and a request can take up to 20 s), it adds that the Mac didn't answer yet and may be busy finding a way to connect, and keeps trying.
 - **No answer.** When the attempt can no longer use an answer, it fails: the app reports that the Mac didn't answer over the internet (or the last refusal, when no offer may have reached the Mac) and retries with [backoff](#connection-lifecycle-device).
 - **No direct path.** After an answer, if the channel doesn't open by `open_by`, the app reports that this network can't connect directly, and suggests Personal Hotspot or the same Wi-Fi.
@@ -496,7 +496,7 @@ These are outcomes the app reports, not errors in `denrei-rtc`:
 | --- | --- | --- |
 | Both sides behind NATs with endpoint-dependent mapping ("symmetric") | STUN succeeds, but no pair answers: `not_connected` | This network can't connect directly |
 | An IPv6-only path on one side and an IPv4-only peer | No address family in common, since the peer's IPv4 candidates aren't synthesized: `not_connected` with that detail | The same |
-| Local Network access denied for denrei for Mac | The daemon's sends fail, so it gets no STUN reply or router mapping; without a global address of its own, it answers with no candidate. Checks from the device may still come through and open the channel, through NATs that let them | When none opens, "this network can't connect directly". The Mac's menu and `denrei status` say that the Mac found no address ([The host's connection](#the-hosts-connection)) |
+| Local Network access denied for Denrei for Mac | The daemon's sends fail, so it gets no STUN reply or router mapping; without a global address of its own, it answers with no candidate. Checks from the device may still come through and open the channel, through NATs that let them | When none opens, "this network can't connect directly". The Mac's menu and `denrei status` say that the Mac found no address ([The host's connection](#the-hosts-connection)) |
 | Local Network access denied on the iPhone | Checks to addresses on the iPhone's own network fail, and the other pairs carry on | When none opens, usually the same. It says instead that Local Network access is off only when the local search reports the denial and the internet attempt ends without a more specific failure (no answer, or closed) |
 
 #### C ABI
@@ -559,7 +559,7 @@ device ── internet path (data channel) ──▶ hub ── local path (TCP)
    └──────────── channel handshake and records, end to end ────────────┘
 ```
 
-- **Off by default.** denrei for Mac turns the role on from its menu (**Settings > Hub for Macs on This Network**, shown only while the internet path runs or the role is on), and starts its daemon with `--hub`, or `--no-hub` while it is off, so the menu decides over the configuration; a daemon on its own takes `transport.hub = true`. Offers reach a hub only through its relay connection: without one, it relays no new channel, and the channels it relays go on. The hub's `welcome` says the role is on (`host.hub`, [05-protocol](05-protocol.md#hello)).
+- **Off by default.** Denrei for Mac turns the role on from its menu (**Settings > Hub for Macs on This Network**, shown only while the internet path runs or the role is on), and starts its daemon with `--hub`, or `--no-hub` while it is off, so the menu decides over the configuration; a daemon on its own takes `transport.hub = true`. Offers reach a hub only through its relay connection: without one, it relays no new channel, and the channels it relays go on. The hub's `welcome` says the role is on (`host.hub`, [05-protocol](05-protocol.md#hello)).
 - **The offer.** The device sends the hub an `rtc.offer` with `forward`, an address of the target on the hub's network (below), under the hub's grant and sealed to the hub, as any of its offers ([05-protocol](05-protocol.md#signaling-messages)). The hub takes it as an attempt of its own: it counts toward the limits on attempts and offers ([Signaling](#signaling)), and its answer goes back the same way.
 - **What the hub forwards to.** Only an address that is local by the listener's rule ([Discovery](#discovery)), and only through a prefix of one of the hub's own interfaces: loopback and link-local addresses, an address with a zone, and the hub's own addresses, are refused. The port is any but 0. An offer to any other address gets no reply. Each TCP connection to the address checks it again against the interfaces as they are then, and is bound to the interface whose prefix (the longest, if several do) takes it in, and sent to the address directly, without routing: no route, a VPN's or a gateway's, carries it elsewhere.
 - **Checking the target first.** While it gathers, the hub opens a TCP connection to the address, within 2 s, and closes it at once. If it can't, it rejects the offer with `unreachable` and closes the attempt. The device then reports that the Mac isn't reachable through the hub. The answer goes out only after the check passed: a repeat of the offer meanwhile gets none.
@@ -648,7 +648,7 @@ The daemon keeps one WebSocket open to its host's object, for as long as it runs
 - **Replaced connections.** A proved connection gets `{"t": "ready"}`. It replaces any other proved connection of the host, which closes with code 4001. A daemon closed with 4001 doesn't connect again for 5 minutes, so two daemons with one host key don't replace each other back and forth at once.
 - **Liveness.** The daemon sends the text `ping` every 30 s, and the gateway answers `pong` without waking the object, which stays hibernated. A host whose last ping (or proof) is more than 75 s old counts as offline.
 - **Reconnecting.** The daemon connects again when the connection ends, when a `pong` doesn't come within 10 s, and when a write to the gateway doesn't finish within 10 s. It waits 1 s, doubling up to 60 s, plus up to a quarter more at random, so that hosts don't all come back at once; a connection that proved the key starts the wait over. Connecting, and each step of the proof, take at most 15 s.
-- **Status.** `denrei status` shows the relay's state: off (no gateway, or the local network only), connecting (with the reason the last try ended), or connected since a time. The Mac app's menu says, in its first line, whether the internet path is ready, connecting, reconnecting or off. While the relay is connected and the latest answer the daemon gathered has no candidate (no STUN reply, no router mapping and no global address of its own), `denrei status` and `denrei doctor` say so, and the menu says that this Mac found no address for devices, and offers **Turn On denrei in Privacy & Security > Local Network…**, which opens Privacy & Security (System Settings has no link to the Local Network pane itself). On a Mac, Local Network access is the usual cause: until denrei for Mac may use the local network, the daemon's UDP sends fail. The answer still goes, since the device's own checks may come through. The next answer with a candidate clears it.
+- **Status.** `denrei status` shows the relay's state: off (no gateway, or the local network only), connecting (with the reason the last try ended), or connected since a time. The Mac app's menu says, in its first line, whether the internet path is ready, connecting, reconnecting or off. While the relay is connected and the latest answer the daemon gathered has no candidate (no STUN reply, no router mapping and no global address of its own), `denrei status` and `denrei doctor` say so, and the menu says that this Mac found no address for devices, and offers **Turn On Denrei in Privacy & Security > Local Network…**, which opens Privacy & Security (System Settings has no link to the Local Network pane itself). On a Mac, Local Network access is the usual cause: until Denrei for Mac may use the local network, the daemon's UDP sends fail. The answer still goes, since the device's own checks may come through. The next answer with a candidate clears it.
 
 ### Grants
 

@@ -135,7 +135,7 @@ fixed! {
     taken_over = "nothing at the Mac has this conversation open any more";
     mac_working = "the session at the Mac is working";
     mac_changed = "another session at the Mac has this conversation open now";
-    mac_not_closable = "denrei can't close this session at the Mac; close it there";
+    mac_not_closable = "Denrei can't close this session at the Mac; close it there";
     mac_suspended = "the session at the Mac is suspended (Ctrl-Z); bring it back with fg and close it there";
     mac_not_ended = "the session at the Mac didn't close; close it there";
     mac_reopened = "It was opened at the Mac again.";
@@ -172,9 +172,9 @@ fixed! {
     not_the_request = "this request isn't the one you answered; look at it again";
     file_changed = "the file changed since this request was shown; answer it at the PC";
     mode_not_allowed = "this session's permission mode isn't allowed on this Mac any more (attach.allow_unsafe_modes is off); choose another in Settings, then send again";
-    releasing = "denrei is letting go of the conversation; continue it at the Mac once it says it has";
-    release_after_turn = "denrei lets go of the conversation when this turn ends; continue it at the Mac once it says it has";
-    unsafe_start = "Claude Code ran in a permission mode denrei doesn't allow (bypassPermissions), so denrei ended it";
+    releasing = "Denrei is letting go of the conversation; continue it at the Mac once it says it has";
+    release_after_turn = "Denrei lets go of the conversation when this turn ends; continue it at the Mac once it says it has";
+    unsafe_start = "Claude Code ran in a permission mode Denrei doesn't allow (bypassPermissions), so Denrei ended it";
     no_answer = "Claude Code didn't answer";
     codex_no_answer = "Codex didn't answer";
     codex_open_in_app = "the conversation is open in another app at the Mac; quit that app there, or continue in a copy";
@@ -184,8 +184,8 @@ fixed! {
     copied_before_turn = "A turn is still running in the original. This copy goes on from before it.";
     codex_connection_lost = "the connection to Codex's app-server was lost";
     codex_still_runs = "Codex still runs what the session started";
-    session_ending = "denrei is ending this session";
-    codex_unsure_turn = "A turn runs in this conversation that may have been started at the Mac, so denrei left it. End again to end it too.";
+    session_ending = "Denrei is ending this session";
+    codex_unsure_turn = "A turn runs in this conversation that may have been started at the Mac, so Denrei left it. End again to end it too.";
     codex_left_at_mac = "What was started at the Mac in this conversation goes on there.";
     // Background tasks.
     task_unknown = "the Mac doesn't know this task any more";
@@ -217,11 +217,11 @@ fixed! {
     resume_running = "the conversation is open elsewhere; close it there first";
     resume_recent = "the conversation was written to in the last 2 minutes, so it may be open elsewhere; close it there, or try again later";
     resume_no_worktree = "a resumed conversation goes on where it ran; leave the worktree off";
-    bad_model = "not a model name denrei accepts";
+    bad_model = "not a model name Denrei accepts";
     bad_effort = "not an effort level this agent takes";
-    bad_mode = "not a permission mode denrei offers";
+    bad_mode = "not a permission mode Denrei offers";
     codex_no_mode = "Codex sessions have no permission mode here";
-    unsafe_mode_refused = "denrei doesn't run sessions that bypass permission prompts";
+    unsafe_mode_refused = "Denrei doesn't run sessions that bypass permission prompts";
     codex_no_default = "Codex can't take a running session back to its default model, effort or permission mode; choose one";
     busy_turn = "a turn is running; change the settings when it is idle";
     busy_delivery = "an instruction is being delivered; try again in a moment";
@@ -231,7 +231,7 @@ fixed! {
     busy_resuming = "the session is being resumed; try again in a moment";
     busy_running = "a turn is running; try again when it is idle";
     busy_background = "a background task is running; try again when it has finished";
-    busy_releasing = "denrei lets go of this conversation when its turn ends; send it again once the conversation is free";
+    busy_releasing = "Denrei lets go of this conversation when its turn ends; send it again once the conversation is free";
     open_at_mac = "the conversation is open at the Mac; close it there, then send again";
     commands_unavailable = "the agent's commands couldn't be read";
     not_an_agent_command = "the agent can't run this command from a device";
@@ -258,19 +258,19 @@ fixed! {
     images_busy = "the Mac is busy with other images; try again";
     upload_mismatch = "the upload doesn't match its sha256; send it again";
     not_an_image = "not a JPEG or PNG image of the declared type, at most 8192 pixels a side and 256 MiB decoded";
-    db_unwritable = "the denrei daemon can't write its database";
-    db_unreadable = "the denrei daemon can't read its database";
-    daemon_stopping = "the denrei daemon is stopping";
-    command_unfinished = "the denrei daemon couldn't finish the command";
-    attachments_unwritable = "the denrei daemon can't store attachments";
-    upload_unwritten = "the denrei daemon couldn't write the upload";
-    upload_unread = "the denrei daemon couldn't read the upload";
+    db_unwritable = "the Denrei daemon can't write its database";
+    db_unreadable = "the Denrei daemon can't read its database";
+    daemon_stopping = "the Denrei daemon is stopping";
+    command_unfinished = "the Denrei daemon couldn't finish the command";
+    attachments_unwritable = "the Denrei daemon can't store attachments";
+    upload_unwritten = "the Denrei daemon couldn't write the upload";
+    upload_unread = "the Denrei daemon couldn't read the upload";
     result_too_large = "the result is too large to send";
 
     // Why an instruction wasn't delivered.
     reconnected = "the session was reconnected";
     turn_stopped = "the turn was stopped";
-    daemon_restarted = "the denrei daemon restarted";
+    daemon_restarted = "the Denrei daemon restarted";
     not_continued = "Codex ended the turn without going on with it (another hook may have stopped it); send it again if needed";
     sender_revoked = "the device that sent it was revoked";
     may_not_have_arrived = "this instruction may not have arrived; resend it if needed";
@@ -287,9 +287,9 @@ fixed! {
     restart_failed = "the restart with new settings failed";
     resume_failed = "the session couldn't be resumed";
     conversation_cleared = "the conversation was cleared, and goes on as a new session";
-    ran_in_background = "it ran as a background session, which denrei doesn't drive; resume the conversation to go on";
-    ran_with_exec = "it ran with codex exec, which denrei doesn't drive; resume the conversation to go on";
-    started_at_mac = "it was started at the Mac, where denrei doesn't drive it; close it there if it is still open, then resume the conversation to go on";
+    ran_in_background = "it ran as a background session, which Denrei doesn't drive; resume the conversation to go on";
+    ran_with_exec = "it ran with codex exec, which Denrei doesn't drive; resume the conversation to go on";
+    started_at_mac = "it was started at the Mac, where Denrei doesn't drive it; close it there if it is still open, then resume the conversation to go on";
     ended_at_mac = "ended at the Mac with denrei end";
 
     // Why a launch failed, or ended.
@@ -298,10 +298,10 @@ fixed! {
     launch_bypasses = "the session bypasses permission prompts (bypassPermissions)";
     launch_never_asks = "the session never asks for approval; choose a permission mode to go on";
     launch_sandbox_unverified = "the session's sandbox can't be verified";
-    launch_approval_unknown = "the session's approval policy isn't one denrei knows; choose a permission mode to go on";
+    launch_approval_unknown = "the session's approval policy isn't one Denrei knows; choose a permission mode to go on";
     launch_writes_outside = "the session's sandbox lets it write outside its directory; choose a permission mode to go on";
-    launch_profile_outside = "your Codex permission profile lets a session write outside its directory, which denrei doesn't run";
-    launch_permissions_unkept = "the conversation was given permissions at the Mac that denrei can't keep; choose your usual ones for it there";
+    launch_profile_outside = "your Codex permission profile lets a session write outside its directory, which Denrei doesn't run";
+    launch_permissions_unkept = "the conversation was given permissions at the Mac that Denrei can't keep; choose your usual ones for it there";
     compact_settings_changed = "the thread's settings changed before /compact";
     compact_settings_unverified = "Codex didn't report the thread's settings before /compact";
     codex_thread_never_ran = "the Codex thread had no turn yet, and Codex can't open it again; launch a new session";
@@ -333,10 +333,10 @@ fixed! {
     session_not_uuid = "the session id isn't a UUID";
     claude_turn_running = "a turn is running in it";
     claude_open_at_mac = "it is open in a terminal at the Mac";
-    claude_state_unknown = "denrei couldn't tell whether it is idle";
+    claude_state_unknown = "Denrei couldn't tell whether it is idle";
     claude_may_be_asking = "it may be waiting at the Mac for a permission or an answer";
     claude_background_running = "a background task it started is still running";
-    claude_stopped_elsewhere = "it was stopped outside denrei";
+    claude_stopped_elsewhere = "it was stopped outside Denrei";
     it_failed = "it failed";
     command_slow = "it didn't finish in time";
     nothing_said = "it said nothing";
@@ -359,9 +359,9 @@ fixed! {
     local_path_down = "the local path is not running; check [transport] in the config and the daemon log";
 
     // Versions.
-    app_too_old = "denrei on this device is too old for this Mac; update it";
-    mac_too_old = "denrei for Mac on this Mac is too old for denrei on this device; update denrei for Mac";
-    unknown_command = "denrei for Mac on this Mac doesn't know this command; update denrei for Mac";
+    app_too_old = "Denrei on this device is too old for this Mac; update it";
+    mac_too_old = "Denrei for Mac on this Mac is too old for Denrei on this device; update Denrei for Mac";
+    unknown_command = "Denrei for Mac on this Mac doesn't know this command; update Denrei for Mac";
 
     // Notices.
     stopped = "Stopped.";
@@ -372,8 +372,8 @@ fixed! {
     opened_at_mac_waits = "The conversation was opened at the Mac during a turn. To go on there, open it again once the turn has ended.";
     claude_app_answers = "The Claude app at the Mac works in this conversation too. What you send waits until it is done.";
     answered_twice = "This conversation was answered here and at the Mac at the same time. Claude goes on from the answer that came last, and doesn't remember the other one.";
-    turn_interrupted = "The turn was interrupted: the denrei daemon restarted.";
-    schedule_waits = "denrei on the Mac restarted. What is scheduled in this conversation runs again once you send something.";
+    turn_interrupted = "The turn was interrupted: the Denrei daemon restarted.";
+    schedule_waits = "Denrei on the Mac restarted. What is scheduled in this conversation runs again once you send something.";
     codex_settings_changed = "The new settings apply from Codex's next turn.";
     compacted_plain = "Compacted the conversation.";
     earlier_turns_left_out = "Earlier turns at the Mac aren't shown here.";
@@ -427,7 +427,7 @@ impl UnsafeMode {
             Self::ProfileDisabled => "runs with its permission profile disabled",
             Self::UnrestrictedFiles => "has unrestricted file-system access",
             Self::WritesAnywhere => "can write anywhere on the disk",
-            Self::UnclassifiedRule => "has a writable file-system rule denrei can't classify",
+            Self::UnclassifiedRule => "has a writable file-system rule Denrei can't classify",
         }
     }
 }
@@ -510,7 +510,7 @@ impl Text {
         Self::coded(
             "background_stopped_by_restart",
             format!(
-                "denrei on the Mac restarted, which stopped what ran in the background: {what}"
+                "Denrei on the Mac restarted, which stopped what ran in the background: {what}"
             ),
         )
         .with("what", what)
@@ -540,7 +540,7 @@ impl Text {
     pub fn launches_full(running: usize) -> Self {
         Self::coded(
             "launches_full",
-            format!("denrei keeps {running} sessions at most; end one first"),
+            format!("Denrei keeps {running} sessions at most; end one first"),
         )
         .with("running", running)
     }
@@ -660,7 +660,7 @@ impl Text {
     pub fn released(hint: &str) -> Self {
         Self::coded(
             "released",
-            format!("denrei let go of the conversation; continue it at the Mac with {hint}"),
+            format!("Denrei let go of the conversation; continue it at the Mac with {hint}"),
         )
         .with("hint", hint)
     }
@@ -670,7 +670,7 @@ impl Text {
         Self::coded(
             "claude_too_old",
             format!(
-                "Claude Code {version} is older than {minimum}, the oldest denrei runs; update Claude Code"
+                "Claude Code {version} is older than {minimum}, the oldest Denrei runs; update Claude Code"
             ),
         )
         .with("version", version)
@@ -694,7 +694,7 @@ impl Text {
         Self::coded(
             "leftover_running",
             format!(
-                "a Claude Code process denrei ran before it restarted may still run this conversation (pid {pid}), and denrei couldn't end it; end it at the Mac, then send again"
+                "a Claude Code process Denrei ran before it restarted may still run this conversation (pid {pid}), and Denrei couldn't end it; end it at the Mac, then send again"
             ),
         )
         .with("pid", pid)
@@ -754,7 +754,7 @@ impl Text {
         Self::coded(
             "codex_too_old",
             format!(
-                "Codex {version} is older than {minimum}, the oldest denrei runs; update Codex"
+                "Codex {version} is older than {minimum}, the oldest Denrei runs; update Codex"
             ),
         )
         .with("version", version)
@@ -766,7 +766,7 @@ impl Text {
         Self::coded(
             "codex_not_started",
             format!(
-                "denrei couldn't open the Codex thread ({reason}); send the instruction again to try once more"
+                "Denrei couldn't open the Codex thread ({reason}); send the instruction again to try once more"
             ),
         )
         .with_text("reason", reason)
@@ -777,7 +777,7 @@ impl Text {
         Self::coded(
             "codex_exited",
             format!(
-                "denrei lost the Codex thread ({reason}). The next instruction opens it again."
+                "Denrei lost the Codex thread ({reason}). The next instruction opens it again."
             ),
         )
         .with_text("reason", reason)
@@ -807,7 +807,7 @@ impl Text {
         Self::coded(
             "codex_work_left",
             format!(
-                "Codex stopped the turn, but denrei couldn't end the command it was waiting for ({reason}). Background Tasks shows what still runs."
+                "Codex stopped the turn, but Denrei couldn't end the command it was waiting for ({reason}). Background Tasks shows what still runs."
             ),
         )
         .with_text("reason", reason)
@@ -818,7 +818,7 @@ impl Text {
     pub fn codex_unsure_work(what: &str) -> Self {
         Self::coded(
             "codex_unsure_work",
-            format!("Still running, and maybe started at the Mac, so denrei left it: {what}. End again to end it too."),
+            format!("Still running, and maybe started at the Mac, so Denrei left it: {what}. End again to end it too."),
         )
         .with("what", what)
     }
@@ -827,7 +827,7 @@ impl Text {
     pub fn codex_unshown_request(method: &str) -> Self {
         Self::coded(
             "codex_unshown_request",
-            format!("Codex asked for something denrei can't show ({method}); answer it at the Mac"),
+            format!("Codex asked for something Denrei can't show ({method}); answer it at the Mac"),
         )
         .with("method", method)
     }
@@ -837,7 +837,7 @@ impl Text {
     pub fn codex_unshown_declined(method: &str) -> Self {
         Self::coded(
             "codex_unshown_declined",
-            format!("Codex asked for something denrei can't show in full ({method}), so denrei declined it"),
+            format!("Codex asked for something Denrei can't show in full ({method}), so Denrei declined it"),
         )
         .with("method", method)
     }
@@ -848,7 +848,7 @@ impl Text {
     pub fn codex_left_to_mac(method: &str) -> Self {
         Self::coded(
             "codex_left_to_mac",
-            format!("Codex asked for something ({method}) in a turn that may be the Mac's, so denrei left it to the Mac; answer it there"),
+            format!("Codex asked for something ({method}) in a turn that may be the Mac's, so Denrei left it to the Mac; answer it there"),
         )
         .with("method", method)
     }
@@ -857,7 +857,7 @@ impl Text {
     pub fn launch_stopped(agent: &str) -> Self {
         Self::coded(
             "launch_stopped",
-            format!("denrei stopped {} this launch started.", started(agent)),
+            format!("Denrei stopped {} this launch started.", started(agent)),
         )
         .with("agent", agent)
     }
@@ -867,7 +867,7 @@ impl Text {
         Self::coded(
             "launch_stop_failed",
             format!(
-                "denrei couldn't stop {} this launch started ({reason}). End tries again; it can also be ended at the PC.",
+                "Denrei couldn't stop {} this launch started ({reason}). End tries again; it can also be ended at the PC.",
                 started(agent)
             ),
         )
@@ -916,7 +916,7 @@ impl Text {
         Self::coded(
             "claude_not_resumed",
             format!(
-                "denrei didn't resume Claude Code ({reason}). The next instruction tries again; it can also be continued at the Mac with {hint}."
+                "Denrei didn't resume Claude Code ({reason}). The next instruction tries again; it can also be continued at the Mac with {hint}."
             ),
         )
         .with_text("reason", reason)

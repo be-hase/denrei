@@ -1,11 +1,11 @@
-denrei for Mac: licenses
+Denrei for Mac: licenses
 
-denrei (MIT OR Apache-2.0)
+Denrei (MIT OR Apache-2.0)
   LICENSE-APACHE: license text [1]
   LICENSE-MIT: license text [2]
     Copyright (c) 2026 be-hase
 
-The app is built from denrei's own code and, for its in-app updates, the Swift package below.
+The app is built from Denrei's own code and, for its in-app updates, the Swift package below.
 
 Swift packages
 --------------
@@ -14,7 +14,7 @@ Sparkle 2.11.0 (MIT)
   In-app updates. Its LICENSE also covers the code it includes: bsdiff, sais-lite, the portable Ed25519 implementation and SUSignatureVerifier.
   LICENSE: license text [3]
 
-The denrei command in this app, which runs its daemon, is built from denrei's own code and the Rust crates below.
+The denrei command in this app, which runs its daemon, is built from Denrei's own code and the Rust crates below.
 
 Rust crates
 -----------
@@ -1161,12 +1161,12 @@ str0m 0.26.0 (MIT OR Apache-2.0)
   src/packet/LICENSE-APACHE.txt: license text [11]
 
 str0m-proto 0.8.0 (MIT OR Apache-2.0)
-  With changes made for denrei (the copy in daemon/vendor/str0m-proto).
+  With changes made for Denrei (the copy in daemon/vendor/str0m-proto).
   LICENSE-MIT.txt: license text [10]
     Copyright 2022 Martin Algesten
 
 str0m-rust-crypto 0.7.0 (MIT OR Apache-2.0)
-  With changes made for denrei (the copy in daemon/vendor/str0m-rust-crypto).
+  With changes made for Denrei (the copy in daemon/vendor/str0m-rust-crypto).
   LICENSE-MIT.txt: license text [10]
     Copyright 2022 Martin Algesten
 

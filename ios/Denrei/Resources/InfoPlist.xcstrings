@@ -18,7 +18,7 @@
     "NSLocalNetworkUsageDescription" : {
       "extractionState" : "manual",
       "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "denrei finds and connects to your Mac on the local network, such as your Wi-Fi or Personal Hotspot." } },
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Denrei finds and connects to your Mac on the local network, such as your Wi-Fi or Personal Hotspot." } },
         "ja" : { "stringUnit" : { "state" : "translated", "value" : "Wi-Fiやインターネット共有などのローカルネットワークで、Macを見つけて接続するために使います。" } }
       }
     },

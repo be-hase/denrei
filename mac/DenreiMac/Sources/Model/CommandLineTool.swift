@@ -66,7 +66,7 @@ enum CommandLineTool {
                 String(localized: "denrei couldn't be installed"),
                 String(
                     localized:
-                        "There is already \(ToolLink.noun(kind)) named denrei in \(display(directory)), and it isn't a link. denrei leaves it alone: move or rename it, then try again, or choose another folder."))
+                        "There is already \(ToolLink.noun(kind)) named denrei in \(display(directory)), and it isn't a link. Denrei leaves it alone: move or rename it, then try again, or choose another folder."))
             return
         } catch {
             Alerts.show(String(localized: "denrei couldn't be installed"), error.localizedDescription)

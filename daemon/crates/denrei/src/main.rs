@@ -420,7 +420,7 @@ fn init(paths: &Paths) -> anyhow::Result<ExitCode> {
     };
     println!(
         "created host keys in {location}\nhost id: {}\n\nRestart the daemon if it is running, then \
-         pair a device: from the denrei for Mac menu, or with denrei pair if this build is not \
+         pair a device: from the Denrei for Mac menu, or with denrei pair if this build is not \
          signed.",
         keys.id_text()
     );
@@ -500,7 +500,7 @@ fn pair(paths: &Paths) -> anyhow::Result<ExitCode> {
                         .light_color(qrcode::render::unicode::Dense1x2::Dark)
                         .build();
                     println!(
-                        "Scan this with the denrei app (valid for {} minutes):\n\n{art}\n",
+                        "Scan this with the Denrei app (valid for {} minutes):\n\n{art}\n",
                         expires_in / 60
                     );
                     println!("Or open this link on the device:\n{link}\n");
@@ -547,7 +547,7 @@ async fn shutdown_signal() {
 fn connect_daemon(paths: &Paths) -> anyhow::Result<UnixStream> {
     let stream = UnixStream::connect(&paths.socket).with_context(|| {
         format!(
-            "the denrei daemon is not running ({})",
+            "the Denrei daemon is not running ({})",
             paths.socket.display()
         )
     })?;

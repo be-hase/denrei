@@ -1,16 +1,16 @@
-# denrei for Mac
+# Denrei for Mac
 
-The macOS menu bar app of denrei, named just "denrei" at the Mac ([ADR-0010](../docs/adr/0010-mac-app-runs-the-daemon.md)). It is thin: the Rust daemon holds the protocol and the state, and the app
+The macOS menu bar app of Denrei, named just "Denrei" at the Mac ([ADR-0010](../docs/adr/0010-mac-app-runs-the-daemon.md)). It is thin: the Rust daemon holds the protocol and the state, and the app
 
 - bundles the `denrei` binary in `Contents/Helpers/denrei` and runs `denrei daemon` as its child;
 - offers on its first start to open at login (`SMAppService`), which its menu's Settings can change later;
 - gives the daemon the build's gateway (`DenreiGatewayURL`), where the daemon keeps its relay connection for the internet path;
 - shows the daemon's status, pairing (a QR code and six words) and the paired devices;
-- says when denrei's agent plugins are still installed, which it doesn't need, with the commands that remove them;
+- says when Denrei's agent plugins are still installed, which it doesn't need, with the commands that remove them;
 - lists the conversations devices started or resumed, and opens one in a terminal with `denrei resume` ([Opening a conversation in a terminal](#opening-a-conversation-in-a-terminal));
 - installs the `denrei` command-line tool as a link to the bundled binary. Only an existing link is replaced: a file or folder of the same name is left alone and the install is refused;
 - in an official build, updates itself with Sparkle ([Updates](#updates));
-- shows the licenses of denrei, of Sparkle and of the crates the bundled binary is built from (Acknowledgements…).
+- shows the licenses of Denrei, of Sparkle and of the crates the bundled binary is built from (Acknowledgements…).
 
 Install it with `brew install --cask be-hase/tap/denrei`, or from the zip on [GitHub Releases](https://github.com/be-hase/denrei/releases) ([08-setup-and-operations](../docs/spec/08-setup-and-operations.md#1-install-the-mac-app)).
 
@@ -29,7 +29,7 @@ Claude Code's `--resume` picker leaves out the conversations the daemon runs for
 
 - **What an item has.** **Open in a Terminal**, and **Copy Command**, which puts `denrei resume <id>` on the pasteboard to run in a terminal of the user's, with the path of the bundled binary in place of `denrei`: a link to it may be in a directory that isn't on that shell's `PATH`.
 - **Opening.** It writes a `.command` file, a shell script that runs the bundled `denrei resume <session id>` in the conversation's directory, with `DENREI_CONTROL_SOCK` set to the socket the app uses, and opens the file with `NSWorkspace`. `denrei resume` has the daemon hand a Claude Code conversation over (asking first during a Claude Code turn), then runs `claude --resume` or `codex resume` in its place; a Codex thread opens at once.
-- **Why a `.command` file.** Opening a file needs no permission: an AppleScript to Terminal would make macOS ask the user to let denrei for Mac control Terminal (Automation), and the app would need the Apple Events entitlement. A `.command` file also opens in other terminals than Terminal.
+- **Why a `.command` file.** Opening a file needs no permission: an AppleScript to Terminal would make macOS ask the user to let Denrei for Mac control Terminal (Automation), and the app would need the Apple Events entitlement. A `.command` file also opens in other terminals than Terminal.
 - **Which terminal.** **Settings > Open Conversations In** chooses among the terminals installed that run a `.command` file they are given (Terminal, iTerm, Ghostty, Warp and kitty are known); it shows only when there is more than one. **Default** is the app macOS opens `.command` files with if it is one of these, else Terminal: an editor that is the default for them would show the script's text. A choice that was uninstalled since counts as **Default**. Checked with iTerm 3.6.11 and Ghostty 1.4.0.
 - **The file** is created the user's alone (`0700`, never over an existing file, in the app's temporary directory), removed if it can't be written or opened, and removes itself as it starts.
 - **Disabled items.** A conversation open at the Mac already, being opened in a terminal, held by a Claude Code process from before the daemon restarted, or, for Codex, open in another app or archived, says so and can't be chosen.
@@ -45,7 +45,7 @@ A change of the profile reaches Claude Code when the daemon starts again, and Co
 
 ## Quitting
 
-Quitting the app stops the daemon, and with it what Claude Code does for devices. So **Quit denrei**, turning **Hub for Macs on This Network** on or off (which restarts the daemon) and Sparkle's restart for an update ask first when something would be lost, and list it by conversation: a running turn, what runs in the background, instructions that wait, and schedules, which stand still until the next instruction (`resume.list`). A Codex turn goes on in Codex, so it isn't listed. An update that is turned down is installed as the app quits. A quit from elsewhere (logging out, `SIGTERM`, a script) doesn't ask.
+Quitting the app stops the daemon, and with it what Claude Code does for devices. So **Quit Denrei**, turning **Hub for Macs on This Network** on or off (which restarts the daemon) and Sparkle's restart for an update ask first when something would be lost, and list it by conversation: a running turn, what runs in the background, instructions that wait, and schedules, which stand still until the next instruction (`resume.list`). A Codex turn goes on in Codex, so it isn't listed. An update that is turned down is installed as the app quits. A quit from elsewhere (logging out, `SIGTERM`, a script) doesn't ask.
 
 ## Notifications
 
@@ -56,7 +56,7 @@ When a device goes on with a conversation that was open in a terminal at this Ma
 Official builds update themselves with [Sparkle](https://sparkle-project.org) 2 ([ADR-0013](../docs/adr/0013-mac-distribution.md), [DenreiMac/Sources/Model/Updater.swift](DenreiMac/Sources/Model/Updater.swift)).
 
 - **Which builds.** Only a build with `DENREI_SPARKLE_FEED_URL` and `DENREI_SPARKLE_PUBLIC_KEY` (in `Config/Local.xcconfig`, empty by default) has `SUFeedURL` and `SUPublicEDKey` in its `Info.plist`, starts an updater, and shows **Check for Updates…** and **Settings > Check for Updates Automatically** in its menu. Other builds have neither.
-- **Checks.** Once a day by default, without asking first, and with no system profile. An update a scheduled check finds while the user is busy waits as **Update to denrei <version>…** in the menu, instead of opening a window over other work.
+- **Checks.** Once a day by default, without asking first, and with no system profile. An update a scheduled check finds while the user is busy waits as **Update to Denrei <version>…** in the menu, instead of opening a window over other work.
 - **Installing.** Sparkle quits the app to install, which stops the daemon as **Quit** does; the new app starts its own ([08-setup-and-operations](../docs/spec/08-setup-and-operations.md#updating-denrei-for-mac) says what happens to running sessions).
 - **Integrity.** An update must be signed with the project's EdDSA key, or come from the same Developer ID team, which is how a new key reaches the apps ([06-security](../docs/spec/06-security.md#updates-of-denrei-for-mac)).
 - **No XPC services.** Sparkle's XPC services are for sandboxed apps; the app isn't sandboxed, so a build phase removes them and signs Sparkle's helpers and Sparkle with the app's identity and the hardened runtime (`scripts/prepare-sparkle.sh`).
@@ -92,7 +92,7 @@ Xcode 26 and XcodeGen (`mise install` at the repository root provides XcodeGen a
 cd mac
 xcodegen generate
 xcodebuild -project DenreiMac.xcodeproj -scheme DenreiMac -derivedDataPath build/dd build   # Debug, signed to run locally
-open "build/dd/Build/Products/Debug/denrei.app"
+open "build/dd/Build/Products/Debug/Denrei.app"
 ```
 
 The build phase copies `DENREI_DAEMON_BINARY` into the app: by default `daemon/target/release/denrei` in Debug builds, and `mac/build/daemon/denrei` in Release builds (below). To bundle another binary, such as a debug build, set it on the command line or in `Config/Local.xcconfig`:
@@ -145,7 +145,7 @@ xcodebuild -project DenreiMac.xcodeproj -scheme DenreiMac -derivedDataPath build
 A Debug build can draw its menu's items and its submenus' (as lists), windows and questions with made-up data into PNG files. It shows nothing on the desktop, starts no daemon and exits when done. Release builds leave this out.
 
 ```sh
-DENREI_DEMO_SCREENS="$PWD/build/screens" "build/dd/Build/Products/Debug/denrei.app/Contents/MacOS/denrei" \
+DENREI_DEMO_SCREENS="$PWD/build/screens" "build/dd/Build/Products/Debug/Denrei.app/Contents/MacOS/Denrei" \
   -AppleLanguages "(ja)" -AppleLocale ja_JP
 ```
 
@@ -162,7 +162,7 @@ The Debug configuration needs no entitlement, so it runs without an Apple Develo
 The app resolves the daemon's paths like the daemon does: `DENREI_HOME` moves everything and `DENREI_CONTROL_SOCK` moves the socket. Both reach the daemon it starts, so a build can be tried without touching the real setup (a socket path must be shorter than 104 bytes):
 
 ```sh
-DENREI_HOME="$(mktemp -d)" "build/dd/Build/Products/Debug/denrei.app/Contents/MacOS/denrei" \
+DENREI_HOME="$(mktemp -d)" "build/dd/Build/Products/Debug/Denrei.app/Contents/MacOS/Denrei" \
   -DenreiAskedAboutLoginItem YES
 ```
 
@@ -192,7 +192,7 @@ DENREI_HOME="$(mktemp -d)" "build/dd/Build/Products/Debug/denrei.app/Contents/Ma
    cd mac
    xcodegen generate
    xcodebuild -project DenreiMac.xcodeproj -scheme DenreiMac -derivedDataPath build/dd -allowProvisioningUpdates build
-   open "build/dd/Build/Products/Debug/denrei.app"
+   open "build/dd/Build/Products/Debug/Denrei.app"
    ```
 
 Once the daemon has proved its key to the gateway, the menu shows "On · local network and internet". The gateway reaches the app as the Info.plist key `DenreiGatewayURL`, and the daemon as `denrei daemon --gateway`.
@@ -211,7 +211,7 @@ Release builds use `DENREI_GATEWAY_URL_PRODUCTION`.
 | Path | What |
 | --- | --- |
 | `~/Library/Application Support/denrei/control.sock` | The daemon's control socket |
-| `~/Library/Logs/denrei/daemon.stderr.log` | The daemon's standard output and error, kept by the app (start-up failures, crashes). Over 5 MB it becomes `daemon.stderr.log.1` at the next start of the daemon. **Open Logs** (under **About denrei** in the menu) opens this folder |
+| `~/Library/Logs/denrei/daemon.stderr.log` | The daemon's standard output and error, kept by the app (start-up failures, crashes). Over 5 MB it becomes `daemon.stderr.log.1` at the next start of the daemon. **Open Logs** (under **About Denrei** in the menu) opens this folder |
 | `~/.local/bin/denrei` | The command-line tool, once installed: a link into the app |
 | `~/Library/Preferences/<bundle ID>.plist` | The app's preferences: whether it asked about opening at login, and Sparkle's (automatic checks, the last check) |
 | `~/Library/Caches/<bundle ID>/`, `~/Library/HTTPStorages/<bundle ID>/` | Sparkle's downloads while it installs an update, and the URL cache of its checks |

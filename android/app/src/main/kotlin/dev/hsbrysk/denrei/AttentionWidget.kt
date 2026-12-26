@@ -34,7 +34,7 @@ class AttentionWidget : AppWidgetProvider() {
             if (shown.seen == null) {
                 line(R.id.title, tr("Unavailable"))
                 line(R.id.count, null)
-                line(R.id.name, tr("Open denrei to update."))
+                line(R.id.name, tr("Open Denrei to update."))
                 line(R.id.seen, null)
             } else {
                 line(R.id.title, if (shown.count == 0) tr("All clear") else tr("Needs you"))

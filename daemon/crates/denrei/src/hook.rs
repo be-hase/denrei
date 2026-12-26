@@ -26,8 +26,8 @@ const MAX_LOOKED_AT: u64 = 1024 * 1024;
 const DEADLINE: Duration = Duration::from_secs(2);
 
 const HOW_TO_GO_ON: &str = "denrei: remote control isn't turned on inside a session. To go on \
-    from your phone, close this conversation here, then resume it in the denrei app; or start a \
-    session in the app. denrei doesn't need its plugin: `denrei doctor` shows how to remove it.";
+    from your phone, close this conversation here, then resume it in the Denrei app; or start a \
+    session in the app. Denrei doesn't need its plugin: `denrei doctor` shows how to remove it.";
 
 /// `args`: what follows `denrei hook`.
 pub fn run(args: impl Iterator<Item = OsString>) {

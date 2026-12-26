@@ -20,7 +20,7 @@ public struct PairingLink: Sendable {
 
         public var description: String {
             switch self {
-            case .notAPairingLink: "not a denrei pairing link"
+            case .notAPairingLink: "not a Denrei pairing link"
             case .unsupportedVersion: "unsupported pairing link version (update the app)"
             case .missing(let field): "the link has no \(field)"
             case .invalid(let field): "the link has an invalid \(field)"

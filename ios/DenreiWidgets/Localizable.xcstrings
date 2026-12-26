@@ -62,22 +62,22 @@
         }
       }
     },
-    "Open denrei to update." : {
+    "Open Denrei to update." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiを開くと更新されます。"
+            "value" : "Denreiを開くと更新されます。"
           }
         }
       }
     },
-    "Sessions waiting for you, as denrei last saw them." : {
+    "Sessions waiting for you, as Denrei last saw them." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "対応待ちのセッションの数です（denreiが最後に確認した時点）。"
+            "value" : "対応待ちのセッションの数です（Denreiが最後に確認した時点）。"
           }
         }
       }

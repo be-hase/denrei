@@ -19,7 +19,7 @@ struct AttentionWidget: Widget {
                 .containerBackground(.fill.tertiary, for: .widget)
         }
         .configurationDisplayName("Needs You")
-        .description("Sessions waiting for you, as denrei last saw them.")
+        .description("Sessions waiting for you, as Denrei last saw them.")
         .supportedFamilies([.systemSmall, .accessoryCircular, .accessoryRectangular])
     }
 }
@@ -73,7 +73,7 @@ struct AttentionView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Label("Unavailable", systemImage: "questionmark.circle").font(.caption).foregroundStyle(.secondary)
                 if family != .accessoryCircular {
-                    Text("Open denrei to update.").font(.caption)
+                    Text("Open Denrei to update.").font(.caption)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

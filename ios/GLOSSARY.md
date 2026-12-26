@@ -33,7 +33,7 @@ The apps are in English (the source) and Japanese. These are the words their Jap
 | The Claude app (at the Mac) | Claudeアプリ | The Claude desktop app. What works in it: 応答しています, 作業 |
 | Launch | 起動 | Starting a session's agent. A session the app started, where it matters: アプリから起動 (not デバイスから起動) |
 | Start (a session) | 開始 | In the timeline: デバイスからセッションを開始しました |
-| Disconnect (a session) | 接続解除 | Only for a session attached at a Mac with denrei 0.1.4 or older, whose agent keeps running there. Any other is ended (終了) |
+| Disconnect (a session) | 接続解除 | Only for a session attached at a Mac with Denrei 0.1.4 or older, whose agent keeps running there. Any other is ended (終了) |
 | Connect, close the connection (to a Mac) | 接続、切断 | Not 接続解除, which is for a session |
 | Remote control | リモートコントロール | Not in the app's own texts: a session is started, resumed or ended. Only in what older Macs say |
 | Instruction | 指示 | What the user sends to an agent |
@@ -81,6 +81,6 @@ The apps are in English (the source) and Japanese. These are the words their Jap
 
 - Sentences end in です or ます. Buttons, titles and states are nouns.
 - No space between Japanese and Latin words or digits, and no space before 。 or ？.
-- "Claude Code", "Claude", "Codex", "Mac", "iPhone", "Face ID", "Dynamic Island", "denrei", and what is typed (`denrei pair`, `/compact`) stay as they are.
+- "Claude Code", "Claude", "Codex", "Mac", "iPhone", "Face ID", "Dynamic Island", "Denrei", and what is typed (`denrei pair`, `/compact`) stay as they are.
 - Text from an agent, paths, commands and code are shown as they came. Two exceptions: a tool row's summary shows a file's path relative to the session's directory, and the session's header shows the home directory as `~` ([07-ios-app](../docs/spec/07-ios-app.md#session)). What goes to the log, error codes and the protocol stay English.
 - An error has two texts: `description` for the log, in English, and `userText` for the screen.

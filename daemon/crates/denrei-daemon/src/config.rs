@@ -10,7 +10,7 @@ use serde::Deserialize;
 const MAX_WAIT: Duration = Duration::from_secs(7 * 24 * 3600);
 
 /// The file written on first start: every item, commented out at its default.
-pub const DEFAULT_FILE: &str = r##"# denrei configuration (docs/spec/08-setup-and-operations.md#configuration).
+pub const DEFAULT_FILE: &str = r##"# Denrei configuration (docs/spec/08-setup-and-operations.md#configuration).
 # Every item has a default, shown here; remove the leading "# " of a line to change it.
 
 # [transport]
@@ -40,7 +40,7 @@ pub const DEFAULT_FILE: &str = r##"# denrei configuration (docs/spec/08-setup-an
 # claude = "/path/to/claude"    # the agent commands launches run; by default the first found in
 # codex = "/path/to/codex"      # ~/.local/bin, /opt/homebrew/bin, /usr/local/bin, then PATH
 # dev_local_clients = false     # development only: lets local clients (not paired devices) launch
-# release_after = "10m"         # Claude Code: how long a device session's process may sit idle before denrei lets it go (5s to 7d)
+# release_after = "10m"         # Claude Code: how long a device session's process may sit idle before Denrei lets it go (5s to 7d)
 # claude_models = [{ id = "claude-opus-5-5", name = "Opus 5.5" }]   # Claude Code's models in the
 #                               # app's picker, in place of the ones Claude Code lists
 

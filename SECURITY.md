@@ -8,7 +8,7 @@ Please don't report security vulnerabilities in public issues. Report them priva
 
 Include:
 
-- What is affected: the iOS app, denrei for Mac, the daemon, the gateway or the protocol.
+- What is affected: the iOS app, Denrei for Mac, the daemon, the gateway or the protocol.
 - The version or commit.
 - The steps to reproduce it.
 - What an attacker could do with it.
@@ -19,7 +19,7 @@ Don't include real secrets, keys or session content in a report; describe them, 
 
 ## Supported versions
 
-denrei is in pre-release, with no official builds yet. Fixes go into the `main` branch, and later into the latest release.
+Denrei is in pre-release, with no official builds yet. Fixes go into the `main` branch, and later into the latest release.
 
 ## Design
 

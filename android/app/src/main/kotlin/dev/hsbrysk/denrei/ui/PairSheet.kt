@@ -135,7 +135,7 @@ private fun Scan(name: String, onName: (String) -> Unit, start: (String) -> Unit
     if (camera) {
         SectionTitle(tr("Scan the QR code from your Mac"))
         QrScanner(start)
-        Footnote(tr("Choose Pair a New Device in the denrei menu on your Mac, then scan its QR code."))
+        Footnote(tr("Choose Pair a New Device in the Denrei menu on your Mac, then scan its QR code."))
     }
     SectionTitle(tr("Or paste the link"))
     OutlinedTextField(
@@ -143,7 +143,7 @@ private fun Scan(name: String, onName: (String) -> Unit, start: (String) -> Unit
         textStyle = MaterialTheme.typography.bodySmall.mono, maxLines = 5,
         keyboardOptions = KeyboardOptions(KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
     )
-    if (!camera) Footnote(tr("Choose Pair a New Device in the denrei menu on your Mac, then copy the link below its QR code."))
+    if (!camera) Footnote(tr("Choose Pair a New Device in the Denrei menu on your Mac, then copy the link below its QR code."))
     BigButton(tr("Pair"), link.isNotBlank()) { start(link) }
 }
 

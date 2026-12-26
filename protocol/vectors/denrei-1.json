@@ -873,7 +873,7 @@
       "detail": {
         "code": "app_too_old"
       },
-      "message": "denrei on this device is too old for this Mac; update it",
+      "message": "Denrei on this device is too old for this Mac; update it",
       "min_rev": 1,
       "rev": 1,
       "t": "refused"
@@ -883,7 +883,7 @@
       "detail": {
         "code": "mac_too_old"
       },
-      "message": "denrei for Mac on this Mac is too old for denrei on this device; update denrei for Mac",
+      "message": "Denrei for Mac on this Mac is too old for Denrei on this device; update Denrei for Mac",
       "min_rev": 1,
       "rev": 1,
       "t": "refused"
@@ -2304,7 +2304,7 @@
       "detail": {
         "code": "mac_not_closable"
       },
-      "english": "denrei can't close this session at the Mac; close it there"
+      "english": "Denrei can't close this session at the Mac; close it there"
     },
     {
       "detail": {
@@ -2514,19 +2514,19 @@
       "detail": {
         "code": "releasing"
       },
-      "english": "denrei is letting go of the conversation; continue it at the Mac once it says it has"
+      "english": "Denrei is letting go of the conversation; continue it at the Mac once it says it has"
     },
     {
       "detail": {
         "code": "release_after_turn"
       },
-      "english": "denrei lets go of the conversation when this turn ends; continue it at the Mac once it says it has"
+      "english": "Denrei lets go of the conversation when this turn ends; continue it at the Mac once it says it has"
     },
     {
       "detail": {
         "code": "unsafe_start"
       },
-      "english": "Claude Code ran in a permission mode denrei doesn't allow (bypassPermissions), so denrei ended it"
+      "english": "Claude Code ran in a permission mode Denrei doesn't allow (bypassPermissions), so Denrei ended it"
     },
     {
       "detail": {
@@ -2586,13 +2586,13 @@
       "detail": {
         "code": "session_ending"
       },
-      "english": "denrei is ending this session"
+      "english": "Denrei is ending this session"
     },
     {
       "detail": {
         "code": "codex_unsure_turn"
       },
-      "english": "A turn runs in this conversation that may have been started at the Mac, so denrei left it. End again to end it too."
+      "english": "A turn runs in this conversation that may have been started at the Mac, so Denrei left it. End again to end it too."
     },
     {
       "detail": {
@@ -2778,7 +2778,7 @@
       "detail": {
         "code": "bad_model"
       },
-      "english": "not a model name denrei accepts"
+      "english": "not a model name Denrei accepts"
     },
     {
       "detail": {
@@ -2790,7 +2790,7 @@
       "detail": {
         "code": "bad_mode"
       },
-      "english": "not a permission mode denrei offers"
+      "english": "not a permission mode Denrei offers"
     },
     {
       "detail": {
@@ -2802,7 +2802,7 @@
       "detail": {
         "code": "unsafe_mode_refused"
       },
-      "english": "denrei doesn't run sessions that bypass permission prompts"
+      "english": "Denrei doesn't run sessions that bypass permission prompts"
     },
     {
       "detail": {
@@ -2862,7 +2862,7 @@
       "detail": {
         "code": "busy_releasing"
       },
-      "english": "denrei lets go of this conversation when its turn ends; send it again once the conversation is free"
+      "english": "Denrei lets go of this conversation when its turn ends; send it again once the conversation is free"
     },
     {
       "detail": {
@@ -3024,43 +3024,43 @@
       "detail": {
         "code": "db_unwritable"
       },
-      "english": "the denrei daemon can't write its database"
+      "english": "the Denrei daemon can't write its database"
     },
     {
       "detail": {
         "code": "db_unreadable"
       },
-      "english": "the denrei daemon can't read its database"
+      "english": "the Denrei daemon can't read its database"
     },
     {
       "detail": {
         "code": "daemon_stopping"
       },
-      "english": "the denrei daemon is stopping"
+      "english": "the Denrei daemon is stopping"
     },
     {
       "detail": {
         "code": "command_unfinished"
       },
-      "english": "the denrei daemon couldn't finish the command"
+      "english": "the Denrei daemon couldn't finish the command"
     },
     {
       "detail": {
         "code": "attachments_unwritable"
       },
-      "english": "the denrei daemon can't store attachments"
+      "english": "the Denrei daemon can't store attachments"
     },
     {
       "detail": {
         "code": "upload_unwritten"
       },
-      "english": "the denrei daemon couldn't write the upload"
+      "english": "the Denrei daemon couldn't write the upload"
     },
     {
       "detail": {
         "code": "upload_unread"
       },
-      "english": "the denrei daemon couldn't read the upload"
+      "english": "the Denrei daemon couldn't read the upload"
     },
     {
       "detail": {
@@ -3084,7 +3084,7 @@
       "detail": {
         "code": "daemon_restarted"
       },
-      "english": "the denrei daemon restarted"
+      "english": "the Denrei daemon restarted"
     },
     {
       "detail": {
@@ -3174,19 +3174,19 @@
       "detail": {
         "code": "ran_in_background"
       },
-      "english": "it ran as a background session, which denrei doesn't drive; resume the conversation to go on"
+      "english": "it ran as a background session, which Denrei doesn't drive; resume the conversation to go on"
     },
     {
       "detail": {
         "code": "ran_with_exec"
       },
-      "english": "it ran with codex exec, which denrei doesn't drive; resume the conversation to go on"
+      "english": "it ran with codex exec, which Denrei doesn't drive; resume the conversation to go on"
     },
     {
       "detail": {
         "code": "started_at_mac"
       },
-      "english": "it was started at the Mac, where denrei doesn't drive it; close it there if it is still open, then resume the conversation to go on"
+      "english": "it was started at the Mac, where Denrei doesn't drive it; close it there if it is still open, then resume the conversation to go on"
     },
     {
       "detail": {
@@ -3228,7 +3228,7 @@
       "detail": {
         "code": "launch_approval_unknown"
       },
-      "english": "the session's approval policy isn't one denrei knows; choose a permission mode to go on"
+      "english": "the session's approval policy isn't one Denrei knows; choose a permission mode to go on"
     },
     {
       "detail": {
@@ -3240,13 +3240,13 @@
       "detail": {
         "code": "launch_profile_outside"
       },
-      "english": "your Codex permission profile lets a session write outside its directory, which denrei doesn't run"
+      "english": "your Codex permission profile lets a session write outside its directory, which Denrei doesn't run"
     },
     {
       "detail": {
         "code": "launch_permissions_unkept"
       },
-      "english": "the conversation was given permissions at the Mac that denrei can't keep; choose your usual ones for it there"
+      "english": "the conversation was given permissions at the Mac that Denrei can't keep; choose your usual ones for it there"
     },
     {
       "detail": {
@@ -3426,7 +3426,7 @@
       "detail": {
         "code": "claude_state_unknown"
       },
-      "english": "denrei couldn't tell whether it is idle"
+      "english": "Denrei couldn't tell whether it is idle"
     },
     {
       "detail": {
@@ -3444,7 +3444,7 @@
       "detail": {
         "code": "claude_stopped_elsewhere"
       },
-      "english": "it was stopped outside denrei"
+      "english": "it was stopped outside Denrei"
     },
     {
       "detail": {
@@ -3564,19 +3564,19 @@
       "detail": {
         "code": "app_too_old"
       },
-      "english": "denrei on this device is too old for this Mac; update it"
+      "english": "Denrei on this device is too old for this Mac; update it"
     },
     {
       "detail": {
         "code": "mac_too_old"
       },
-      "english": "denrei for Mac on this Mac is too old for denrei on this device; update denrei for Mac"
+      "english": "Denrei for Mac on this Mac is too old for Denrei on this device; update Denrei for Mac"
     },
     {
       "detail": {
         "code": "unknown_command"
       },
-      "english": "denrei for Mac on this Mac doesn't know this command; update denrei for Mac"
+      "english": "Denrei for Mac on this Mac doesn't know this command; update Denrei for Mac"
     },
     {
       "detail": {
@@ -3630,13 +3630,13 @@
       "detail": {
         "code": "turn_interrupted"
       },
-      "english": "The turn was interrupted: the denrei daemon restarted."
+      "english": "The turn was interrupted: the Denrei daemon restarted."
     },
     {
       "detail": {
         "code": "schedule_waits"
       },
-      "english": "denrei on the Mac restarted. What is scheduled in this conversation runs again once you send something."
+      "english": "Denrei on the Mac restarted. What is scheduled in this conversation runs again once you send something."
     },
     {
       "detail": {
@@ -3696,14 +3696,14 @@
         "code": "background_stopped_by_restart",
         "what": "npm run dev"
       },
-      "english": "denrei on the Mac restarted, which stopped what ran in the background: npm run dev"
+      "english": "Denrei on the Mac restarted, which stopped what ran in the background: npm run dev"
     },
     {
       "detail": {
         "code": "launches_full",
         "running": 4
       },
-      "english": "denrei keeps 4 sessions at most; end one first"
+      "english": "Denrei keeps 4 sessions at most; end one first"
     },
     {
       "detail": {
@@ -3804,7 +3804,7 @@
         "code": "released",
         "hint": "claude --resume b3372839-fda9-47d8-b7f2-3e6aa5b5761c"
       },
-      "english": "denrei let go of the conversation; continue it at the Mac with claude --resume b3372839-fda9-47d8-b7f2-3e6aa5b5761c"
+      "english": "Denrei let go of the conversation; continue it at the Mac with claude --resume b3372839-fda9-47d8-b7f2-3e6aa5b5761c"
     },
     {
       "detail": {
@@ -3812,7 +3812,7 @@
         "minimum": "2.1.354",
         "version": "2.1.300"
       },
-      "english": "Claude Code 2.1.300 is older than 2.1.354, the oldest denrei runs; update Claude Code"
+      "english": "Claude Code 2.1.300 is older than 2.1.354, the oldest Denrei runs; update Claude Code"
     },
     {
       "detail": {
@@ -3835,7 +3835,7 @@
         "code": "leftover_running",
         "pid": "4242"
       },
-      "english": "a Claude Code process denrei ran before it restarted may still run this conversation (pid 4242), and denrei couldn't end it; end it at the Mac, then send again"
+      "english": "a Claude Code process Denrei ran before it restarted may still run this conversation (pid 4242), and Denrei couldn't end it; end it at the Mac, then send again"
     },
     {
       "detail": {
@@ -3880,7 +3880,7 @@
         "minimum": "0.179.0",
         "version": "0.170.0"
       },
-      "english": "Codex 0.170.0 is older than 0.179.0, the oldest denrei runs; update Codex"
+      "english": "Codex 0.170.0 is older than 0.179.0, the oldest Denrei runs; update Codex"
     },
     {
       "detail": {
@@ -3889,7 +3889,7 @@
           "code": "codex_open_in_app"
         }
       },
-      "english": "denrei couldn't open the Codex thread (the conversation is open in another app at the Mac; quit that app there, or continue in a copy); send the instruction again to try once more"
+      "english": "Denrei couldn't open the Codex thread (the conversation is open in another app at the Mac; quit that app there, or continue in a copy); send the instruction again to try once more"
     },
     {
       "detail": {
@@ -3898,7 +3898,7 @@
           "code": "codex_connection_lost"
         }
       },
-      "english": "denrei lost the Codex thread (the connection to Codex's app-server was lost). The next instruction opens it again."
+      "english": "Denrei lost the Codex thread (the connection to Codex's app-server was lost). The next instruction opens it again."
     },
     {
       "detail": {
@@ -3919,7 +3919,7 @@
         "code": "codex_unsure_work",
         "what": "`npm run dev`"
       },
-      "english": "Still running, and maybe started at the Mac, so denrei left it: `npm run dev`. End again to end it too."
+      "english": "Still running, and maybe started at the Mac, so Denrei left it: `npm run dev`. End again to end it too."
     },
     {
       "detail": {
@@ -3928,42 +3928,42 @@
           "code": "codex_still_runs"
         }
       },
-      "english": "Codex stopped the turn, but denrei couldn't end the command it was waiting for (Codex still runs what the session started). Background Tasks shows what still runs."
+      "english": "Codex stopped the turn, but Denrei couldn't end the command it was waiting for (Codex still runs what the session started). Background Tasks shows what still runs."
     },
     {
       "detail": {
         "code": "codex_unshown_request",
         "method": "mcpServer/elicitation/request"
       },
-      "english": "Codex asked for something denrei can't show (mcpServer/elicitation/request); answer it at the Mac"
+      "english": "Codex asked for something Denrei can't show (mcpServer/elicitation/request); answer it at the Mac"
     },
     {
       "detail": {
         "code": "codex_unshown_declined",
         "method": "item/permissions/requestApproval"
       },
-      "english": "Codex asked for something denrei can't show in full (item/permissions/requestApproval), so denrei declined it"
+      "english": "Codex asked for something Denrei can't show in full (item/permissions/requestApproval), so Denrei declined it"
     },
     {
       "detail": {
         "code": "codex_left_to_mac",
         "method": "item/tool/requestUserInput"
       },
-      "english": "Codex asked for something (item/tool/requestUserInput) in a turn that may be the Mac's, so denrei left it to the Mac; answer it there"
+      "english": "Codex asked for something (item/tool/requestUserInput) in a turn that may be the Mac's, so Denrei left it to the Mac; answer it there"
     },
     {
       "detail": {
         "agent": "claude",
         "code": "launch_stopped"
       },
-      "english": "denrei stopped the Claude session this launch started."
+      "english": "Denrei stopped the Claude session this launch started."
     },
     {
       "detail": {
         "agent": "codex",
         "code": "launch_stopped"
       },
-      "english": "denrei stopped the Codex turn this launch started."
+      "english": "Denrei stopped the Codex turn this launch started."
     },
     {
       "detail": {
@@ -3973,7 +3973,7 @@
           "code": "codex_no_answer"
         }
       },
-      "english": "denrei couldn't stop the Codex turn this launch started (Codex didn't answer). End tries again; it can also be ended at the PC."
+      "english": "Denrei couldn't stop the Codex turn this launch started (Codex didn't answer). End tries again; it can also be ended at the PC."
     },
     {
       "detail": {
@@ -4018,7 +4018,7 @@
           "code": "claude_turn_running"
         }
       },
-      "english": "denrei didn't resume Claude Code (a turn is running in it). The next instruction tries again; it can also be continued at the Mac with claude attach b3372839."
+      "english": "Denrei didn't resume Claude Code (a turn is running in it). The next instruction tries again; it can also be continued at the Mac with claude attach b3372839."
     },
     {
       "detail": {
@@ -4203,14 +4203,14 @@
         "code": "session_unsafe",
         "mode": "unclassified_rule"
       },
-      "english": "the session has a writable file-system rule denrei can't classify"
+      "english": "the session has a writable file-system rule Denrei can't classify"
     },
     {
       "detail": {
         "code": "unsafe_mode_off",
         "mode": "unclassified_rule"
       },
-      "english": "The session has a writable file-system rule denrei can't classify, so rc was turned off."
+      "english": "The session has a writable file-system rule Denrei can't classify, so rc was turned off."
     }
   ]
 }

@@ -57,7 +57,7 @@ private struct MenuBarLabel: View {
 
     var body: some View {
         Image(systemName: delegate.model.menuBarSymbol)
-            .accessibilityLabel("denrei")
+            .accessibilityLabel("Denrei")
             // For the menu outside the menu bar, which belongs to no scene.
             .onAppear { delegate.openWindow = openWindow }
     }

@@ -49,7 +49,7 @@ fun HostsScreen(screens: Screens, pair: () -> Unit) {
     var forgetting by remember { mutableStateOf<HostConnection?>(null) }
     var stopping by remember { mutableStateOf<HostStore.Untold?>(null) }
     Screen(
-        { Text("denrei") }, null,
+        { Text("Denrei") }, null,
         actions = {
             IconButton(pair) { Icon(Icons.Default.Add, tr("Pair a Mac")) }
             IconButton(screens::settings) { Icon(Icons.Default.Settings, tr("Settings")) }
@@ -68,7 +68,7 @@ fun HostsScreen(screens: Screens, pair: () -> Unit) {
                 item("empty") {
                     Empty(
                         Icons.Default.Computer, tr("No Macs yet"),
-                        tr("Choose Pair a New Device in the denrei menu on your Mac, then scan its QR code."),
+                        tr("Choose Pair a New Device in the Denrei menu on your Mac, then scan its QR code."),
                     ) { Button(pair) { Text(tr("Pair a Mac")) } }
                 }
             }
@@ -95,7 +95,7 @@ fun HostsScreen(screens: Screens, pair: () -> Unit) {
     stopping?.let { mac ->
         Confirm(
             tr("Stop trying to tell %@?", mac.name),
-            tr("%@ keeps this device until you revoke it there, in Paired Devices… in the denrei menu.", mac.name),
+            tr("%@ keeps this device until you revoke it there, in Paired Devices… in the Denrei menu.", mac.name),
             tr("Stop Trying"), onDismiss = { stopping = null },
         ) { model.stopTelling(mac) }
     }

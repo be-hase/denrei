@@ -606,8 +606,8 @@ final class HostConnection: Identifiable {
     /// this host.
     func update(_ side: ConnectionError.Outdated) -> String {
         switch side {
-        case .app: String(localized: "Update denrei on this iPhone.")
-        case .mac: String(localized: "Update denrei for Mac on \(host.name).")
+        case .app: String(localized: "Update Denrei on this iPhone.")
+        case .mac: String(localized: "Update Denrei for Mac on \(host.name).")
         }
     }
 
@@ -617,12 +617,12 @@ final class HostConnection: Identifiable {
         if let side = error.outdated { return update(side) }
         return switch error {
         case .notFound:
-            String(localized: "The Mac wasn't found on this network. Is it awake, with denrei running, on the same Wi-Fi or Personal Hotspot?")
+            String(localized: "The Mac wasn't found on this network. Is it awake, with Denrei running, on the same Wi-Fi or Personal Hotspot?")
         // Through a hub, the internet path's answer is the hub's.
         case .noAnswer where triedHub != nil:
             String(localized: "\(triedHub ?? "") didn't answer over the internet in time.")
         case .relay(.offline) where triedHub != nil:
-            String(localized: "\(triedHub ?? "") isn't reachable over the internet. Is it awake, with denrei for Mac running?")
+            String(localized: "\(triedHub ?? "") isn't reachable over the internet. Is it awake, with Denrei for Mac running?")
         case .noDirectPath where triedHub != nil:
             String(localized: "This network can't connect directly to \(triedHub ?? ""). Try the iPhone's Personal Hotspot, or the same Wi-Fi as \(hostName).")
         case .relay(.rateLimited) where triedHub != nil:
@@ -630,7 +630,7 @@ final class HostConnection: Identifiable {
         case .noAnswer:
             String(localized: "The Mac didn't answer over the internet in time.")
         case .relay(.offline):
-            String(localized: "The Mac isn't reachable over the internet. Is it awake, with denrei for Mac running?")
+            String(localized: "The Mac isn't reachable over the internet. Is it awake, with Denrei for Mac running?")
         case .noDirectPath:
             String(localized: "This network can't connect directly to the Mac. Try the iPhone's Personal Hotspot, or the same Wi-Fi as the Mac.")
         case .relay(.rateLimited):
@@ -1607,11 +1607,11 @@ final class HostConnection: Identifiable {
             case "bad_response": String(localized: "The Mac didn't say which launch it started.")
             case "not_paired", "not_allowed": String(localized: "The Mac doesn't allow that from this device.")
             // A command this app has that the Mac's denrei doesn't yet.
-            case "unsupported": String(localized: "Update denrei for Mac to do this from this device.")
+            case "unsupported": String(localized: "Update Denrei for Mac to do this from this device.")
             // Sealed in a revision the Mac doesn't speak.
             case "outdated":
                 message?.code == "app_too_old"
-                    ? String(localized: "Update denrei on this iPhone.") : String(localized: "Update denrei for Mac.")
+                    ? String(localized: "Update Denrei on this iPhone.") : String(localized: "Update Denrei for Mac.")
             default: nil
             }
         }

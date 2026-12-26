@@ -523,7 +523,7 @@ fn launches_after_a_restart() {
     assert_eq!(e.launches[&starting].rec.state, LaunchState::Failed);
     assert_eq!(
         e.launches[&starting].rec.reason.as_ref().map(Text::english),
-        Some("the denrei daemon restarted")
+        Some("the Denrei daemon restarted")
     );
     assert_eq!(e.launches[&bound].rec.state, LaunchState::Bound);
     let spawn = opened(&mut e);

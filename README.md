@@ -1,4 +1,4 @@
-# denrei
+# Denrei
 
 Remote control for Claude Code and Codex from your iPhone or Android phone. Your phone talks to your Mac directly; no server carries your conversations.
 
@@ -6,13 +6,13 @@ Website: [denrei.hsbrysk.dev](https://denrei.hsbrysk.dev/) ([privacy policy](htt
 
 > **Status: early release.**
 >
-> - **Released:** denrei for Mac 0.2.9, signed with Developer ID and notarized: `brew install --cask be-hase/tap/denrei`, or the zip from [GitHub Releases](https://github.com/be-hase/denrei/releases). It updates itself. It runs Claude Code 2.1.354 or later and Codex 0.179.0 or later, and needs no plugin in either. The production gateway, with the relay described here, is deployed.
+> - **Released:** Denrei for Mac 0.2.9, signed with Developer ID and notarized: `brew install --cask be-hase/tap/denrei`, or the zip from [GitHub Releases](https://github.com/be-hase/denrei/releases). It updates itself. It runs Claude Code 2.1.354 or later and Codex 0.179.0 or later, and needs no plugin in either. The production gateway, with the relay described here, is deployed.
 > - **Coming:** the iPhone app on the App Store. Until then, build the iOS app yourself ([setup](docs/spec/08-setup-and-operations.md#building-it-yourself)). The Android app is built the same way ([android/README.md](android/README.md)), and has run only in an emulator.
 > - **Tested:** the end-to-end tests run on one machine, and the apps run on a real iPhone and Mac, over the local network and over the internet through the relay of a deployed gateway. Wider testing on more devices and networks is still to do ([roadmap](docs/spec/09-roadmap.md)).
 
 ## What it does
 
-From the native denrei iPhone app, you start a Claude Code or Codex session in one of your recent project directories on the Mac, or resume a conversation you began at your desk. Then you can:
+From the native Denrei iPhone app, you start a Claude Code or Codex session in one of your recent project directories on the Mac, or resume a conversation you began at your desk. Then you can:
 
 - Follow the conversation: the agent's replies, the tools it runs, and the diffs it makes
 - Send the next instruction by typing, by voice (the words show as you say them), or with images and screenshots
@@ -22,25 +22,25 @@ From the native denrei iPhone app, you start a Claude Code or Codex session in o
 - See at a glance, in a widget, which sessions need you
 - Stop the current turn
 
-Back at your desk, `denrei resume` or the menu of denrei for Mac opens the same conversation in a terminal. One that is open there can be read along on the phone; close it there, or tap **Continue Here** on the phone, and it goes on on the phone. While the Claude desktop app only shows it, you can use it from the phone as it is. Codex lets only one app at a time have a conversation: while the ChatGPT app has it, the phone can read it or go on in a copy, and **Try Again** in the ChatGPT app takes back one the phone has, once nothing runs in it. An archived Codex conversation can be unarchived from the phone. Nothing is installed in Claude Code or Codex.
+Back at your desk, `denrei resume` or the menu of Denrei for Mac opens the same conversation in a terminal. One that is open there can be read along on the phone; close it there, or tap **Continue Here** on the phone, and it goes on on the phone. While the Claude desktop app only shows it, you can use it from the phone as it is. Codex lets only one app at a time have a conversation: while the ChatGPT app has it, the phone can read it or go on in a copy, and **Try Again** in the ChatGPT app takes back one the phone has, once nothing runs in it. An archived Codex conversation can be unarchived from the phone. Nothing is installed in Claude Code or Codex.
 
 ## Why
 
-Claude Code and Codex both have official remote control features. Some environments can't use them: an organization may turn them off, or they may not be offered for the way you sign in. denrei keeps the conversation between your own devices, and needs no account of its own.
+Claude Code and Codex both have official remote control features. Some environments can't use them: an organization may turn them off, or they may not be offered for the way you sign in. Denrei keeps the conversation between your own devices, and needs no account of its own.
 
 ## How it fits together
 
 | Piece | What it does |
 | --- | --- |
 | The daemon (`denrei`, Rust) | Runs the sessions you start or resume from the phone: Claude Code as a process of its own, Codex as a thread on your own Codex app-server. Passes on your instructions and your answers to approvals, and keeps each session's event log for the phone |
-| denrei for Mac | A menu bar app that runs the daemon, and shows pairing and status |
-| The denrei iOS app | Pairs with the Mac by QR code, shows the sessions and their approvals, and connects to the Macs you keep connected whenever it is open |
-| The denrei Android app | The same on Android, with the device side of the protocol from the Rust workspace |
+| Denrei for Mac | A menu bar app that runs the daemon, and shows pairing and status |
+| The Denrei iOS app | Pairs with the Mac by QR code, shows the sessions and their approvals, and connects to the Macs you keep connected whenever it is open |
+| The Denrei Android app | The same on Android, with the device side of the protocol from the Rust workspace |
 | The gateway | A small Cloudflare Worker that the daemon keeps a connection to. It relays the sealed requests that let the two sides find each other over the internet, and stores nothing |
 
 The daemon and the app talk over an end-to-end encrypted channel, directly: over TCP on the same network (your iPhone's Personal Hotspot or a shared Wi-Fi), or over a WebRTC data channel across the internet when the networks allow it, set up through the gateway's relay. The agents run on your Mac, with your own settings and sign-in.
 
-The conversation never goes through the gateway: the relay carries only connection setup, pairing and unpairing, sealed end to end, and a Mac set to the local network only doesn't connect to it at all. There are no push notifications; the app shows what changed when you open it, or while it stays connected. When a network blocks direct connections, denrei doesn't fall back to a server; join your Mac to your iPhone's Personal Hotspot instead. The design is in [docs/spec/](docs/spec/00-overview.md).
+The conversation never goes through the gateway: the relay carries only connection setup, pairing and unpairing, sealed end to end, and a Mac set to the local network only doesn't connect to it at all. There are no push notifications; the app shows what changed when you open it, or while it stays connected. When a network blocks direct connections, Denrei doesn't fall back to a server; join your Mac to your iPhone's Personal Hotspot instead. The design is in [docs/spec/](docs/spec/00-overview.md).
 
 ## Trying it
 
@@ -69,10 +69,10 @@ You need an Apple Developer Program membership and a Cloudflare account. [docs/s
 1. Choose bundle IDs.
 2. Deploy your own gateway with Cloudflare's `cf` CLI.
 3. Put your team, bundle IDs and gateway URLs in `ios/Config/Local.xcconfig` and `mac/Config/Local.xcconfig`.
-4. Build and install denrei for Mac and the iOS app with `xcodebuild` and automatic signing.
+4. Build and install Denrei for Mac and the iOS app with `xcodebuild` and automatic signing.
 5. Pair the iPhone with the Mac.
 
-### Installing denrei for Mac
+### Installing Denrei for Mac
 
 Install the notarized app with Homebrew, or download the zip from [GitHub Releases](https://github.com/be-hase/denrei/releases) and move the app to Applications:
 
@@ -84,7 +84,7 @@ It updates itself: it checks for updates once a day, and **Check for Updates…*
 
 ### Removing the plugins
 
-denrei for Mac up to 0.1.4 needed a plugin in Claude Code and Codex. One that is still installed does nothing. To remove it (Claude Code may have done so by itself, and then says that it isn't installed):
+Denrei for Mac up to 0.1.4 needed a plugin in Claude Code and Codex. One that is still installed does nothing. To remove it (Claude Code may have done so by itself, and then says that it isn't installed):
 
 ```sh
 claude plugin uninstall denrei@denrei
@@ -101,7 +101,7 @@ Then restart the sessions that run ([08-setup-and-operations](docs/spec/08-setup
 | [docs/adr/](docs/adr/README.md) | Architecture decision records |
 | [docs/model/](docs/model/README.md) | Formal models: the session lifecycle and the record layer (Quint), the cryptographic protocol (ProVerif), and bounded proofs of the parsers (Kani) |
 | [daemon/](daemon/) | Rust workspace: the `denrei` binary (daemon and CLI), the daemon library `denrei-daemon`, the protocol crate `denrei-proto`, and `denrei-rtc`, the internet path that the iOS app links too, and `denrei-device`, the device side for the Android app |
-| [mac/](mac/README.md) | denrei for Mac: the menu bar app that bundles and runs the daemon |
+| [mac/](mac/README.md) | Denrei for Mac: the menu bar app that bundles and runs the daemon |
 | [ios/](ios/) | iOS app (`Denrei`) with its extensions, the protocol package [`DenreiKit`](ios/DenreiKit/README.md), and the [App Store record](ios/AppStore/README.md) |
 | [android/](android/README.md) | The Android app |
 | [gateway/](gateway/README.md) | The gateway and its relay (Cloudflare Worker, deployed with the `cf` CLI) |
@@ -111,8 +111,8 @@ Then restart the sessions that run ([08-setup-and-operations](docs/spec/08-setup
 
 ## License
 
-denrei is licensed under either of the [Apache License, Version 2.0](LICENSE-APACHE) or the [MIT License](LICENSE-MIT), at your option. The code in `daemon/vendor/` keeps the license of its own project, given in its directory.
+Denrei is licensed under either of the [Apache License, Version 2.0](LICENSE-APACHE) or the [MIT License](LICENSE-MIT), at your option. The code in `daemon/vendor/` keeps the license of its own project, given in its directory.
 
 The apps carry the licenses of the third-party crates they are built from, and show them under Acknowledgements. `scripts/third-party-notices.py` writes those files from `daemon/Cargo.lock` ([08-setup-and-operations](docs/spec/08-setup-and-operations.md#third-party-notices)).
 
-Unless you explicitly state otherwise, any contribution you intentionally submit for inclusion in denrei, as defined in the Apache-2.0 license, is dual licensed as above, without any additional terms or conditions.
+Unless you explicitly state otherwise, any contribution you intentionally submit for inclusion in Denrei, as defined in the Apache-2.0 license, is dual licensed as above, without any additional terms or conditions.

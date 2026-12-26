@@ -104,8 +104,8 @@ class MainActivity : FragmentActivity() {
         val model = app.model
         if (model == null) {
             Problem(
-                tr("denrei can't start"),
-                tr("This device's key or its list of Macs can't be read. To start over, clear denrei's storage in Android's settings, then pair again."),
+                tr("Denrei can't start"),
+                tr("This device's key or its list of Macs can't be read. To start over, clear Denrei's storage in Android's settings, then pair again."),
             )
             return
         }
@@ -127,7 +127,7 @@ class MainActivity : FragmentActivity() {
             Alignment.CenterHorizontally,
         ) {
             Icon(Icons.Default.Lock, null, Modifier.size(40.dp), MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(tr("denrei is locked"), style = MaterialTheme.typography.titleLarge)
+            Text(tr("Denrei is locked"), style = MaterialTheme.typography.titleLarge)
             Button({ lifecycleScope.launch { lock.unlock(this@MainActivity) } }) { Text(tr("Unlock")) }
         }
     }

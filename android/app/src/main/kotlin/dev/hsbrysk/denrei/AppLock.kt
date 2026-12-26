@@ -87,7 +87,7 @@ class AppLock(private val preferences: Preferences) {
         asks = false
         unlocking = true
         try {
-            if (confirm(activity, tr("Unlock denrei"))) {
+            if (confirm(activity, tr("Unlock Denrei"))) {
                 locked = false
                 asks = true
             }

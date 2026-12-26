@@ -166,7 +166,7 @@ fn hooks_do_nothing(home: &Path) {
         assert_eq!(out["decision"], "block", "{agent} {event}");
         assert_eq!(out.as_object().unwrap().len(), 2, "{out}");
         let reason = out["reason"].as_str().unwrap();
-        assert!(reason.contains("resume it in the denrei app"), "{reason}");
+        assert!(reason.contains("resume it in the Denrei app"), "{reason}");
     }
 }
 

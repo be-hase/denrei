@@ -45,20 +45,20 @@ class ConnectionFailed(val error: JsonObject) : Trouble(error.toString()) {
             "code_spent" -> tr("Not paired: %@", tr("this pairing code was already sent to the Mac; start pairing again on the Mac and scan the new code"))
             "pairing_interrupted" -> tr("Not paired: %@", tr("pairing was interrupted; start pairing again on the Mac and scan the new code"))
             "bad_link" -> when (why) {
-                "not_a_link" -> tr("This is not a denrei pairing link.")
-                "version" -> tr("This pairing link is for a newer version of denrei. Update the app.")
+                "not_a_link" -> tr("This is not a Denrei pairing link.")
+                "version" -> tr("This pairing link is for a newer version of Denrei. Update the app.")
                 else -> tr("This pairing link is damaged. Copy it again, or scan the QR code.")
             }
             "unpaired" -> tr("This Mac removed this device.")
             "closed" -> tr("The connection was closed.")
             "no_answer" -> tr("The Mac didn't answer over the internet.")
             "no_direct_path" -> tr("This network can't connect directly to the Mac.")
-            "relay_offline" -> tr("The Mac isn't reachable over the internet. Check that denrei for Mac is running and the Mac is awake.")
+            "relay_offline" -> tr("The Mac isn't reachable over the internet. Check that Denrei for Mac is running and the Mac is awake.")
             "relay_limited" -> tr("The gateway asks to wait %@ before trying again.", Activity.elapsed(error.long("retry_after") ?: 0))
             "relay" -> tr("The gateway can't be reached.")
-            "outdated" -> if (outdated == "app") tr("Update denrei on this iPhone.") else tr("Update denrei for Mac.")
+            "outdated" -> if (outdated == "app") tr("Update Denrei on this iPhone.") else tr("Update Denrei for Mac.")
             "mac_refused" -> tr("The Mac refused: %@", MacText.of(error, "message")?.userText.orEmpty())
-            "hub_unreachable" -> tr("The Mac isn't reachable over the internet. Is it awake, with denrei for Mac running?")
+            "hub_unreachable" -> tr("The Mac isn't reachable over the internet. Is it awake, with Denrei for Mac running?")
             "hub_busy", "mac_busy" -> tr("The Mac refused: %@", tr("the Mac is busy with other connections"))
             "hub_removed" -> tr("Something went wrong: %@", tr("the Mac it's reached through removed this device"))
             "hub_unlinked" -> tr("This Mac is no longer reached through another Mac.")
@@ -88,8 +88,8 @@ class ConnectionFailed(val error: JsonObject) : Trouble(error.toString()) {
          * unauthenticated: any other text is never shown.
          */
         fun known(why: String): String? = when (outdatedBy(why)) {
-            "app" -> tr("this iPhone's denrei is too old")
-            "mac" -> tr("denrei for Mac is too old")
+            "app" -> tr("this iPhone's Denrei is too old")
+            "mac" -> tr("Denrei for Mac is too old")
             else -> reason(why).takeIf {
                 why in setOf(
                     "this device was removed at the Mac", "this device is not paired",
@@ -143,8 +143,8 @@ class CommandFailed(val code: String?, val answer: MacText? = null, val data: Js
         // This app's own: the Mac took a launch, and its answer names none.
         "bad_response" -> tr("The Mac didn't say which launch it started.")
         "not_paired", "not_allowed" -> tr("The Mac doesn't allow that from this device.")
-        "unsupported" -> tr("Update denrei for Mac to do this from this device.")
-        "outdated" -> if (answer?.code == "app_too_old") tr("Update denrei on this iPhone.") else tr("Update denrei for Mac.")
+        "unsupported" -> tr("Update Denrei for Mac to do this from this device.")
+        "outdated" -> if (answer?.code == "app_too_old") tr("Update Denrei on this iPhone.") else tr("Update Denrei for Mac.")
         else -> null
     }
 
@@ -183,7 +183,7 @@ object LaunchRefusal {
         val failed = error as? CommandFailed ?: return error.userText
         // The Mac says how many: that says it all.
         failed.answer?.detail?.int("running")?.takeIf { failed.code == "limit" }?.let {
-            return tr("denrei keeps %lld sessions at most. End one first.", it)
+            return tr("Denrei keeps %lld sessions at most. End one first.", it)
         }
         if (kind == Kind.RESUME) return resume(failed)
         if (failed.code == "not_launched" && kind == Kind.SETTINGS) {
@@ -217,7 +217,7 @@ object LaunchRefusal {
     }
 
     private fun resume(failed: CommandFailed): String = when {
-        failed.code == "unsupported" -> tr("Update denrei for Mac to resume conversations from this device.")
+        failed.code == "unsupported" -> tr("Update Denrei for Mac to resume conversations from this device.")
         // The Mac's own words say why.
         failed.answer != null && failed.code in setOf("busy", "not_found", "bad_request", "unavailable") -> failed.said
         failed.code == "busy" -> tr("This conversation is open on the Mac. Close it there to resume it here.")

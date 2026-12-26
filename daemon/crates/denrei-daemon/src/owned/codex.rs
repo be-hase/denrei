@@ -3395,7 +3395,7 @@ impl Thread {
     /// is declined, so the turn doesn't wait on nobody; in one of the Mac's it is left to
     /// the Mac. Devices get a notice either way.
     fn unshown(&mut self, id: Value, method: &str, owner: Owner, turn: Option<&str>) {
-        tracing::info!(sid = %self.sid, method, ?owner, "a Codex request denrei doesn't show");
+        tracing::info!(sid = %self.sid, method, ?owner, "a Codex request Denrei doesn't show");
         if owner == Owner::Unsure {
             return self.left_to_mac(id, method, turn);
         }
@@ -3406,7 +3406,7 @@ impl Thread {
                 }
                 _ => json!({"jsonrpc": "2.0", "id": id, "error": {
                     "code": -32000,
-                    "message": "denrei can't show this request to the user, so it is declined.",
+                    "message": "Denrei can't show this request to the user, so it is declined.",
                 }}),
             };
             self.send(msg);
@@ -3431,7 +3431,7 @@ impl Thread {
     fn decline_question(&mut self, id: Value) {
         self.send(json!({"jsonrpc": "2.0", "id": id, "error": {
             "code": -32000,
-            "message": "The user isn't at this terminal: denrei showed them the questions, and their next message answers them.",
+            "message": "The user isn't at this terminal: Denrei showed them the questions, and their next message answers them.",
         }}));
     }
 

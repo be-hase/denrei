@@ -11,7 +11,7 @@ Macで動かしているClaude CodeやCodexに、外から指示を出すアプ�
 • ウィジェット：対応待ちのセッションの数が出ます（アプリが最後に確認した時点のものです）。
 
 【Macに戻ったら】
-iPhoneで進めた会話は、Macのターミナルで続きから開けます。denrei for Macのメニューから選ぶか、denrei resumeと打つだけです。また席を立つときは、iPhoneで同じ会話を開けば続けられます。
+iPhoneで進めた会話は、Macのターミナルで続きから開けます。Denrei for Macのメニューから選ぶか、denrei resumeと打つだけです。また席を立つときは、iPhoneで同じ会話を開けば続けられます。
 
 【つながり方】
 iPhoneとMacは直接つながります。同じWi-Fiか、iPhoneのインターネット共有なら、インターネットも要りません。離れた場所からつなぐときは、お互いのアドレスなど、接続やペアリングのための情報だけを、作者が動かしている小さなゲートウェイが暗号化されたまま中継します。会話はゲートウェイを通りません。会社のWi-Fiなど、直接つなげないネットワークもあります。
@@ -20,11 +20,11 @@ iPhoneとMacは直接つながります。同じWi-Fiか、iPhoneのインター
 登録も課金もありません。最初に一度、Macに出るQRコードを読み取り、両方の画面に同じ6つの単語が出ているのを確かめて、それぞれで「単語が一致」を押せば、ペアリングは終わりです。
 
 【必要なもの】
-• denrei for Mac（無料のメニューバーアプリ）：https://denrei.hsbrysk.dev/ja/
+• Denrei for Mac（無料のメニューバーアプリ）：https://denrei.hsbrysk.dev/ja/
 • macOS 26以降のMac。使うあいだは、スリープさせないでください
 • MacにインストールしてサインインしたClaude Code（2.1.354以降）かCodex（0.179.0以降）
 
-動くのは、Macに入れてあるいつものClaude CodeとCodexです。設定もサインインもそのまま使い、denreiが何かを追加でインストールすることはありません。許可を求めるかどうかを決めるのも、Claude CodeやCodexです。
+動くのは、Macに入れてあるいつものClaude CodeとCodexです。設定もサインインもそのまま使い、Denreiが何かを追加でインストールすることはありません。許可を求めるかどうかを決めるのも、Claude CodeやCodexです。
 
 オープンソースです（MITまたはApache 2.0）：https://github.com/be-hase/denrei
 

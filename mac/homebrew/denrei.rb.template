@@ -1,4 +1,4 @@
-# The Homebrew cask of denrei for Mac, for the tap be-hase/homebrew-tap (Casks/denrei.rb).
+# The Homebrew cask of Denrei for Mac, for the tap be-hase/homebrew-tap (Casks/denrei.rb).
 # mac/scripts/publish.sh writes it from this template for each release: @VERSION@, @BUILD@ and
 # @SHA256@ become the release's version, build number and the zip's SHA-256.
 cask "denrei" do
@@ -6,7 +6,7 @@ cask "denrei" do
   sha256 "@SHA256@"
 
   url "https://github.com/be-hase/denrei/releases/download/v#{version.csv.first}/denrei-mac-#{version.csv.first}.zip"
-  name "denrei"
+  name "Denrei"
   desc "Remote control for Claude Code and Codex sessions from your phone"
   homepage "https://denrei.hsbrysk.dev/"
 
@@ -24,12 +24,12 @@ cask "denrei" do
   # macOS 26 (Tahoe) or later.
   depends_on macos: :tahoe
 
-  app "denrei.app"
+  app "Denrei.app"
 
   # Quitting the app stops the daemon it runs.
   uninstall quit: "io.github.be-hase.denrei.mac"
 
-  # denrei's own data, configuration and logs, and the app's preferences and caches. The host
+  # Denrei's own data, configuration and logs, and the app's preferences and caches. The host
   # keys in the login keychain (the items "denrei host_sign" and "denrei host_box") can't be
   # removed this way: delete them in Keychain Access.
   zap trash: [

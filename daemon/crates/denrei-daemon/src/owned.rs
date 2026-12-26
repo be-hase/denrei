@@ -2707,7 +2707,7 @@ impl Driver {
             // Nothing else is asked of the daemon: refused, so it doesn't wait.
             let msg = json!({
                 "type": "control_response",
-                "response": {"subtype": "error", "request_id": id, "error": "not supported by denrei"},
+                "response": {"subtype": "error", "request_id": id, "error": "not supported by Denrei"},
             });
             self.write(&msg).await;
             return;
@@ -2737,7 +2737,7 @@ impl Driver {
             let reason = hs
                 .get("permissionDecisionReason")
                 .and_then(Value::as_str)
-                .unwrap_or("denied by denrei");
+                .unwrap_or("denied by Denrei");
             let answer = match hs.get("permissionDecision").and_then(Value::as_str) {
                 Some("allow") => json!({
                     "behavior": "allow",

@@ -5,18 +5,19 @@ import Testing
 /// The text for the user: the app's own, and the daemon's English where it is known.
 struct UserTextTests {
     @Test(arguments: [
-        ("another denrei daemon is already running (lock /x/daemon.lock)", "another denrei daemon is already running (lock /x/daemon.lock)"),
+        ("another Denrei daemon is already running (lock /x/daemon.lock)", "another Denrei daemon is already running (lock /x/daemon.lock)"),
         ("a device named \"iPad\" is already paired", "A device named \"iPad\" is already paired."),
         ("My iPhone is being paired right now; try again in a moment", "My iPhone is being paired right now. Try again in a moment."),
         ("paired iPad is being paired right now; try again in a moment", "paired iPad is being paired right now. Try again in a moment."),
-        ("another denrei daemon is already running (/x/control.sock)", "another denrei daemon is already running (/x/control.sock)"),
+        ("another Denrei daemon is already running (/x/control.sock)", "another Denrei daemon is already running (/x/control.sock)"),
         ("/x/control.sock exists and is not a socket; refusing to replace it", "/x/control.sock isn't a socket, so the daemon doesn't replace it"),
         ("cannot bind /x/control.sock: Permission denied (os error 13)", "cannot open the control socket /x/control.sock: Permission denied (os error 13)"),
-        ("the daemon is stopping", "The denrei daemon is stopping."),
+        ("the daemon is stopping", "The Denrei daemon is stopping."),
+        ("the denrei daemon is stopping", "The Denrei daemon is stopping."),
         ("the Mac app's gateway must be https to a public host name; set relay.gateway in the config for another one",
          "the app's gateway must be https to a public host name; for another one, set relay.gateway in the config"),
-        ("the database is from a newer denrei for Mac (schema 9, this one reads up to 8); update denrei for Mac",
-         "The daemon's database is from a newer denrei. Update denrei."),
+        ("the database is from a newer Denrei for Mac (schema 9, this one reads up to 8); update Denrei for Mac",
+         "The daemon's database is from a newer Denrei. Update Denrei."),
         // Anything else, as it came: a pairing's end too, which says by code what it is.
         ("paired My iPhone", "paired My iPhone"),
         ("the pairing ticket expired", "the pairing ticket expired"),
@@ -46,12 +47,12 @@ struct UserTextTests {
         #expect(shown("not confirmed at the Mac", ["code": "not_confirmed_at_mac"]) == "Not confirmed at this Mac.")
         #expect(shown(#"a device named "iPad" is already paired"#, ["code": "name_taken", "name": "iPad"])
             == #"A device named "iPad" is already paired."#)
-        #expect(shown("x", ["code": "app_too_old"]) == "denrei on the device is too old for this Mac. Update it on the device.")
-        #expect(shown("x", ["code": "mac_too_old"]) == "denrei on this Mac is too old for the device. Update denrei.")
+        #expect(shown("x", ["code": "app_too_old"]) == "Denrei on the device is too old for this Mac. Update it on the device.")
+        #expect(shown("x", ["code": "mac_too_old"]) == "Denrei on this Mac is too old for the device. Update Denrei.")
         #expect(shown("x", ["code": "no_host_keys"]) == "This Mac has no host keys. Run denrei init, then restart the daemon.")
         #expect(shown("paired My iPhone", ["code": "paired"]) == "paired My iPhone")
         #expect(shown("something new", ["code": "brand_new"]) == "something new")
-        #expect(DaemonText.shown("the daemon is stopping", detail: nil) == "The denrei daemon is stopping.")
+        #expect(DaemonText.shown("the daemon is stopping", detail: nil) == "The Denrei daemon is stopping.")
     }
 
     /// Each code the daemon writes only to this app is one of its strings.
@@ -80,8 +81,8 @@ struct UserTextTests {
     }
 
     @Test func errorsHaveOneTextForTheLogAndOneForTheScreen() {
-        #expect(ControlError.notRunning.localizedDescription == "The denrei daemon is not running.")
-        #expect("\(ControlError.notRunning)" == "the denrei daemon is not running")
+        #expect(ControlError.notRunning.localizedDescription == "The Denrei daemon is not running.")
+        #expect("\(ControlError.notRunning)" == "the Denrei daemon is not running")
         #expect("\(ControlError.system(EACCES))" == "Permission denied")
         #expect(ToolLink.Failure.occupied(kind: "item").localizedDescription == "There is already an item named denrei there, and it isn't a link.")
     }

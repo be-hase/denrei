@@ -1,6 +1,6 @@
-# denrei gateway
+# Denrei gateway
 
-A Cloudflare Worker that relays for denrei. Each Mac's daemon keeps a WebSocket open to it, and devices send sealed requests to the Mac under grants the Mac signed: the internet path's offers, pairing offers, and unpairing (the daemon also takes sealed commands this way). It never carries channel content, stores nothing, has no accounts, and keeps no state beyond what it holds in memory for a minute or so. The design is in [docs/spec/04-transport.md](../docs/spec/04-transport.md#relay) and [ADR-0011](../docs/adr/0011-official-builds-and-push-gateway.md). The spec is authoritative; this file describes the implementation and how to run it.
+A Cloudflare Worker that relays for Denrei. Each Mac's daemon keeps a WebSocket open to it, and devices send sealed requests to the Mac under grants the Mac signed: the internet path's offers, pairing offers, and unpairing (the daemon also takes sealed commands this way). It never carries channel content, stores nothing, has no accounts, and keeps no state beyond what it holds in memory for a minute or so. The design is in [docs/spec/04-transport.md](../docs/spec/04-transport.md#relay) and [ADR-0011](../docs/adr/0011-official-builds-and-push-gateway.md). The spec is authoritative; this file describes the implementation and how to run it.
 
 The official builds use the project's gateway. A self-built app can use its own deployment of this Worker ([08-setup-and-operations](../docs/spec/08-setup-and-operations.md#building-it-yourself)).
 
@@ -63,7 +63,7 @@ The host's object remembers each request id it took for a little longer than the
 
 - **Names.** The client IP's counter is named by an HMAC of the address (or its /64) under `LIMIT_KEY`, so it holds no addresses. A sender's budget is under its public key, in the host's object only.
 - **Headroom.** Behind one address there is typically a Mac and a few phones, and ordinary use stays far below 100 a minute: an internet connection is one request and its reply, and retries back off.
-- **Shared addresses.** A phone on a carrier network that shares one IPv4 address among many subscribers (CGNAT) shares the client IP budget with every denrei user behind it. With IPv6, which those networks usually also give, each phone has its own /64.
+- **Shared addresses.** A phone on a carrier network that shares one IPv4 address among many subscribers (CGNAT) shares the client IP budget with every Denrei user behind it. With IPv6, which those networks usually also give, each phone has its own /64.
 - **What remains.** These limits stop one client, or one /64. Traffic spread over many addresses still reaches the signature checks, up to about 600 requests a minute from each, but never a host without a grant it signed. If it happens, Cloudflare's WAF rate-limiting rules in front of `/v1/relay` are the next step.
 
 ### Logs

@@ -137,7 +137,7 @@ struct ResumeTests {
         } catch let failed as HostConnection.CommandFailed {
             #expect(failed.code == "unsupported")
             #expect(LaunchRefusal.text(failed, for: .resume)
-                == String(localized: "Update denrei for Mac to resume conversations from this device."))
+                == String(localized: "Update Denrei for Mac to resume conversations from this device."))
         }
         #expect(daemon.commands(on: 0, op: "launch.start").isEmpty)
         #expect(!host.resumeAgents.contains(.codex))
@@ -287,7 +287,7 @@ struct ResumeTests {
             LaunchRefusal.text(HostConnection.CommandFailed(code: code, message: nil), for: .resume)
         }
         #expect(text("busy") == String(localized: "This conversation is open on the Mac. Close it there to resume it here."))
-        #expect(text("unsupported") == String(localized: "Update denrei for Mac to resume conversations from this device."))
+        #expect(text("unsupported") == String(localized: "Update Denrei for Mac to resume conversations from this device."))
         #expect(text("not_found") == String(localized: "The Mac no longer has this conversation."))
         // The Mac's words, when it gives them: they say which case it is.
         let running = HostConnection.CommandFailed(

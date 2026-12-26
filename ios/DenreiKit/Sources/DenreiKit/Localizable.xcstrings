@@ -129,12 +129,12 @@
         }
       }
     },
-    "a Claude Code process denrei ran before it restarted may still run this conversation (pid %@), and denrei couldn't end it; end it at the Mac, then send again" : {
+    "a Claude Code process Denrei ran before it restarted may still run this conversation (pid %@), and Denrei couldn't end it; end it at the Mac, then send again" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiが再起動する前に実行していたClaude Codeのプロセス（pid %@）がまだこの会話を実行しているかもしれず、denreiはそれを終了できませんでした。Macで終了してから、もう一度送信してください"
+            "value" : "Denreiが再起動する前に実行していたClaude Codeのプロセス（pid %@）がまだこの会話を実行しているかもしれず、Denreiはそれを終了できませんでした。Macで終了してから、もう一度送信してください"
           }
         }
       }
@@ -275,12 +275,12 @@
         }
       }
     },
-    "A turn runs in this conversation that may have been started at the Mac, so denrei left it. End again to end it too." : {
+    "A turn runs in this conversation that may have been started at the Mac, so Denrei left it. End again to end it too." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "この会話で、Macから開始した可能性のあるターンが実行中のため、denreiはそのままにしました。もう一度「終了」すると、それも終了します。"
+            "value" : "この会話で、Macから開始した可能性のあるターンが実行中のため、Denreiはそのままにしました。もう一度「終了」すると、それも終了します。"
           }
         }
       }
@@ -662,18 +662,18 @@
         }
       }
     },
-    "Claude Code %@ is older than %@, the oldest denrei runs; update Claude Code" : {
+    "Claude Code %@ is older than %@, the oldest Denrei runs; update Claude Code" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Claude Code %1$@ is older than %2$@, the oldest denrei runs; update Claude Code"
+            "value" : "Claude Code %1$@ is older than %2$@, the oldest Denrei runs; update Claude Code"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Claude Code %1$@は、denreiが動かせる最も古いバージョン%2$@より古いです。Claude Codeをアップデートしてください"
+            "value" : "Claude Code %1$@は、Denreiが動かせる最も古いバージョン%2$@より古いです。Claude Codeをアップデートしてください"
           }
         }
       }
@@ -780,12 +780,12 @@
         }
       }
     },
-    "Claude Code ran in a permission mode denrei doesn't allow (bypassPermissions), so denrei ended it" : {
+    "Claude Code ran in a permission mode Denrei doesn't allow (bypassPermissions), so Denrei ended it" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Claude Codeがdenreiの許可しない権限モード（bypassPermissions）で実行されたため、denreiが終了しました"
+            "value" : "Claude CodeがDenreiの許可しない権限モード（bypassPermissions）で実行されたため、Denreiが終了しました"
           }
         }
       }
@@ -851,48 +851,48 @@
         }
       }
     },
-    "Codex %@ is older than %@, the oldest denrei runs; update Codex" : {
+    "Codex %@ is older than %@, the oldest Denrei runs; update Codex" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Codex %1$@ is older than %2$@, the oldest denrei runs; update Codex"
+            "value" : "Codex %1$@ is older than %2$@, the oldest Denrei runs; update Codex"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Codex %1$@は、denreiが動かせる最も古いバージョン%2$@より古いです。Codexをアップデートしてください"
+            "value" : "Codex %1$@は、Denreiが動かせる最も古いバージョン%2$@より古いです。Codexをアップデートしてください"
           }
         }
       }
     },
-    "Codex asked for something (%@) in a turn that may be the Mac's, so denrei left it to the Mac; answer it there" : {
+    "Codex asked for something (%@) in a turn that may be the Mac's, so Denrei left it to the Mac; answer it there" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Codexが求めた内容（%@）はMacで始まったターンのものかもしれないため、denreiはMacに任せました。Macで応答してください"
+            "value" : "Codexが求めた内容（%@）はMacで始まったターンのものかもしれないため、DenreiはMacに任せました。Macで応答してください"
           }
         }
       }
     },
-    "Codex asked for something denrei can't show (%@); answer it at the Mac" : {
+    "Codex asked for something Denrei can't show (%@); answer it at the Mac" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Codexがdenreiで表示できない内容を求めています（%@）。Macで応答してください"
+            "value" : "CodexがDenreiで表示できない内容を求めています（%@）。Macで応答してください"
           }
         }
       }
     },
-    "Codex asked for something denrei can't show in full (%@), so denrei declined it" : {
+    "Codex asked for something Denrei can't show in full (%@), so Denrei declined it" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Codexがdenreiで全体を表示できない内容を求めたため（%@）、denreiが拒否しました"
+            "value" : "CodexがDenreiで全体を表示できない内容を求めたため（%@）、Denreiが拒否しました"
           }
         }
       }
@@ -1047,12 +1047,12 @@
         }
       }
     },
-    "Codex stopped the turn, but denrei couldn't end the command it was waiting for (%@). Background Tasks shows what still runs." : {
+    "Codex stopped the turn, but Denrei couldn't end the command it was waiting for (%@). Background Tasks shows what still runs." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Codexはターンを停止しましたが、待っていたコマンドをdenreiが終了できませんでした（%@）。実行中のものは「バックグラウンドタスク」で確認できます。"
+            "value" : "Codexはターンを停止しましたが、待っていたコマンドをDenreiが終了できませんでした（%@）。実行中のものは「バックグラウンドタスク」で確認できます。"
           }
         }
       }
@@ -1140,129 +1140,129 @@
         }
       }
     },
-    "denrei can't close this session at the Mac; close it there" : {
+    "Denrei can't close this session at the Mac; close it there" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiはMacのこのセッションを閉じられません。Macで閉じてください"
+            "value" : "DenreiはMacのこのセッションを閉じられません。Macで閉じてください"
           }
         }
       }
     },
-    "denrei couldn't open the Codex thread (%@); send the instruction again to try once more" : {
+    "Denrei couldn't open the Codex thread (%@); send the instruction again to try once more" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiはCodexのスレッドを開けませんでした（%@）。もう一度試すには指示を再送信してください"
+            "value" : "DenreiはCodexのスレッドを開けませんでした（%@）。もう一度試すには指示を再送信してください"
           }
         }
       }
     },
-    "denrei couldn't stop %@ this launch started (%@). End tries again; it can also be ended at the Mac." : {
+    "Denrei couldn't stop %@ this launch started (%@). End tries again; it can also be ended at the Mac." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denrei couldn't stop %1$@ this launch started (%2$@). End tries again; it can also be ended at the Mac."
+            "value" : "Denrei couldn't stop %1$@ this launch started (%2$@). End tries again; it can also be ended at the Mac."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "この起動が開始した%1$@をdenreiが停止できませんでした（%2$@）。「終了」でもう一度試します。Macで終了することもできます。"
+            "value" : "この起動が開始した%1$@をDenreiが停止できませんでした（%2$@）。「終了」でもう一度試します。Macで終了することもできます。"
           }
         }
       }
     },
-    "denrei couldn't tell whether it is idle" : {
+    "Denrei couldn't tell whether it is idle" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiは待機中かどうかを確認できませんでした"
+            "value" : "Denreiは待機中かどうかを確認できませんでした"
           }
         }
       }
     },
-    "denrei didn't resume Claude Code (%@). The next instruction tries again; it can also be continued at the Mac with %@." : {
+    "Denrei didn't resume Claude Code (%@). The next instruction tries again; it can also be continued at the Mac with %@." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denrei didn't resume Claude Code (%1$@). The next instruction tries again; it can also be continued at the Mac with %2$@."
+            "value" : "Denrei didn't resume Claude Code (%1$@). The next instruction tries again; it can also be continued at the Mac with %2$@."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiはClaude Codeを再開しませんでした（%1$@）。次の指示でもう一度試します。Macで%2$@を実行して続けることもできます。"
+            "value" : "DenreiはClaude Codeを再開しませんでした（%1$@）。次の指示でもう一度試します。Macで%2$@を実行して続けることもできます。"
           }
         }
       }
     },
-    "denrei doesn't run sessions that bypass permission prompts" : {
+    "Denrei doesn't run sessions that bypass permission prompts" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiは、権限の確認を省略するセッションを実行しません"
+            "value" : "Denreiは、権限の確認を省略するセッションを実行しません"
           }
         }
       }
     },
-    "denrei for Mac is too old" : {
+    "Denrei for Mac is too old" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denrei for Macが古すぎます"
+            "value" : "Denrei for Macが古すぎます"
           }
         }
       }
     },
-    "denrei for Mac on this Mac doesn't know this command; update denrei for Mac" : {
+    "Denrei for Mac on this Mac doesn't know this command; update Denrei for Mac" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このMacのdenrei for Macはこのコマンドに対応していません。denrei for Macをアップデートしてください"
+            "value" : "このMacのDenrei for Macはこのコマンドに対応していません。Denrei for Macをアップデートしてください"
           }
         }
       }
     },
-    "denrei for Mac on this Mac is too old for denrei on this device; update denrei for Mac" : {
+    "Denrei for Mac on this Mac is too old for Denrei on this device; update Denrei for Mac" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このMacのdenrei for Macはこのデバイスのdenreiには古すぎます。denrei for Macをアップデートしてください"
+            "value" : "このMacのDenrei for MacはこのデバイスのDenreiには古すぎます。Denrei for Macをアップデートしてください"
           }
         }
       }
     },
-    "denrei is ending this session" : {
+    "Denrei is ending this session" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiがこのセッションを終了しています"
+            "value" : "Denreiがこのセッションを終了しています"
           }
         }
       }
     },
-    "denrei is letting go of the conversation; continue it at the Mac once it says it has" : {
+    "Denrei is letting go of the conversation; continue it at the Mac once it says it has" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiは会話を手放しています。手放したと表示されてから、Macで続けてください"
+            "value" : "Denreiは会話を手放しています。手放したと表示されてから、Macで続けてください"
           }
         }
       }
     },
-    "denrei keeps %lld sessions at most; end one first" : {
+    "Denrei keeps %lld sessions at most; end one first" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -1272,82 +1272,82 @@
         }
       }
     },
-    "denrei let go of the conversation; continue it at the Mac with %@" : {
+    "Denrei let go of the conversation; continue it at the Mac with %@" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiは会話を手放しました。Macで%@を実行して続けてください"
+            "value" : "Denreiは会話を手放しました。Macで%@を実行して続けてください"
           }
         }
       }
     },
-    "denrei let go of the conversation; you can continue it at the Mac" : {
+    "Denrei let go of the conversation; you can continue it at the Mac" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiは会話を手放しました。Macで続けられます"
+            "value" : "Denreiは会話を手放しました。Macで続けられます"
           }
         }
       }
     },
-    "denrei lets go of the conversation when this turn ends; continue it at the Mac once it says it has" : {
+    "Denrei lets go of the conversation when this turn ends; continue it at the Mac once it says it has" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このターンが終わるとdenreiは会話を手放します。手放したと表示されてから、Macで続けてください"
+            "value" : "このターンが終わるとDenreiは会話を手放します。手放したと表示されてから、Macで続けてください"
           }
         }
       }
     },
-    "denrei lets go of this conversation when its turn ends; send it again once the conversation is free" : {
+    "Denrei lets go of this conversation when its turn ends; send it again once the conversation is free" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このターンが終わるとdenreiはこの会話を手放します。会話が空いてから、もう一度送信してください"
+            "value" : "このターンが終わるとDenreiはこの会話を手放します。会話が空いてから、もう一度送信してください"
           }
         }
       }
     },
-    "denrei lost the Codex thread (%@). The next instruction opens it again." : {
+    "Denrei lost the Codex thread (%@). The next instruction opens it again." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiはCodexのスレッドを見失いました（%@）。次の指示で再び開きます。"
+            "value" : "DenreiはCodexのスレッドを見失いました（%@）。次の指示で再び開きます。"
           }
         }
       }
     },
-    "denrei on the Mac restarted, which stopped what ran in the background: %@" : {
+    "Denrei on the Mac restarted, which stopped what ran in the background: %@" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Macのdenreiが再起動したため、バックグラウンドタスクが止まりました：%@"
+            "value" : "MacのDenreiが再起動したため、バックグラウンドタスクが止まりました：%@"
           }
         }
       }
     },
-    "denrei on the Mac restarted. What is scheduled in this conversation runs again once you send something." : {
+    "Denrei on the Mac restarted. What is scheduled in this conversation runs again once you send something." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Macのdenreiが再起動しました。この会話の予定は、次の指示を送ると再び動きます。"
+            "value" : "MacのDenreiが再起動しました。この会話の予定は、次の指示を送ると再び動きます。"
           }
         }
       }
     },
-    "denrei on this device is too old for this Mac; update it" : {
+    "Denrei on this device is too old for this Mac; update it" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このデバイスのdenreiはこのMacには古すぎます。アップデートしてください"
+            "value" : "このデバイスのDenreiはこのMacには古すぎます。アップデートしてください"
           }
         }
       }
@@ -1372,12 +1372,12 @@
         }
       }
     },
-    "denrei stopped %@ this launch started." : {
+    "Denrei stopped %@ this launch started." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "この起動が開始した%@をdenreiが停止しました。"
+            "value" : "この起動が開始した%@をDenreiが停止しました。"
           }
         }
       }
@@ -1472,12 +1472,12 @@
         }
       }
     },
-    "has a writable file-system rule denrei can't classify" : {
+    "has a writable file-system rule Denrei can't classify" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiが分類できない、書き込み可能なファイルシステムのルールがある"
+            "value" : "Denreiが分類できない、書き込み可能なファイルシステムのルールがある"
           }
         }
       }
@@ -1612,22 +1612,22 @@
         }
       }
     },
-    "it ran as a background session, which denrei doesn't drive; resume the conversation to go on" : {
+    "it ran as a background session, which Denrei doesn't drive; resume the conversation to go on" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiが操作しないバックグラウンドのセッションとして実行されていました。続けるには会話を再開してください"
+            "value" : "Denreiが操作しないバックグラウンドのセッションとして実行されていました。続けるには会話を再開してください"
           }
         }
       }
     },
-    "it ran with codex exec, which denrei doesn't drive; resume the conversation to go on" : {
+    "it ran with codex exec, which Denrei doesn't drive; resume the conversation to go on" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiが操作しないcodex execで実行されていました。続けるには会話を再開してください"
+            "value" : "Denreiが操作しないcodex execで実行されていました。続けるには会話を再開してください"
           }
         }
       }
@@ -1672,22 +1672,22 @@
         }
       }
     },
-    "it was started at the Mac, where denrei doesn't drive it; close it there if it is still open, then resume the conversation to go on" : {
+    "it was started at the Mac, where Denrei doesn't drive it; close it there if it is still open, then resume the conversation to go on" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Macで開始されたセッションで、denreiは操作しません。続けるには、Macでまだ開いていれば閉じてから、会話を再開してください"
+            "value" : "Macで開始されたセッションで、Denreiは操作しません。続けるには、Macでまだ開いていれば閉じてから、会話を再開してください"
           }
         }
       }
     },
-    "it was stopped outside denrei" : {
+    "it was stopped outside Denrei" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denrei の外で停止されました"
+            "value" : "Denrei の外で停止されました"
           }
         }
       }
@@ -1762,12 +1762,12 @@
         }
       }
     },
-    "local network access is off for denrei" : {
+    "local network access is off for Denrei" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiのローカルネットワークへのアクセスがオフです"
+            "value" : "Denreiのローカルネットワークへのアクセスがオフです"
           }
         }
       }
@@ -1852,22 +1852,22 @@
         }
       }
     },
-    "not a model name denrei accepts" : {
+    "not a model name Denrei accepts" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiが受け付けるモデル名ではありません"
+            "value" : "Denreiが受け付けるモデル名ではありません"
           }
         }
       }
     },
-    "not a permission mode denrei offers" : {
+    "not a permission mode Denrei offers" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiが提供する権限モードではありません"
+            "value" : "Denreiが提供する権限モードではありません"
           }
         }
       }
@@ -2315,12 +2315,12 @@
         }
       }
     },
-    "Still running, and maybe started at the Mac, so denrei left it: %@. End again to end it too." : {
+    "Still running, and maybe started at the Mac, so Denrei left it: %@. End again to end it too." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Macから開始した可能性があるため、denreiが終了しなかったものが実行中です: %@。もう一度「終了」すると、それも終了します。"
+            "value" : "Macから開始した可能性があるため、Denreiが終了しなかったものが実行中です: %@。もう一度「終了」すると、それも終了します。"
           }
         }
       }
@@ -2605,22 +2605,22 @@
         }
       }
     },
-    "The conversation was opened at the Mac. denrei lets go of it when this turn ends, and refuses instructions from devices until it is closed there." : {
+    "The conversation was opened at the Mac. Denrei lets go of it when this turn ends, and refuses instructions from devices until it is closed there." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "この会話がMacで開かれました。このターンが終わるとdenreiは会話を手放し、Macで閉じられるまでデバイスからの指示は受け付けません。"
+            "value" : "この会話がMacで開かれました。このターンが終わるとDenreiは会話を手放し、Macで閉じられるまでデバイスからの指示は受け付けません。"
           }
         }
       }
     },
-    "the conversation was given permissions at the Mac that denrei can't keep; choose your usual ones for it there" : {
+    "the conversation was given permissions at the Mac that Denrei can't keep; choose your usual ones for it there" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "この会話には、denreiが維持できない権限がMacで設定されています。Macでいつもの権限に戻してください"
+            "value" : "この会話には、Denreiが維持できない権限がMacで設定されています。Macでいつもの権限に戻してください"
           }
         }
       }
@@ -2645,82 +2645,82 @@
         }
       }
     },
-    "the denrei daemon can't read its database" : {
+    "the Denrei daemon can't read its database" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiのデーモンがデータベースを読み込めません"
+            "value" : "Denreiのデーモンがデータベースを読み込めません"
           }
         }
       }
     },
-    "the denrei daemon can't store attachments" : {
+    "the Denrei daemon can't store attachments" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiのデーモンが添付画像を保存できません"
+            "value" : "Denreiのデーモンが添付画像を保存できません"
           }
         }
       }
     },
-    "the denrei daemon can't write its database" : {
+    "the Denrei daemon can't write its database" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiのデーモンがデータベースに書き込めません"
+            "value" : "Denreiのデーモンがデータベースに書き込めません"
           }
         }
       }
     },
-    "the denrei daemon couldn't finish the command" : {
+    "the Denrei daemon couldn't finish the command" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiのデーモンがコマンドを完了できませんでした"
+            "value" : "Denreiのデーモンがコマンドを完了できませんでした"
           }
         }
       }
     },
-    "the denrei daemon couldn't read the upload" : {
+    "the Denrei daemon couldn't read the upload" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiのデーモンがアップロードを読み込めませんでした"
+            "value" : "Denreiのデーモンがアップロードを読み込めませんでした"
           }
         }
       }
     },
-    "the denrei daemon couldn't write the upload" : {
+    "the Denrei daemon couldn't write the upload" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiのデーモンがアップロードを書き込めませんでした"
+            "value" : "Denreiのデーモンがアップロードを書き込めませんでした"
           }
         }
       }
     },
-    "the denrei daemon is stopping" : {
+    "the Denrei daemon is stopping" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiのデーモンは停止処理中です"
+            "value" : "Denreiのデーモンは停止処理中です"
           }
         }
       }
     },
-    "the denrei daemon restarted" : {
+    "the Denrei daemon restarted" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiのデーモンが再起動しました"
+            "value" : "Denreiのデーモンが再起動しました"
           }
         }
       }
@@ -3025,12 +3025,12 @@
         }
       }
     },
-    "The Mac isn't reachable over the internet. Check that denrei for Mac is running and the Mac is awake." : {
+    "The Mac isn't reachable over the internet. Check that Denrei for Mac is running and the Mac is awake." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "インターネット経由でMacに接続できません。denrei for Macが起動していて、Macがスリープしていないことを確認してください。"
+            "value" : "インターネット経由でMacに接続できません。Denrei for Macが起動していて、Macがスリープしていないことを確認してください。"
           }
         }
       }
@@ -3416,12 +3416,12 @@
         }
       }
     },
-    "the session's approval policy isn't one denrei knows; choose a permission mode to go on" : {
+    "the session's approval policy isn't one Denrei knows; choose a permission mode to go on" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "セッションの承認ポリシーがdenreiの知らないものです。続けるには権限モードを選んでください"
+            "value" : "セッションの承認ポリシーがDenreiの知らないものです。続けるには権限モードを選んでください"
           }
         }
       }
@@ -3486,12 +3486,12 @@
         }
       }
     },
-    "The turn was interrupted: the denrei daemon restarted." : {
+    "The turn was interrupted: the Denrei daemon restarted." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiのデーモンが再起動したため、ターンが中断されました。"
+            "value" : "Denreiのデーモンが再起動したため、ターンが中断されました。"
           }
         }
       }
@@ -3676,12 +3676,12 @@
         }
       }
     },
-    "this iPhone's denrei is too old" : {
+    "this iPhone's Denrei is too old" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このiPhoneのdenreiが古すぎます"
+            "value" : "このiPhoneのDenreiが古すぎます"
           }
         }
       }
@@ -3696,12 +3696,12 @@
         }
       }
     },
-    "This is not a denrei pairing link." : {
+    "This is not a Denrei pairing link." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiのペアリング用リンクではありません。"
+            "value" : "Denreiのペアリング用リンクではありません。"
           }
         }
       }
@@ -3766,12 +3766,12 @@
         }
       }
     },
-    "This pairing link is for a newer version of denrei. Update the app." : {
+    "This pairing link is for a newer version of Denrei. Update the app." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このペアリング用リンクは新しいバージョンのdenrei用です。アプリをアップデートしてください。"
+            "value" : "このペアリング用リンクは新しいバージョンのDenrei用です。アプリをアップデートしてください。"
           }
         }
       }
@@ -4007,32 +4007,32 @@
         }
       }
     },
-    "Update denrei for Mac on %@." : {
+    "Update Denrei for Mac on %@." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@のdenrei for Macをアップデートしてください。"
+            "value" : "%@のDenrei for Macをアップデートしてください。"
           }
         }
       }
     },
-    "Update denrei for Mac." : {
+    "Update Denrei for Mac." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denrei for Macをアップデートしてください。"
+            "value" : "Denrei for Macをアップデートしてください。"
           }
         }
       }
     },
-    "Update denrei on this iPhone." : {
+    "Update Denrei on this iPhone." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このiPhoneのdenreiをアップデートしてください。"
+            "value" : "このiPhoneのDenreiをアップデートしてください。"
           }
         }
       }
@@ -4057,12 +4057,12 @@
         }
       }
     },
-    "your Codex permission profile lets a session write outside its directory, which denrei doesn't run" : {
+    "your Codex permission profile lets a session write outside its directory, which Denrei doesn't run" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Codexの権限プロファイルがセッションのディレクトリの外への書き込みを許しているため、denreiでは実行できません"
+            "value" : "Codexの権限プロファイルがセッションのディレクトリの外への書き込みを許しているため、Denreiでは実行できません"
           }
         }
       }

@@ -898,7 +898,7 @@ struct LaunchView: View {
                 // The Mac said it couldn't stop what this launch started: End tries again,
                 // until the Mac says a stop worked.
                 if host.stopFailures.contains(launch.id) {
-                    Text("denrei couldn't stop what this launch started on the Mac.").font(.footnote)
+                    Text("Denrei couldn't stop what this launch started on the Mac.").font(.footnote)
                     Button("End Again", role: .destructive) { confirming = true }
                         .disabled(ending || host.state != .online)
                 }

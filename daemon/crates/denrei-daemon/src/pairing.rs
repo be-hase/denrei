@@ -586,7 +586,7 @@ pub fn parse_link(s: &str) -> anyhow::Result<PairLink> {
     let u = url::Url::parse(s.trim())?;
     anyhow::ensure!(
         u.scheme() == "denrei" && u.host_str() == Some("pair"),
-        "not a denrei pairing link"
+        "not a Denrei pairing link"
     );
     let q: std::collections::HashMap<String, String> = u.query_pairs().into_owned().collect();
     anyhow::ensure!(

@@ -420,7 +420,7 @@ fn schema_version(conn: &Connection) -> rusqlite::Result<usize> {
 fn check_schema(version: usize) -> anyhow::Result<()> {
     if version > MIGRATIONS.len() {
         anyhow::bail!(
-            "the database is from a newer denrei for Mac (schema {version}, this one reads up to {}); update denrei for Mac",
+            "the database is from a newer Denrei for Mac (schema {version}, this one reads up to {}); update Denrei for Mac",
             MIGRATIONS.len()
         );
     }
@@ -1677,7 +1677,7 @@ mod tests {
         assert_eq!(
             err,
             format!(
-                "the database is from a newer denrei for Mac (schema {newer}, this one reads up to {}); update denrei for Mac",
+                "the database is from a newer Denrei for Mac (schema {newer}, this one reads up to {}); update Denrei for Mac",
                 MIGRATIONS.len()
             )
         );
@@ -1706,7 +1706,7 @@ mod tests {
         assert!(!wal_before.is_empty());
         let err = format!("{:#}", Store::open(&path).err().expect("refused"));
         assert!(
-            err.starts_with("the database is from a newer denrei for Mac"),
+            err.starts_with("the database is from a newer Denrei for Mac"),
             "{err}"
         );
         assert_eq!(std::fs::read(&path).unwrap(), before);

@@ -82,7 +82,7 @@ class Dictation(private val context: Context) {
             return
         }
         if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            error = tr("denrei may not use the microphone. Allow it in Settings.")
+            error = tr("Denrei may not use the microphone. Allow it in Settings.")
             return
         }
         if (paused != null && !Headset.connected(context)) {
@@ -203,7 +203,7 @@ class Dictation(private val context: Context) {
                 }
                 SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED ->
                     fail(tr("Speech recognition doesn't support %@ on this device.", locale.getDisplayName(Strings.locale)))
-                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> fail(tr("denrei may not use the microphone. Allow it in Settings."))
+                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> fail(tr("Denrei may not use the microphone. Allow it in Settings."))
                 else -> {
                     Log.add("voice: recognition failed: $code")
                     fail(tr("Speech recognition failed. Try again."))

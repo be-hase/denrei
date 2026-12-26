@@ -24,7 +24,7 @@ The locales are `en-US` (the primary language) and `ja`. The texts follow the we
 | Field | Value |
 | --- | --- |
 | Platform | iOS (the app also runs on iPad: `TARGETED_DEVICE_FAMILY` 1,2) |
-| Name | denrei mobile (the Home Screen says denrei) |
+| Name | Denrei Mobile (the Home Screen says Denrei) |
 | Primary language | English (U.S.) |
 | Bundle ID | `io.github.be-hase.denrei` |
 | SKU | `denrei-ios` |
@@ -75,12 +75,12 @@ Look at every screenshot before uploading: a banner of the system's own can stil
 ## App Review
 
 - **Sign-in required:** no. The app has no accounts.
-- **Notes:** `metadata/review_information/notes.txt`, which say what the attached video shows. The reviewers can't use the app without a Mac running an agent, so the video shows it in use with a real agent: pairing, starting a session in the app, following it, approvals, the reply and the next instruction. It is recorded in the simulator, next to pictures of denrei for Mac. The notes' steps start with using Claude Code once in a directory: the app lists only directories where the agent has been used. It goes in the attachment field of App Review Information.
+- **Notes:** `metadata/review_information/notes.txt`, which say what the attached video shows. The reviewers can't use the app without a Mac running an agent, so the video shows it in use with a real agent: pairing, starting a session in the app, following it, approvals, the reply and the next instruction. It is recorded in the simulator, next to pictures of Denrei for Mac. The notes' steps start with using Claude Code once in a directory: the app lists only directories where the agent has been used. It goes in the attachment field of App Review Information.
 - **Contact:** the publisher's name, phone and email, entered in App Store Connect only.
 
 ## Submitting
 
 1. Archive, export and check the build: `ios/scripts/archive.sh` ([The iOS app](../../docs/spec/08-setup-and-operations.md#the-ios-app)).
 2. Upload the `.ipa` it checked, with Transporter or `xcrun altool --upload-app`.
-3. In TestFlight, answer export compliance, then install the build from TestFlight and try it against the released denrei for Mac and the production gateway: pairing on the same network and over the internet, connecting over the internet, an approval, and connecting again when the app comes back from the background.
+3. In TestFlight, answer export compliance, then install the build from TestFlight and try it against the released Denrei for Mac and the production gateway: pairing on the same network and over the internet, connecting over the internet, an approval, and connecting again when the app comes back from the background.
 4. Fill in the version from `metadata/`, add the screenshots and the review notes, choose the build, and submit for review.

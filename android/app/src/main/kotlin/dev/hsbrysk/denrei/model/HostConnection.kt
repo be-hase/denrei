@@ -205,7 +205,7 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
 
     /** What to update when one side is too old for the other. */
     fun update(side: String): String =
-        if (side == "app") tr("Update denrei on this iPhone.") else tr("Update denrei for Mac on %@.", name)
+        if (side == "app") tr("Update Denrei on this iPhone.") else tr("Update Denrei for Mac on %@.", name)
 
     /**
      * Why connecting failed. A refusal arrives before the Mac is authenticated, so it is shown,
@@ -215,13 +215,13 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
         error.outdated?.let { return update(it) }
         val hub = hub
         return when (error.code) {
-            "not_found" -> tr("The Mac wasn't found on this network. Is it awake, with denrei running, on the same Wi-Fi or Personal Hotspot?")
+            "not_found" -> tr("The Mac wasn't found on this network. Is it awake, with Denrei running, on the same Wi-Fi or Personal Hotspot?")
             "no_answer" ->
                 if (hub != null) tr("%@ didn't answer over the internet in time.", hub) else tr("The Mac didn't answer over the internet in time.")
             "relay_offline" -> if (hub != null) {
-                tr("%@ isn't reachable over the internet. Is it awake, with denrei for Mac running?", hub)
+                tr("%@ isn't reachable over the internet. Is it awake, with Denrei for Mac running?", hub)
             } else {
-                tr("The Mac isn't reachable over the internet. Is it awake, with denrei for Mac running?")
+                tr("The Mac isn't reachable over the internet. Is it awake, with Denrei for Mac running?")
             }
             "no_direct_path" -> if (hub != null) {
                 tr("This network can't connect directly to %@. Try the iPhone's Personal Hotspot, or the same Wi-Fi as %@.", hub, name)

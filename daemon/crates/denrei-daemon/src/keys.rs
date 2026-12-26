@@ -174,7 +174,7 @@ fn lock(dir: &Path) -> anyhow::Result<std::fs::File> {
 fn keychain_error(what: &str, e: String) -> anyhow::Error {
     anyhow::anyhow!(
         "cannot {what} the host keys in the login keychain: {e}. Unlock the keychain (or allow \
-         denrei access) and start denrei again; new keys are not made while the keychain can't \
+         Denrei access) and start Denrei again; new keys are not made while the keychain can't \
          be read, as they would unpair every device"
     )
 }
@@ -206,12 +206,12 @@ fn not_in_keychain(dir: &Path, kc: &dyn Secrets) -> anyhow::Result<()> {
     match found {
         Ok(false) => Ok(()),
         Ok(true) => bail!(
-            "the host keys of {} are in the login keychain, kept by denrei for Mac; this build \
+            "the host keys of {} are in the login keychain, kept by Denrei for Mac; this build \
              is not signed and can't use them",
             dir.display()
         ),
         Err(e) => bail!(
-            "cannot check the login keychain for host keys of {} kept by denrei for Mac: {e}",
+            "cannot check the login keychain for host keys of {} kept by Denrei for Mac: {e}",
             dir.display()
         ),
     }
@@ -244,7 +244,7 @@ impl HostKeys {
                     // Without a login keychain no signed build can keep keys there.
                     Err(e) if e.starts_with(crate::keychain::NO_LOGIN_KEYCHAIN) => Ok(()),
                     Err(e) => bail!(
-                        "cannot check the login keychain for host keys kept by denrei for Mac: {e}"
+                        "cannot check the login keychain for host keys kept by Denrei for Mac: {e}"
                     ),
                 }
             }),

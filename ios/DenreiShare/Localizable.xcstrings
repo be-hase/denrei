@@ -189,7 +189,7 @@
         }
       }
     },
-    "Couldn't keep it for denrei: %@" : {
+    "Couldn't keep it for Denrei: %@" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -239,12 +239,12 @@
         }
       }
     },
-    "Open denrei and connect to a Mac first: its sessions are listed here." : {
+    "Open Denrei and connect to a Mac first: its sessions are listed here." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "先にdenreiを開いてMacに接続してください。そのMacのセッションがここに表示されます。"
+            "value" : "先にDenreiを開いてMacに接続してください。そのMacのセッションがここに表示されます。"
           }
         }
       }
@@ -279,22 +279,22 @@
         }
       }
     },
-    "Sent when denrei next connects to the Mac. If that is more than 10 minutes away, it waits in denrei's list as not sent, to send again or discard." : {
+    "Sent when Denrei next connects to the Mac. If that is more than 10 minutes away, it waits in Denrei's list as not sent, to send again or discard." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "次にdenreiがMacに接続したときに送信します。10分以上あとになった場合は、未送信としてdenreiに残り、もう一度送信するか破棄できます。"
+            "value" : "次にDenreiがMacに接続したときに送信します。10分以上あとになった場合は、未送信としてDenreiに残り、もう一度送信するか破棄できます。"
           }
         }
       }
     },
-    "Sent with its images when denrei next connects to the Mac over its own connection, within 10 minutes. Later than that, it isn't sent, and denrei says so." : {
+    "Sent with its images when Denrei next connects to the Mac over its own connection, within 10 minutes. Later than that, it isn't sent, and Denrei says so." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "10分以内にdenreiがMacに接続すると、画像と一緒に送信します。それより遅くなると送信せず、denreiでお知らせします。"
+            "value" : "10分以内にDenreiがMacに接続すると、画像と一緒に送信します。それより遅くなると送信せず、Denreiでお知らせします。"
           }
         }
       }

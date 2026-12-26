@@ -40,8 +40,8 @@ private fun localize(d: JsonObject): String? {
         "queue_full_waking" -> say("%lld instructions are already waiting; resuming the Codex session to deliver them", d.int("waiting"))
         "background_done" -> say("A background task finished: %@", d.str("what"))
         "background_stopped_for_mac" -> say("The conversation was opened at the Mac, which stopped what ran in the background here: %@", d.str("what"))
-        "background_stopped_by_restart" -> say("denrei on the Mac restarted, which stopped what ran in the background: %@", d.str("what"))
-        "launches_full" -> say("denrei keeps %lld sessions at most; end one first", d.int("running"))
+        "background_stopped_by_restart" -> say("Denrei on the Mac restarted, which stopped what ran in the background: %@", d.str("what"))
+        "launches_full" -> say("Denrei keeps %lld sessions at most; end one first", d.int("running"))
         "command_not_found" -> say("the %@ command wasn't found", d.str("agent")?.takeIf { it in Agent.all })
         "session_unsafe" -> say("the session %@", unsafeMode(d.str("mode")))
         "ended_from" -> say("ended from %@", d.str("device"))
@@ -51,32 +51,32 @@ private fun localize(d: JsonObject): String? {
         "app_server_failed" -> say("Codex's local app-server didn't start: %@", reason())
         "name_taken" -> say("a device named \"%@\" is already paired", d.str("name"))
         "unsafe_mode_off" -> say("The session %@, so rc was turned off.", unsafeMode(d.str("mode")))
-        "launch_stopped" -> say("denrei stopped %@ this launch started.", started(d.str("agent")))
-        "launch_stop_failed" -> say("denrei couldn't stop %@ this launch started (%@). End tries again; it can also be ended at the Mac.", started(d.str("agent")), reason())
+        "launch_stopped" -> say("Denrei stopped %@ this launch started.", started(d.str("agent")))
+        "launch_stop_failed" -> say("Denrei couldn't stop %@ this launch started (%@). End tries again; it can also be ended at the Mac.", started(d.str("agent")), reason())
         "claude_settings_kept" -> say("Claude Code couldn't restart with the new settings (%@). It keeps running with its previous settings.", reason())
-        "let_go" -> say("denrei let go of the conversation; you can continue it at the Mac")
-        "released" -> say("denrei let go of the conversation; continue it at the Mac with %@", d.str("hint"))
-        "claude_too_old" -> say("Claude Code %@ is older than %@, the oldest denrei runs; update Claude Code", d.str("version"), d.str("minimum"))
+        "let_go" -> say("Denrei let go of the conversation; you can continue it at the Mac")
+        "released" -> say("Denrei let go of the conversation; continue it at the Mac with %@", d.str("hint"))
+        "claude_too_old" -> say("Claude Code %@ is older than %@, the oldest Denrei runs; update Claude Code", d.str("version"), d.str("minimum"))
         "dir_changed" -> say("the conversation's directory isn't the one it ran in any more (%@); resume it from a new session", d.str("path"))
-        "leftover_running" -> say("a Claude Code process denrei ran before it restarted may still run this conversation (pid %@), and denrei couldn't end it; end it at the Mac, then send again", d.str("pid"))
+        "leftover_running" -> say("a Claude Code process Denrei ran before it restarted may still run this conversation (pid %@), and Denrei couldn't end it; end it at the Mac, then send again", d.str("pid"))
         "records_unreadable" -> say("Claude Code's session records couldn't be read, so it isn't known whether the conversation is open at the Mac")
         "claude_settings_refused" -> say("Claude Code didn't take the new settings (%@). It keeps running with its previous settings.", reason())
         "interrupt_failed" -> say("Claude Code didn't stop the turn (%@); it goes on", reason())
         "claude_not_started" -> say("Claude Code didn't start (%@); send the instruction again to try once more", reason())
         "claude_exited" -> say("Claude Code ended (%@). The next instruction starts it again.", reason())
         "claude_settings_stopped" -> say("Claude Code couldn't restart with the new settings (%@). The session was stopped and rc is off; continue it at the Mac with %@.", reason(), d.str("hint"))
-        "codex_too_old" -> say("Codex %@ is older than %@, the oldest denrei runs; update Codex", d.str("version"), d.str("minimum"))
-        "codex_not_started" -> say("denrei couldn't open the Codex thread (%@); send the instruction again to try once more", reason())
-        "codex_exited" -> say("denrei lost the Codex thread (%@). The next instruction opens it again.", reason())
+        "codex_too_old" -> say("Codex %@ is older than %@, the oldest Denrei runs; update Codex", d.str("version"), d.str("minimum"))
+        "codex_not_started" -> say("Denrei couldn't open the Codex thread (%@); send the instruction again to try once more", reason())
+        "codex_exited" -> say("Denrei lost the Codex thread (%@). The next instruction opens it again.", reason())
         "codex_turn_refused" -> say("Codex didn't start the turn (%@)", reason())
         "codex_interrupt_failed" -> say("Codex didn't stop the turn (%@); it goes on", reason())
-        "codex_unsure_work" -> say("Still running, and maybe started at the Mac, so denrei left it: %@. End again to end it too.", d.str("what"))
-        "codex_work_left" -> say("Codex stopped the turn, but denrei couldn't end the command it was waiting for (%@). Background Tasks shows what still runs.", reason())
-        "codex_unshown_request" -> say("Codex asked for something denrei can't show (%@); answer it at the Mac", d.str("method"))
-        "codex_unshown_declined" -> say("Codex asked for something denrei can't show in full (%@), so denrei declined it", d.str("method"))
-        "codex_left_to_mac" -> say("Codex asked for something (%@) in a turn that may be the Mac's, so denrei left it to the Mac; answer it there", d.str("method"))
+        "codex_unsure_work" -> say("Still running, and maybe started at the Mac, so Denrei left it: %@. End again to end it too.", d.str("what"))
+        "codex_work_left" -> say("Codex stopped the turn, but Denrei couldn't end the command it was waiting for (%@). Background Tasks shows what still runs.", reason())
+        "codex_unshown_request" -> say("Codex asked for something Denrei can't show (%@); answer it at the Mac", d.str("method"))
+        "codex_unshown_declined" -> say("Codex asked for something Denrei can't show in full (%@), so Denrei declined it", d.str("method"))
+        "codex_left_to_mac" -> say("Codex asked for something (%@) in a turn that may be the Mac's, so Denrei left it to the Mac; answer it there", d.str("method"))
         "codex_settings_kept" -> say("Codex couldn't switch to the new settings (%@). It runs with the settings it had.", reason())
-        "claude_not_resumed" -> say("denrei didn't resume Claude Code (%@). The next instruction tries again; it can also be continued at the Mac with %@.", reason(), d.str("hint"))
+        "claude_not_resumed" -> say("Denrei didn't resume Claude Code (%@). The next instruction tries again; it can also be continued at the Mac with %@.", reason(), d.str("hint"))
         "claude_resume_stopped" -> say("Claude Code couldn't be resumed (%@). The session was stopped and rc is off; continue it at the Mac with %@.", reason(), d.str("hint"))
         "wake_failed" -> say("Codex didn't resume this session (%@). Queued instructions stay queued; the next one tries again.", reason())
         "compacted" -> say("Compacted the conversation: %@ → %@ tokens.", d.int("before")?.let(::tokens), d.int("after")?.let(::tokens))
@@ -112,7 +112,7 @@ private fun unsafeMode(mode: String?): String? = when (mode) {
     "profile_disabled" -> tr("runs with its permission profile disabled")
     "unrestricted_files" -> tr("has unrestricted file-system access")
     "writes_anywhere" -> tr("can write anywhere on the disk")
-    "unclassified_rule" -> tr("has a writable file-system rule denrei can't classify")
+    "unclassified_rule" -> tr("has a writable file-system rule Denrei can't classify")
     else -> null
 }
 
@@ -140,12 +140,12 @@ internal val fixed: Map<String, String> = mapOf(
     "queued_waking" to "queued; resuming the Codex session to deliver it",
     "queued_starting" to "queued; starting Claude Code to deliver it",
     "queued_opening" to "queued; opening the Codex thread to deliver it",
-    "busy_releasing" to "denrei lets go of this conversation when its turn ends; send it again once the conversation is free",
+    "busy_releasing" to "Denrei lets go of this conversation when its turn ends; send it again once the conversation is free",
     "open_at_mac" to "the conversation is open at the Mac; close it there, then send again",
     "conversation_cleared" to "the conversation was cleared, and goes on as a new session",
-    "ran_in_background" to "it ran as a background session, which denrei doesn't drive; resume the conversation to go on",
-    "ran_with_exec" to "it ran with codex exec, which denrei doesn't drive; resume the conversation to go on",
-    "started_at_mac" to "it was started at the Mac, where denrei doesn't drive it; close it there if it is still open, then resume the conversation to go on",
+    "ran_in_background" to "it ran as a background session, which Denrei doesn't drive; resume the conversation to go on",
+    "ran_with_exec" to "it ran with codex exec, which Denrei doesn't drive; resume the conversation to go on",
+    "started_at_mac" to "it was started at the Mac, where Denrei doesn't drive it; close it there if it is still open, then resume the conversation to go on",
     "ended_at_mac" to "ended at the Mac with denrei end",
     "codex_open_in_app" to "the conversation is open in another app at the Mac; quit that app there, or continue in a copy",
     "codex_archived" to "the conversation is archived in Codex; unarchive it at the Mac first",
@@ -155,8 +155,8 @@ internal val fixed: Map<String, String> = mapOf(
     "codex_no_answer" to "Codex didn't answer",
     "codex_connection_lost" to "the connection to Codex's app-server was lost",
     "codex_still_runs" to "Codex still runs what the session started",
-    "session_ending" to "denrei is ending this session",
-    "codex_unsure_turn" to "A turn runs in this conversation that may have been started at the Mac, so denrei left it. End again to end it too.",
+    "session_ending" to "Denrei is ending this session",
+    "codex_unsure_turn" to "A turn runs in this conversation that may have been started at the Mac, so Denrei left it. End again to end it too.",
     "task_unknown" to "the Mac doesn't know this task any more",
     "task_over" to "it had already ended",
     "task_runs_on" to "it hasn't stopped yet; try again in a moment",
@@ -186,11 +186,11 @@ internal val fixed: Map<String, String> = mapOf(
     "bg_resume_unnamed" to "claude --bg didn't name the session it resumed",
     "restart_timeout" to "the session didn't come back within 2 minutes",
     "session_moved" to "the session's directory changed",
-    "bad_model" to "not a model name denrei accepts",
+    "bad_model" to "not a model name Denrei accepts",
     "bad_effort" to "not an effort level this agent takes",
-    "bad_mode" to "not a permission mode denrei offers",
+    "bad_mode" to "not a permission mode Denrei offers",
     "codex_no_mode" to "Codex sessions have no permission mode here",
-    "unsafe_mode_refused" to "denrei doesn't run sessions that bypass permission prompts",
+    "unsafe_mode_refused" to "Denrei doesn't run sessions that bypass permission prompts",
     "codex_no_default" to "Codex can't take a running session back to its default model, effort or permission mode; choose one",
     "busy_turn" to "a turn is running; change the settings when it is idle",
     "busy_delivery" to "an instruction is being delivered; try again in a moment",
@@ -235,9 +235,9 @@ internal val fixed: Map<String, String> = mapOf(
     "not_the_request" to "this request isn't the one you answered; look at it again",
     "file_changed" to "the file changed since this request was shown; answer it at the PC",
     "mode_not_allowed" to "this session's permission mode isn't allowed on this Mac any more (attach.allow_unsafe_modes is off); choose another in Settings, then send again",
-    "releasing" to "denrei is letting go of the conversation; continue it at the Mac once it says it has",
-    "release_after_turn" to "denrei lets go of the conversation when this turn ends; continue it at the Mac once it says it has",
-    "unsafe_start" to "Claude Code ran in a permission mode denrei doesn't allow (bypassPermissions), so denrei ended it",
+    "releasing" to "Denrei is letting go of the conversation; continue it at the Mac once it says it has",
+    "release_after_turn" to "Denrei lets go of the conversation when this turn ends; continue it at the Mac once it says it has",
+    "unsafe_start" to "Claude Code ran in a permission mode Denrei doesn't allow (bypassPermissions), so Denrei ended it",
     "no_answer" to "Claude Code didn't answer",
     "file_changed_denied" to "the file changed since this request was shown, so it was denied",
     "wait_ended_denied" to "the wait for this request ended, so it was denied",
@@ -270,17 +270,17 @@ internal val fixed: Map<String, String> = mapOf(
     "upload_slow" to "the upload took too long; try again",
     "upload_writing" to "the upload is being written; try again",
     "images_busy" to "the Mac is busy with other images; try again",
-    "db_unwritable" to "the denrei daemon can't write its database",
-    "db_unreadable" to "the denrei daemon can't read its database",
-    "daemon_stopping" to "the denrei daemon is stopping",
-    "command_unfinished" to "the denrei daemon couldn't finish the command",
-    "attachments_unwritable" to "the denrei daemon can't store attachments",
-    "upload_unwritten" to "the denrei daemon couldn't write the upload",
-    "upload_unread" to "the denrei daemon couldn't read the upload",
+    "db_unwritable" to "the Denrei daemon can't write its database",
+    "db_unreadable" to "the Denrei daemon can't read its database",
+    "daemon_stopping" to "the Denrei daemon is stopping",
+    "command_unfinished" to "the Denrei daemon couldn't finish the command",
+    "attachments_unwritable" to "the Denrei daemon can't store attachments",
+    "upload_unwritten" to "the Denrei daemon couldn't write the upload",
+    "upload_unread" to "the Denrei daemon couldn't read the upload",
     "result_too_large" to "the result is too large to send",
     "reconnected" to "the session was reconnected",
     "turn_stopped" to "the turn was stopped",
-    "daemon_restarted" to "the denrei daemon restarted",
+    "daemon_restarted" to "the Denrei daemon restarted",
     "not_continued" to "Codex ended the turn without going on with it (another hook may have stopped it); send it again if needed",
     "sender_revoked" to "the device that sent it was revoked",
     "may_not_have_arrived" to "this instruction may not have arrived; resend it if needed",
@@ -289,10 +289,10 @@ internal val fixed: Map<String, String> = mapOf(
     "launch_bypasses" to "the session bypasses permission prompts (bypassPermissions)",
     "launch_never_asks" to "the session never asks for approval; choose a permission mode to go on",
     "launch_sandbox_unverified" to "the session's sandbox can't be verified",
-    "launch_approval_unknown" to "the session's approval policy isn't one denrei knows; choose a permission mode to go on",
+    "launch_approval_unknown" to "the session's approval policy isn't one Denrei knows; choose a permission mode to go on",
     "launch_writes_outside" to "the session's sandbox lets it write outside its directory; choose a permission mode to go on",
-    "launch_profile_outside" to "your Codex permission profile lets a session write outside its directory, which denrei doesn't run",
-    "launch_permissions_unkept" to "the conversation was given permissions at the Mac that denrei can't keep; choose your usual ones for it there",
+    "launch_profile_outside" to "your Codex permission profile lets a session write outside its directory, which Denrei doesn't run",
+    "launch_permissions_unkept" to "the conversation was given permissions at the Mac that Denrei can't keep; choose your usual ones for it there",
     "compact_settings_changed" to "the thread's settings changed before /compact",
     "compact_settings_unverified" to "Codex didn't report the thread's settings before /compact",
     "codex_thread_never_ran" to "the Codex thread had no turn yet, and Codex can't open it again; launch a new session",
@@ -315,7 +315,7 @@ internal val fixed: Map<String, String> = mapOf(
     "session_not_uuid" to "the session id isn't a UUID",
     "claude_turn_running" to "a turn is running in it",
     "claude_open_at_mac" to "it is open in a terminal at the Mac",
-    "claude_state_unknown" to "denrei couldn't tell whether it is idle",
+    "claude_state_unknown" to "Denrei couldn't tell whether it is idle",
     "claude_may_be_asking" to "it may be waiting at the Mac for a permission or an answer",
     "pair_gone" to "denrei pair is no longer waiting",
     "pair_stopped" to "denrei pair was stopped",
@@ -336,22 +336,22 @@ internal val fixed: Map<String, String> = mapOf(
     "resume_failed" to "the session couldn't be resumed",
     "it_failed" to "it failed",
     "claude_background_running" to "a background task it started is still running",
-    "claude_stopped_elsewhere" to "it was stopped outside denrei",
+    "claude_stopped_elsewhere" to "it was stopped outside Denrei",
     "command_slow" to "it didn't finish in time",
     "nothing_said" to "it said nothing",
     "not_confirmed_at_mac" to "not confirmed at the Mac",
     "cancelled_on_device" to "cancelled on the device",
     "pairing_timed_out" to "the pairing timed out",
     "bad_confirmation" to "the device sent something other than its confirmation",
-    "app_too_old" to "denrei on this device is too old for this Mac; update it",
-    "mac_too_old" to "denrei for Mac on this Mac is too old for denrei on this device; update denrei for Mac",
-    "unknown_command" to "denrei for Mac on this Mac doesn't know this command; update denrei for Mac",
+    "app_too_old" to "Denrei on this device is too old for this Mac; update it",
+    "mac_too_old" to "Denrei for Mac on this Mac is too old for Denrei on this device; update Denrei for Mac",
+    "unknown_command" to "Denrei for Mac on this Mac doesn't know this command; update Denrei for Mac",
     "stopped" to "Stopped.",
     "event_withheld" to "An event was withheld because masking changed its structure.",
     "claude_settings_changed" to "Claude Code restarted with the new settings.",
     "claude_settings_taken" to "Claude Code runs with the new settings.",
     "claude_settings_later" to "The new settings apply once the conversation goes on here.",
-    "schedule_waits" to "denrei on the Mac restarted. What is scheduled in this conversation runs again once you send something.",
+    "schedule_waits" to "Denrei on the Mac restarted. What is scheduled in this conversation runs again once you send something.",
     "opened_at_mac_waits" to "The conversation was opened at the Mac during a turn. To go on there, open it again once the turn has ended.",
     "taking_over" to "closing the session at the Mac to continue here",
     "take_over_when_idle" to "it continues here once the Mac is done",
@@ -359,14 +359,14 @@ internal val fixed: Map<String, String> = mapOf(
     "taken_over" to "nothing at the Mac has this conversation open any more",
     "mac_working" to "the session at the Mac is working",
     "mac_changed" to "another session at the Mac has this conversation open now",
-    "mac_not_closable" to "denrei can't close this session at the Mac; close it there",
+    "mac_not_closable" to "Denrei can't close this session at the Mac; close it there",
     "mac_suspended" to "the session at the Mac is suspended (Ctrl-Z); bring it back with fg and close it there",
     "mac_not_ended" to "the session at the Mac didn't close; close it there",
     "mac_reopened" to "It was opened at the Mac again.",
     "claude_app_answers" to "The Claude app at the Mac works in this conversation too. What you send waits until it is done.",
     "answered_twice" to "This conversation was answered here and at the Mac at the same time. Claude goes on from the answer that came last, and doesn't remember the other one.",
-    "opened_at_mac" to "The conversation was opened at the Mac. denrei lets go of it when this turn ends, and refuses instructions from devices until it is closed there.",
-    "turn_interrupted" to "The turn was interrupted: the denrei daemon restarted.",
+    "opened_at_mac" to "The conversation was opened at the Mac. Denrei lets go of it when this turn ends, and refuses instructions from devices until it is closed there.",
+    "turn_interrupted" to "The turn was interrupted: the Denrei daemon restarted.",
     "codex_settings_changed" to "The new settings apply from Codex's next turn.",
     "compacted_plain" to "Compacted the conversation.",
     "earlier_turns_left_out" to "Earlier turns at the Mac aren't shown here.",

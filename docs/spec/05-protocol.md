@@ -340,7 +340,7 @@ Every event has `t: "event"`, `s` (the session id, or `""` for host-wide events)
 
 #### Who has it at the Mac
 
-`mac`, in a session's `launch` while `held` is `mac` and in a conversation of `launch.history` with `at_mac`, says what has a Claude Code conversation at the Mac ([02-agent-adapters](02-agent-adapters.md#who-has-it-at-the-mac)). A Codex session's `launch`, which has no `held`, has it while another Codex than the one denrei shares has the thread ([02-agent-adapters](02-agent-adapters.md#held-by-another-codex)). An older daemon doesn't send it.
+`mac`, in a session's `launch` while `held` is `mac` and in a conversation of `launch.history` with `at_mac`, says what has a Claude Code conversation at the Mac ([02-agent-adapters](02-agent-adapters.md#who-has-it-at-the-mac)). A Codex session's `launch`, which has no `held`, has it while another Codex than the one Denrei shares has the thread ([02-agent-adapters](02-agent-adapters.md#held-by-another-codex)). An older daemon doesn't send it.
 
 ```json
 {"place": "terminal", "state": "busy", "since": 1765700000000, "take_over": true, "hold": "q3ZkX0pXb1mY2tq0b1cJ5g"}
@@ -348,11 +348,11 @@ Every event has `t: "event"`, `s` (the session id, or `""` for host-wide events)
 
 - `place`: `terminal`, `claude_app` (the Claude desktop app), `other` (an editor, a program that uses the Agent SDK) or `unknown`. For Codex, `codex_app` (an app with a Codex of its own) or `codex` (another Codex).
 - `state`: `idle`, `busy` (a turn runs), `waiting` (a turn waits for the user there), `background` (something it started runs there, or is scheduled), `suspended` (Ctrl-Z in a terminal) or `unknown`. `since?`: since when (ms since the Unix epoch), for Claude Code. The session's own `turn` stays `idle`: a device shows a turn there by this.
-- `take_over?`: `true` when the daemon can close it for a device ([session.take_over](#sessiontake_over)). In `launch.history`, not for a conversation denrei has open: that one goes on in its session. `hold?` then names the process: opaque, and good until the daemon restarts.
+- `take_over?`: `true` when the daemon can close it for a device ([session.take_over](#sessiontake_over)). In `launch.history`, not for a conversation Denrei has open: that one goes on in its session. `hold?` then names the process: opaque, and good until the daemon restarts.
 - `app?`, with `codex_app`: the app's name (`ChatGPT`).
 - `copy?`: `true` when a device can go on in a copy of the conversation ([Copying](#copying)).
 - `scheduled?`: `true` for a `terminal`, `idle`, with something scheduled in it (`/loop`). Closed for a device, it runs again from the device's next instruction on.
-- `read?`, in `launch.history`, Claude Code: `true` when a device can open the conversation as the Mac has it (`launch.start` with `read`). Not for one denrei has open.
+- `read?`, in `launch.history`, Claude Code: `true` when a device can open the conversation as the Mac has it (`launch.start` with `read`). Not for one Denrei has open.
 - `remote?`: `true` when it is also connected to the Claude app's Remote Control.
 - `when_idle?`, `closing?`, in a session's `launch`: `true` while it is to be closed once it is idle, and while it is being closed.
 
@@ -479,7 +479,7 @@ A command asks the daemon to act or to answer. Each one gets exactly one [result
 An ended session (rc off) stays on devices' lists until it is idle for `offSessionCloseAfter`, or a device closes it with `session.close`:
 
 - It is taken while the session is rc off, whatever turn it still shows (a turn the daemon saw start and never saw end, its process gone). The session then closes: the turn counts as ended, its approvals expire, and devices get its `session.updated` with `status: closed`. It stops nothing and changes nothing of the agent's conversation.
-- Refused: an unknown session (`no_session`); one that is rc on (`rc_on`); a close sent before the session was last opened (rc on, a resume), as a retry from before it may be (`old_epoch`); one with a launch still `starting` or `bound`, which `session.end` ends (`launch_active`); one with a stop of denrei's still under way, of its turn or of its launch's process (End's stop, until it is reported: should it fail, End is tried again from the session) (`busy`).
+- Refused: an unknown session (`no_session`); one that is rc on (`rc_on`); a close sent before the session was last opened (rc on, a resume), as a retry from before it may be (`old_epoch`); one with a launch still `starting` or `bound`, which `session.end` ends (`launch_active`); one with a stop of Denrei's still under way, of its turn or of its launch's process (End's stop, until it is reported: should it fail, End is tried again from the session) (`busy`).
 - A session already closed answers ok ("already closed").
 - A launch that resumes its conversation opens it again ([03](03-session-lifecycle.md#transitions)).
 - Channel only. An older daemon answers `unsupported`.
@@ -514,9 +514,9 @@ The refusals but the usual ones (`no_session`, `not_launched`, those of a sessio
 The daemon runs a launched Claude Code conversation in a process of its own ([02-agent-adapters](02-agent-adapters.md#where-a-claude-code-conversation-is)). `session.release` has it let go of the conversation, so that the user can go on with it at the Mac (`claude --resume <id>`) without two processes writing to it:
 
 - The conversation is free only once the process has exited. Until then no answer gives the command for the Mac, and the session's `launch` has no `attach_hint`, so that no device has the user open it while the daemon's process still writes to it.
-- Idle: the process's input closes at once. The result is ok with "denrei is letting go of the conversation; continue it at the Mac once it says it has" (code `releasing`) and `data.held` `releasing`.
-- During a turn: the process goes when the turn ends ("denrei lets go of the conversation when this turn ends; continue it at the Mac once it says it has", `release_after_turn`, `data.held` `daemon`). Meanwhile instructions are refused (`busy`, `busy_releasing`). With `interrupt: true`, the turn is stopped and the process goes at once (`releasing`).
-- Being let go of already: ok (`releasing`), and what was queued for the next process is discarded (`busy_releasing`). Let go of: the daemon reads Claude Code's session records again first. Nobody else has it open: ok with "denrei let go of the conversation; continue it at the Mac with <hint>" (code `released`), `data.held` `released` and `data.attach_hint`. Another process has it open: as open at the Mac, below. The records can't be read: ok as being let go of (`releasing`), with no command. Open at the Mac: ok with `open_at_mac` and `data.held` `mac`, and no command: it is open there already. Held by a process from before a restart (`leftover`): ok with `leftover_running` and `data.held` `leftover`, and no command. Nothing changes.
+- Idle: the process's input closes at once. The result is ok with "Denrei is letting go of the conversation; continue it at the Mac once it says it has" (code `releasing`) and `data.held` `releasing`.
+- During a turn: the process goes when the turn ends ("Denrei lets go of the conversation when this turn ends; continue it at the Mac once it says it has", `release_after_turn`, `data.held` `daemon`). Meanwhile instructions are refused (`busy`, `busy_releasing`). With `interrupt: true`, the turn is stopped and the process goes at once (`releasing`).
+- Being let go of already: ok (`releasing`), and what was queued for the next process is discarded (`busy_releasing`). Let go of: the daemon reads Claude Code's session records again first. Nobody else has it open: ok with "Denrei let go of the conversation; continue it at the Mac with <hint>" (code `released`), `data.held` `released` and `data.attach_hint`. Another process has it open: as open at the Mac, below. The records can't be read: ok as being let go of (`releasing`), with no command. Open at the Mac: ok with `open_at_mac` and `data.held` `mac`, and no command: it is open there already. Held by a process from before a restart (`leftover`): ok with `leftover_running` and `data.held` `leftover`, and no command. Nothing changes.
 - Once the process has exited, and the session records, read again then, show no other process with the conversation open, the session's `launch.held` becomes `released` and its `attach_hint` is set. No notice says so: the command is only the session's, while its `launch.held` is `released`. After a restart of the daemon, a conversation shows `releasing` (and gets no `attach_hint`) until the daemon has looked for it in Claude Code's session records. Opened at the Mac meanwhile, it becomes `mac` instead.
 - The daemon also lets go of a conversation on its own, after `release_after` idle, with no notice: the next instruction starts the process again. Devices don't offer `session.release`; the Mac's `denrei resume` lets go of a conversation the same way ([02-agent-adapters](02-agent-adapters.md#opening-them-at-the-mac)).
 - What is queued is discarded (`busy_releasing`). The session stays rc on; an instruction sent before the process has exited is queued and starts a new process once it has, and one sent later starts the process again.
@@ -633,8 +633,8 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `queued_waking` | queued; resuming the Codex session to deliver it |
 | `queued_starting` | queued; starting Claude Code to deliver it |
 | `queued_opening` | queued; opening the Codex thread to deliver it |
-| `releasing` | denrei is letting go of the conversation; continue it at the Mac once it says it has |
-| `release_after_turn` | denrei lets go of the conversation when this turn ends; continue it at the Mac once it says it has |
+| `releasing` | Denrei is letting go of the conversation; continue it at the Mac once it says it has |
+| `release_after_turn` | Denrei lets go of the conversation when this turn ends; continue it at the Mac once it says it has |
 | `queued_not_waiting` | queued, but the agent is not waiting for remote instructions; it will be delivered when its next turn ends |
 | `queued_restarting` | queued; it will be delivered once the session has restarted |
 | `queued_resuming_claude` | queued; resuming the Claude session to deliver it if it is idle |
@@ -694,11 +694,11 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `resume_running` | the conversation is open elsewhere; close it there first |
 | `resume_recent` | the conversation was written to in the last 2 minutes, so it may be open elsewhere; close it there, or try again later |
 | `resume_no_worktree` | a resumed conversation goes on where it ran; leave the worktree off |
-| `bad_model` | not a model name denrei accepts |
+| `bad_model` | not a model name Denrei accepts |
 | `bad_effort` | not an effort level this agent takes |
-| `bad_mode` | not a permission mode denrei offers |
+| `bad_mode` | not a permission mode Denrei offers |
 | `codex_no_mode` | Codex sessions have no permission mode here |
-| `unsafe_mode_refused` | denrei doesn't run sessions that bypass permission prompts |
+| `unsafe_mode_refused` | Denrei doesn't run sessions that bypass permission prompts |
 | `codex_no_default` | Codex can't take a running session back to its default model, effort or permission mode; choose one |
 | `busy_turn` | a turn is running; change the settings when it is idle |
 | `busy_delivery` | an instruction is being delivered; try again in a moment |
@@ -709,12 +709,12 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `busy_resuming` | the session is being resumed; try again in a moment |
 | `busy_running` | a turn is running; try again when it is idle |
 | `busy_background` | a background task is running; try again when it has finished |
-| `busy_releasing` | denrei lets go of this conversation when its turn ends; send it again once the conversation is free |
+| `busy_releasing` | Denrei lets go of this conversation when its turn ends; send it again once the conversation is free |
 | `open_at_mac` | the conversation is open at the Mac; close it there, then send again |
 | `mac_working` | the session at the Mac is working |
 | `take_over_too_late` | it is being closed at the Mac already, to continue here |
 | `mac_changed` | another session at the Mac has this conversation open now |
-| `mac_not_closable` | denrei can't close this session at the Mac; close it there |
+| `mac_not_closable` | Denrei can't close this session at the Mac; close it there |
 | `mac_suspended` | the session at the Mac is suspended (Ctrl-Z); bring it back with fg and close it there |
 | `mac_not_ended` | the session at the Mac didn't close; close it there |
 | `mode_not_allowed` | this session's permission mode isn't allowed on this Mac any more (attach.allow_unsafe_modes is off); choose another in Settings, then send again |
@@ -742,13 +742,13 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `images_busy` | the Mac is busy with other images; try again |
 | `upload_mismatch` | the upload doesn't match its sha256; send it again |
 | `not_an_image` | not a JPEG or PNG image of the declared type, at most 8192 pixels a side and 256 MiB decoded |
-| `db_unwritable` | the denrei daemon can't write its database |
-| `db_unreadable` | the denrei daemon can't read its database |
-| `daemon_stopping` | the denrei daemon is stopping |
-| `command_unfinished` | the denrei daemon couldn't finish the command |
-| `attachments_unwritable` | the denrei daemon can't store attachments |
-| `upload_unwritten` | the denrei daemon couldn't write the upload |
-| `upload_unread` | the denrei daemon couldn't read the upload |
+| `db_unwritable` | the Denrei daemon can't write its database |
+| `db_unreadable` | the Denrei daemon can't read its database |
+| `daemon_stopping` | the Denrei daemon is stopping |
+| `command_unfinished` | the Denrei daemon couldn't finish the command |
+| `attachments_unwritable` | the Denrei daemon can't store attachments |
+| `upload_unwritten` | the Denrei daemon couldn't write the upload |
+| `upload_unread` | the Denrei daemon couldn't read the upload |
 | `result_too_large` | the result is too large to send |
 
 **Why an instruction wasn't delivered.**
@@ -757,7 +757,7 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | --- | --- |
 | `reconnected` | the session was reconnected |
 | `turn_stopped` | the turn was stopped |
-| `daemon_restarted` | the denrei daemon restarted |
+| `daemon_restarted` | the Denrei daemon restarted |
 | `not_continued` | Codex ended the turn without going on with it (another hook may have stopped it); send it again if needed |
 | `sender_revoked` | the device that sent it was revoked |
 | `may_not_have_arrived` | this instruction may not have arrived; resend it if needed |
@@ -777,9 +777,9 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `restart_failed` | the restart with new settings failed |
 | `resume_failed` | the session couldn't be resumed |
 | `conversation_cleared` | the conversation was cleared, and goes on as a new session |
-| `ran_in_background` | it ran as a background session, which denrei doesn't drive; resume the conversation to go on |
-| `ran_with_exec` | it ran with codex exec, which denrei doesn't drive; resume the conversation to go on |
-| `started_at_mac` | it was started at the Mac, where denrei doesn't drive it; close it there if it is still open, then resume the conversation to go on |
+| `ran_in_background` | it ran as a background session, which Denrei doesn't drive; resume the conversation to go on |
+| `ran_with_exec` | it ran with codex exec, which Denrei doesn't drive; resume the conversation to go on |
+| `started_at_mac` | it was started at the Mac, where Denrei doesn't drive it; close it there if it is still open, then resume the conversation to go on |
 | `ended_at_mac` | ended at the Mac with denrei end |
 
 **Why a launch failed, or ended.**
@@ -791,10 +791,10 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `launch_bypasses` | the session bypasses permission prompts (bypassPermissions) |
 | `launch_never_asks` | the session never asks for approval; choose a permission mode to go on |
 | `launch_sandbox_unverified` | the session's sandbox can't be verified |
-| `launch_approval_unknown` | the session's approval policy isn't one denrei knows; choose a permission mode to go on |
+| `launch_approval_unknown` | the session's approval policy isn't one Denrei knows; choose a permission mode to go on |
 | `launch_writes_outside` | the session's sandbox lets it write outside its directory; choose a permission mode to go on |
-| `launch_profile_outside` | your Codex permission profile lets a session write outside its directory, which denrei doesn't run |
-| `launch_permissions_unkept` | the conversation was given permissions at the Mac that denrei can't keep; choose your usual ones for it there |
+| `launch_profile_outside` | your Codex permission profile lets a session write outside its directory, which Denrei doesn't run |
+| `launch_permissions_unkept` | the conversation was given permissions at the Mac that Denrei can't keep; choose your usual ones for it there |
 | `compact_settings_changed` | the thread's settings changed before /compact |
 | `compact_settings_unverified` | Codex didn't report the thread's settings before /compact |
 | `codex_thread_never_ran` | the Codex thread had no turn yet, and Codex can't open it again; launch a new session |
@@ -829,14 +829,14 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `session_not_uuid` | the session id isn't a UUID |
 | `claude_turn_running` | a turn is running in it |
 | `claude_open_at_mac` | it is open in a terminal at the Mac |
-| `claude_state_unknown` | denrei couldn't tell whether it is idle |
+| `claude_state_unknown` | Denrei couldn't tell whether it is idle |
 | `claude_may_be_asking` | it may be waiting at the Mac for a permission or an answer |
 | `claude_background_running` | a background task it started is still running |
-| `claude_stopped_elsewhere` | it was stopped outside denrei |
+| `claude_stopped_elsewhere` | it was stopped outside Denrei |
 | `it_failed` | it failed |
 | `command_slow` | it didn't finish in time |
 | `nothing_said` | it said nothing |
-| `unsafe_start` | Claude Code ran in a permission mode denrei doesn't allow (bypassPermissions), so denrei ended it |
+| `unsafe_start` | Claude Code ran in a permission mode Denrei doesn't allow (bypassPermissions), so Denrei ended it |
 | `codex_no_answer` | Codex didn't answer |
 | `codex_open_in_app` | the conversation is open in another app at the Mac; quit that app there, or continue in a copy |
 | `codex_archived` | the conversation is archived in Codex; unarchive it at the Mac first |
@@ -844,8 +844,8 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `copy_nothing_yet` | the conversation is still in its first turn, so there is nothing to copy yet; try again once that is done |
 | `codex_connection_lost` | the connection to Codex's app-server was lost |
 | `codex_still_runs` | Codex still runs what the session started |
-| `session_ending` | denrei is ending this session |
-| `codex_unsure_turn` | A turn runs in this conversation that may have been started at the Mac, so denrei left it. End again to end it too. |
+| `session_ending` | Denrei is ending this session |
+| `codex_unsure_turn` | A turn runs in this conversation that may have been started at the Mac, so Denrei left it. End again to end it too. |
 | `codex_left_at_mac` | What was started at the Mac in this conversation goes on there. |
 | `task_unknown` | the Mac doesn't know this task any more |
 | `task_over` | it had already ended |
@@ -863,9 +863,9 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 
 | `code` | English |
 | --- | --- |
-| `app_too_old` | denrei on this device is too old for this Mac; update it |
-| `mac_too_old` | denrei for Mac on this Mac is too old for denrei on this device; update denrei for Mac |
-| `unknown_command` | denrei for Mac on this Mac doesn't know this command; update denrei for Mac |
+| `app_too_old` | Denrei on this device is too old for this Mac; update it |
+| `mac_too_old` | Denrei for Mac on this Mac is too old for Denrei on this device; update Denrei for Mac |
+| `unknown_command` | Denrei for Mac on this Mac doesn't know this command; update Denrei for Mac |
 
 **Pairing.** The daemon writes `device_left`, `device_gone`, `new_pairing`, `ticket_expired`, `no_host_keys`, `local_path_down`, and `paired` below, only to the Mac app, in the control socket's `pair_done` ([01-architecture](01-architecture.md)).
 
@@ -900,7 +900,7 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `claude_app_answers` | The Claude app at the Mac works in this conversation too. What you send waits until it is done. |
 | `mac_reopened` | It was opened at the Mac again. |
 | `answered_twice` | This conversation was answered here and at the Mac at the same time. Claude goes on from the answer that came last, and doesn't remember the other one. |
-| `turn_interrupted` | The turn was interrupted: the denrei daemon restarted. |
+| `turn_interrupted` | The turn was interrupted: the Denrei daemon restarted. |
 | `codex_settings_changed` | The new settings apply from Codex's next turn. |
 | `compacted_plain` | Compacted the conversation. |
 | `earlier_turns_left_out` | Earlier turns at the Mac aren't shown here. |
@@ -915,10 +915,10 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `queue_full_waking` | `waiting` | {waiting} instructions are already waiting; resuming the Codex session to deliver them |
 | `background_done` | `what` (the agent's summary) | A background task finished: {what} |
 | `background_stopped_for_mac` | `what` (titles) | The conversation was opened at the Mac, which stopped what ran in the background here: {what} |
-| `background_stopped_by_restart` | `what` (titles) | denrei on the Mac restarted, which stopped what ran in the background: {what} |
-| `launches_full` | `running` | denrei keeps {running} sessions at most; end one first |
+| `background_stopped_by_restart` | `what` (titles) | Denrei on the Mac restarted, which stopped what ran in the background: {what} |
+| `launches_full` | `running` | Denrei keeps {running} sessions at most; end one first |
 | `command_not_found` | `agent` (claude, codex) | the {agent} command wasn't found |
-| `leftover_running` | `pid` | a Claude Code process denrei ran before it restarted may still run this conversation (pid {pid}), and denrei couldn't end it; end it at the Mac, then send again |
+| `leftover_running` | `pid` | a Claude Code process Denrei ran before it restarted may still run this conversation (pid {pid}), and Denrei couldn't end it; end it at the Mac, then send again |
 | `session_unsafe` | `mode` (below) | the session {mode} |
 | `ended_from` | `device` (its name) | ended from {device} |
 | `launch_ended_from` | `device` | the launch was ended from {device} |
@@ -931,31 +931,31 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `approval_at_pc` | `why` (`too_many_waiting`: too many requests waiting on devices; `too_large`: too large to show on a device), `summary` | Approval needed at the PC ({why}): {summary} |
 | `approval_unshown` | `why` (as for `approval_at_pc`), `summary` | Denied a request devices can't show ({why}): {summary} |
 | `approval_unshown_at_mac` | `why` (as for `approval_at_pc`), `summary` | A request devices can't show waits at the Mac ({why}): {summary} |
-| `codex_unshown_request` | `method` (the app-server's request) | Codex asked for something denrei can't show ({method}); answer it at the Mac |
-| `codex_unshown_declined` | `method` (the app-server's request) | Codex asked for something denrei can't show in full ({method}), so denrei declined it |
-| `codex_left_to_mac` | `method` (the app-server's request) | Codex asked for something ({method}) in a turn that may be the Mac's, so denrei left it to the Mac; answer it there |
-| `launch_stopped` | `agent` (claude: the Claude session; codex: the Codex turn) | denrei stopped {agent} this launch started. |
-| `launch_stop_failed` | `agent`, `reason` | denrei couldn't stop {agent} this launch started ({reason}). End tries again; it can also be ended at the PC. |
+| `codex_unshown_request` | `method` (the app-server's request) | Codex asked for something Denrei can't show ({method}); answer it at the Mac |
+| `codex_unshown_declined` | `method` (the app-server's request) | Codex asked for something Denrei can't show in full ({method}), so Denrei declined it |
+| `codex_left_to_mac` | `method` (the app-server's request) | Codex asked for something ({method}) in a turn that may be the Mac's, so Denrei left it to the Mac; answer it there |
+| `launch_stopped` | `agent` (claude: the Claude session; codex: the Codex turn) | Denrei stopped {agent} this launch started. |
+| `launch_stop_failed` | `agent`, `reason` | Denrei couldn't stop {agent} this launch started ({reason}). End tries again; it can also be ended at the PC. |
 | `claude_settings_kept` | `reason` | Claude Code couldn't restart with the new settings ({reason}). It keeps running with its previous settings. |
 | `claude_settings_refused` | `reason` | Claude Code didn't take the new settings ({reason}). It keeps running with its previous settings. |
-| `released` | `hint` | denrei let go of the conversation; continue it at the Mac with {hint} |
-| `claude_too_old` | `version`, `minimum` | Claude Code {version} is older than {minimum}, the oldest denrei runs; update Claude Code |
-| `codex_too_old` | `version`, `minimum` | Codex {version} is older than {minimum}, the oldest denrei runs; update Codex |
+| `released` | `hint` | Denrei let go of the conversation; continue it at the Mac with {hint} |
+| `claude_too_old` | `version`, `minimum` | Claude Code {version} is older than {minimum}, the oldest Denrei runs; update Claude Code |
+| `codex_too_old` | `version`, `minimum` | Codex {version} is older than {minimum}, the oldest Denrei runs; update Codex |
 | `dir_changed` | `path` | the conversation's directory isn't the one it ran in any more ({path}); resume it from a new session |
 | `interrupt_failed` | `reason` | Claude Code didn't stop the turn ({reason}); it goes on |
 | `codex_interrupt_failed` | `reason` | Codex didn't stop the turn ({reason}); it goes on |
-| `codex_unsure_work` | `what` (up to three command lines or subagents' names) | Still running, and maybe started at the Mac, so denrei left it: {what}. End again to end it too. |
-| `codex_work_left` | `reason` | Codex stopped the turn, but denrei couldn't end the command it was waiting for ({reason}). Background Tasks shows what still runs. |
+| `codex_unsure_work` | `what` (up to three command lines or subagents' names) | Still running, and maybe started at the Mac, so Denrei left it: {what}. End again to end it too. |
+| `codex_work_left` | `reason` | Codex stopped the turn, but Denrei couldn't end the command it was waiting for ({reason}). Background Tasks shows what still runs. |
 | `codex_turn_refused` | `reason` | Codex didn't start the turn ({reason}) |
 | `claude_not_started` | `reason` | Claude Code didn't start ({reason}); send the instruction again to try once more |
-| `codex_not_started` | `reason` | denrei couldn't open the Codex thread ({reason}); send the instruction again to try once more |
+| `codex_not_started` | `reason` | Denrei couldn't open the Codex thread ({reason}); send the instruction again to try once more |
 | `records_unreadable` | | Claude Code's session records couldn't be read, so it isn't known whether the conversation is open at the Mac |
 | `claude_exited` | `reason` | Claude Code ended ({reason}). The next instruction starts it again. |
-| `codex_exited` | `reason` | denrei lost the Codex thread ({reason}). The next instruction opens it again. |
+| `codex_exited` | `reason` | Denrei lost the Codex thread ({reason}). The next instruction opens it again. |
 | `claude_settings_stopped` | `reason`, `hint` | Claude Code couldn't restart with the new settings ({reason}). The session was stopped and rc is off; continue it at the Mac with {hint}. |
 | `codex_settings_kept` | `reason` | Codex couldn't switch to the new settings ({reason}). It runs with the settings it had. |
 | `wake_failed` | `reason` | Codex didn't resume this session ({reason}). Queued instructions stay queued; the next one tries again. |
-| `claude_not_resumed` | `reason`, `hint` | denrei didn't resume Claude Code ({reason}). The next instruction tries again; it can also be continued at the Mac with {hint}. |
+| `claude_not_resumed` | `reason`, `hint` | Denrei didn't resume Claude Code ({reason}). The next instruction tries again; it can also be continued at the Mac with {hint}. |
 | `claude_resume_stopped` | `reason`, `hint` | Claude Code couldn't be resumed ({reason}). The session was stopped and rc is off; continue it at the Mac with {hint}. |
 | `compacted` | `before`, `after` (token counts) | Compacted the conversation: {before} → {after} tokens. (each as Claude Code writes it: `840`, `27.7k`) |
 | `turns_left_out` | `count` | Earlier turns at the Mac aren't shown here ({count} left out). |
@@ -977,7 +977,7 @@ The `mode` of `session_unsafe` and `unsafe_mode_off`:
 | `profile_disabled` | runs with its permission profile disabled |
 | `unrestricted_files` | has unrestricted file-system access |
 | `writes_anywhere` | can write anywhere on the disk |
-| `unclassified_rule` | has a writable file-system rule denrei can't classify |
+| `unclassified_rule` | has a writable file-system rule Denrei can't classify |
 
 The test vectors hold one text of each code (`texts`, [below](#test-vectors)).
 
@@ -1020,7 +1020,7 @@ A launch's `state`:
 | --- | --- |
 | `starting` | The agent was started; its first prompt hasn't reached the daemon yet |
 | `bound` | Its first prompt reached the daemon: `session` names the new session, which is rc on, and the prompt is queued as its first instruction (`prompt.state` under the `command_id` of `launch.start`) |
-| `failed` | It didn't start or wasn't bound: `reason` says why (the agent's error, "not confirmed in time", an unsafe mode, "the denrei daemon restarted"). Not retried |
+| `failed` | It didn't start or wasn't bound: `reason` says why (the agent's error, "not confirmed in time", an unsafe mode, "the Denrei daemon restarted"). Not retried |
 | `cancelled` | Ended from a device before it was bound |
 | `ended` | Ended from a device after it was bound, or its session was purged |
 
@@ -1028,7 +1028,7 @@ A launch's `state`:
 
 - Ending stops the current turn, sets rc off (`session.disconnected` with `by: device`) and stops the agent's process as [02](02-agent-adapters.md#launching-sessions-from-a-device) describes for each agent.
 - The result is ok once that is under way. A launch or session already ended answers ok again.
-- A Codex session whose thread may run something is ended only once what it runs has: the result is ok with `session_ending`, the session stays connected and its launch `bound` meanwhile, and `session.disconnected` and the `ended` launch follow, usually within a second. If denrei can't tell that it ended, or something runs that may be the Mac's, the session stays, with a `launch.stop_failed` notice that says so, and End can be asked again. `session.rc_off` answers the same.
+- A Codex session whose thread may run something is ended only once what it runs has: the result is ok with `session_ending`, the session stays connected and its launch `bound` meanwhile, and `session.disconnected` and the `ended` launch follow, usually within a second. If Denrei can't tell that it ended, or something runs that may be the Mac's, the session stays, with a `launch.stop_failed` notice that says so, and End can be asked again. `session.rc_off` answers the same.
 - If stopping what a launch started failed earlier, the stop is tried again, with a `launch.stop_failed` notice if it fails again. Once a stop that devices were told failed (or that was still to do at a restart) succeeds, a `launch.stopped` notice says so.
 - A session or launch that wasn't launched, or isn't known, is refused (`not_launched`, `no_session`).
 
@@ -1044,12 +1044,12 @@ A launch's `state`:
 ```
 
 - `id` is the agent's conversation id (Claude Code's session id, Codex's thread id), which `launch.start` takes as `resume`.
-- `title?` is how to show it: the session's `label` in denrei, else the agent's title, else the title stored with the session, masked as events are and at most 80 characters. A title that is only the directory's name counts as none. Absent when none is known; the app then says it is untitled.
+- `title?` is how to show it: the session's `label` in Denrei, else the agent's title, else the title stored with the session, masked as events are and at most 80 characters. A title that is only the directory's name counts as none. Absent when none is known; the app then says it is untitled.
 - `updated_at` is when it was last written, in ms since the Unix epoch.
-- `running: true` when it may be running: rc on in denrei, a launch of it starting, bound or still stopping what it started, or (Claude Code) something of it that `claude agents` lists as possibly running. Left out, it is `false`. Resuming one that runs is refused.
-- `at_mac: true` when it is open at the Mac. Codex: another Codex than the one denrei shares has it (`running` is set too). Claude Code: a launched conversation the daemon let go of that something at the Mac has (its session's `launch.held` is `mac`), or one a process the daemon doesn't run has. An idle Claude desktop app has none ([02-agent-adapters](02-agent-adapters.md#who-has-it-at-the-mac)). Left out, it is `false`. Devices show it as at the Mac rather than offer to resume it. An older daemon doesn't send it.
+- `running: true` when it may be running: rc on in Denrei, a launch of it starting, bound or still stopping what it started, or (Claude Code) something of it that `claude agents` lists as possibly running. Left out, it is `false`. Resuming one that runs is refused.
+- `at_mac: true` when it is open at the Mac. Codex: another Codex than the one Denrei shares has it (`running` is set too). Claude Code: a launched conversation the daemon let go of that something at the Mac has (its session's `launch.held` is `mac`), or one a process the daemon doesn't run has. An idle Claude desktop app has none ([02-agent-adapters](02-agent-adapters.md#who-has-it-at-the-mac)). Left out, it is `false`. Devices show it as at the Mac rather than offer to resume it. An older daemon doesn't send it.
 - `mac?` with `at_mac`: what has it there ([Who has it at the Mac](#who-has-it-at-the-mac)).
-- `session?` is the id of denrei's session of it, when the daemon has one (open or closed), so a device can tell they are the same. The app doesn't show it.
+- `session?` is the id of Denrei's session of it, when the daemon has one (open or closed), so a device can tell they are the same. The app doesn't show it.
 - A page holds at most 25, and may hold fewer, or none, with a `cursor`: the daemon looks at so many conversations a request. `cursor` is present when there may be more, and is sent back as it is; another value, or one the agent rejects, is `bad_request` (`bad_cursor`). The cursor's form is the agent's and may change.
 - `path` must be a candidate of the agent, where it leads (`not_found`, `not_a_candidate`). When the agent's list can't be read, or for Claude Code whether its conversations run (`claude agents`), the answer is `unavailable` (`history_unreadable`, or `history_slow`).
 
@@ -1064,7 +1064,7 @@ A launch's `state`:
 ```
 
 - `path` is the candidate directory the conversation ran in, or whose agent-made worktree it ran in (a linked Git worktree of its repository under `.claude/worktrees/` or `$CODEX_HOME/worktrees/`); or that worktree itself (a session's `cwd` when it ran in one), which stands for the candidate it is a worktree of.
-- Refused: an id that isn't a UUID (`bad_request`, `resume_bad_id`), with `worktree` (`bad_request`, `resume_no_worktree`), a conversation the agent doesn't have (`not_found`, `resume_not_found`) or one of another directory (`not_found`, `resume_other_dir`), and one that runs or is held in denrei, an earlier launch of it still stopping what it started included (`busy`, `resume_running`). When whether it runs can't be read: `unavailable` (`history_unreadable`). A Codex thread is checked again as the daemon opens it, until it has once opened it ([02-agent-adapters](02-agent-adapters.md#resuming-a-conversation)), which drops the instruction with `history_unreadable` when its state can't be read. One a terminal at the Mac runs a turn of is opened, and the instruction waits for the turn's end.
+- Refused: an id that isn't a UUID (`bad_request`, `resume_bad_id`), with `worktree` (`bad_request`, `resume_no_worktree`), a conversation the agent doesn't have (`not_found`, `resume_not_found`) or one of another directory (`not_found`, `resume_other_dir`), and one that runs or is held in Denrei, an earlier launch of it still stopping what it started included (`busy`, `resume_running`). When whether it runs can't be read: `unavailable` (`history_unreadable`). A Codex thread is checked again as the daemon opens it, until it has once opened it ([02-agent-adapters](02-agent-adapters.md#resuming-a-conversation)), which drops the instruction with `history_unreadable` when its state can't be read. One a terminal at the Mac runs a turn of is opened, and the instruction waits for the turn's end.
 - Once bound, the launch's `session` is the conversation's own session id (`<agent>:<resume>`). A session the device already has is opened again, with its history: a new `session.connected`, the same `s`.
 - A Claude Code conversation goes on in the daemon's process with the settings given ([02-agent-adapters](02-agent-adapters.md#resuming-a-conversation)).
 - A daemon that doesn't know the field ignores it and starts a new conversation; `launch.models` says whether it takes it (`resume`, below).
@@ -1109,14 +1109,14 @@ A launch's `state`:
 ```
 
 - `path` is a candidate directory of the agent (`not_found` otherwise), whose own configuration counts too. Without it, they are what the agent runs with where no directory's configuration does.
-- Each is left out when it can't be told, or is none that denrei has a name for (a Codex permission profile of the user's own, say). How each agent's are read is in [02-agent-adapters](02-agent-adapters.md#defaults).
+- Each is left out when it can't be told, or is none that Denrei has a name for (a Codex permission profile of the user's own, say). How each agent's are read is in [02-agent-adapters](02-agent-adapters.md#defaults).
 - `unavailable` when the agent's command can't be run or doesn't answer. The answer may take a few seconds.
 - A model or an effort left as it is is best left out of `launch.start`, so that it stays the agent's own. The mode shown is best sent, so that the session runs in no other.
 - An older daemon doesn't know the command (`unsupported`); the app then offers Default.
 
 #### Settings of a launched session
 
-`model`, `effort` and `mode` in `launch.start` and `launch.settings` choose the session's model, effort and permission mode. Each one left out is the agent's own default. The values denrei takes, and how each agent gets them, are in [02-agent-adapters](02-agent-adapters.md#settings):
+`model`, `effort` and `mode` in `launch.start` and `launch.settings` choose the session's model, effort and permission mode. Each one left out is the agent's own default. The values Denrei takes, and how each agent gets them, are in [02-agent-adapters](02-agent-adapters.md#settings):
 
 - Claude Code effort: `low`, `medium`, `high`, `xhigh`, `max`.
 - Claude Code mode: `manual`, `acceptEdits`, `plan`, `auto`, `dontAsk`.
@@ -1465,7 +1465,7 @@ A message that fails any check is dropped without reserving anything, and gets n
 
 ## Versions and compatibility
 
-The iOS app and denrei for Mac are updated apart: the app from the App Store, often by itself, and the Mac app when the user installs an update it offers. So either one may be newer for a while. This section says what may change without breaking the other side, how each side says what it speaks, and what the user sees when the two don't fit.
+The iOS app and Denrei for Mac are updated apart: the app from the App Store, often by itself, and the Mac app when the user installs an update it offers. So either one may be newer for a while. This section says what may change without breaking the other side, how each side says what it speaks, and what the user sees when the two don't fit.
 
 ### Revisions
 
@@ -1483,7 +1483,7 @@ An additive change keeps the revision. A receiver that doesn't know it ignores i
 
 - **Fields.** Both sides ignore fields they don't know, at every level of a message. A new field is optional, and its absence means what it meant before the field existed.
 - **Message types.** After `hello`, the daemon ignores a message from a device whose `t` it doesn't know, and the app ignores one from the daemon. `hello` itself stays the first message.
-- **Commands.** The daemon answers a command whose `op` it doesn't know with `unsupported` (detail `unknown_command`), under the command's `id` and `command_id`. The app says "Update denrei for Mac to do this from this device." A known `op` with malformed fields is `bad_request`, also under its ids when they can be read.
+- **Commands.** The daemon answers a command whose `op` it doesn't know with `unsupported` (detail `unknown_command`), under the command's `id` and `command_id`. The app says "Update Denrei for Mac to do this from this device." A known `op` with malformed fields is `bad_request`, also under its ids when they can be read.
 - **Event kinds.** The app keeps an event of a kind it doesn't know, or of a known kind without its required fields, as unknown, and shows nothing for it.
 - **Text codes and result codes.** The app shows a text whose code it doesn't know in the Mac's English, as it came ([Text codes](#text-codes)). A result code it doesn't know is a failure with that text.
 - **Other values.** A new value of an existing field (a state, a mode) is additive only where this document says what a receiver does with one it doesn't know. Elsewhere it is breaking: add a field or a kind instead.
@@ -1495,17 +1495,17 @@ Anything else is breaking: removing or renaming a field or a message, making a f
 **On a channel.** The daemon compares the `hello`'s revisions with its own before anything else. When they don't fit, it answers with `refused` in place of `welcome`, waits up to 3 s for the device to acknowledge it, and ends the channel:
 
 ```json
-{"t": "refused", "code": "outdated", "message": "denrei on this device is too old for this Mac; update it",
+{"t": "refused", "code": "outdated", "message": "Denrei on this device is too old for this Mac; update it",
  "detail": {"code": "app_too_old"}, "rev": 1, "min_rev": 1}
 ```
 
 `detail.code` names the side to update: `app_too_old` or `mac_too_old` ([Text codes](#text-codes)). The app also compares the `welcome`'s revisions with its own, and doesn't use a channel whose revisions don't fit. Either way:
 
-- The app shows, on the Mac's row and its session screen, "Update denrei on this iPhone." or "Update denrei for Mac on <Mac>.", through later failed tries too, until a `welcome` fits. It opens no channel to that Mac, and commands waiting on one fail with that text. It tries again every 5 minutes, and when it comes to the foreground.
+- The app shows, on the Mac's row and its session screen, "Update Denrei on this iPhone." or "Update Denrei for Mac on <Mac>.", through later failed tries too, until a `welcome` fits. It opens no channel to that Mac, and commands waiting on one fail with that text. It tries again every 5 minutes, and when it comes to the foreground.
 - An app that doesn't know a refusal's code shows its English.
-- The daemon notes a paired device it refused, and which side was too old, for its current enrollment, until that device's next `hello` fits. The note is kept in its database, so it outlasts a restart of the daemon; revoking the device, or pairing it anew, ends it. denrei for Mac's menu shows "Update denrei on <device>", by the device's current name, for each device that is too old, and once "A newer iPhone app needs this Mac's app updated" when a device is too new. A revoked device, or one paired anew since, isn't shown. The control socket's app `status` gives them as `outdated`: `[{"device": "<name>", "too_old": "device"}]`, `too_old` being `device` or `mac`. `denrei status` names them too, and `denrei doctor` warns of each, with the side to update ([08-setup-and-operations](08-setup-and-operations.md#denrei-doctor)).
+- The daemon notes a paired device it refused, and which side was too old, for its current enrollment, until that device's next `hello` fits. The note is kept in its database, so it outlasts a restart of the daemon; revoking the device, or pairing it anew, ends it. Denrei for Mac's menu shows "Update Denrei on <device>", by the device's current name, for each device that is too old, and once "A newer iPhone app needs this Mac's app updated" when a device is too new. A revoked device, or one paired anew since, isn't shown. The control socket's app `status` gives them as `outdated`: `[{"device": "<name>", "too_old": "device"}]`, `too_old` being `device` or `mac`. `denrei status` names them too, and `denrei doctor` warns of each, with the side to update ([08-setup-and-operations](08-setup-and-operations.md#denrei-doctor)).
 
-**While pairing.** `pair` carries the app's revisions and `pair.host` the daemon's ([Pairing messages](#pairing-messages)). The daemon checks the request before it shows the words: when it doesn't fit, it answers `paired` with `ok` false, `code` `outdated` and the same texts, and its pairing window shows them. When `pair.host` doesn't fit the app's, the app cancels with `code` `outdated` and the side that is too old, and says which side to update; the Mac's pairing window then says so too ("denrei for Mac on this Mac is too old for the device. Update denrei for Mac."), where an older daemon says "Cancelled on the device." Nothing is stored on either side.
+**While pairing.** `pair` carries the app's revisions and `pair.host` the daemon's ([Pairing messages](#pairing-messages)). The daemon checks the request before it shows the words: when it doesn't fit, it answers `paired` with `ok` false, `code` `outdated` and the same texts, and its pairing window shows them. When `pair.host` doesn't fit the app's, the app cancels with `code` `outdated` and the side that is too old, and says which side to update; the Mac's pairing window then says so too ("Denrei for Mac on this Mac is too old for the device. Update Denrei for Mac."), where an older daemon says "Cancelled on the device." Nothing is stored on either side.
 
 **In the handshake.** The version byte of `m1` and `r1` is apart from the revision, and changes only with the handshake itself. A new handshake version comes with a new revision, and the daemon keeps taking the previous one for as long as it speaks the previous revision. It refuses an `m1` of any other with an `abort` that names the side to update; an `r1` of another version gets "unsupported resumption version N", and the connection stays open for an `m1` ([Layers](#layers)). An abort is cleartext, so the app takes these two reasons only to show the update text: they change nothing it stores ([07-ios-app](07-ios-app.md#lifecycle)).
 
@@ -1518,8 +1518,8 @@ Anything else is breaking: removing or renaming a field or a message, making a f
 ### Terminal sessions, the plugins and the database
 
 - **Sessions of a terminal.** The sessions a daemon sends are the ones it runs for devices (`surface` `launched`), and those of terminals and desktop apps that its database holds, ended (`rc` false). A daemon up to 0.1.4 follows sessions of terminals: `surface` `terminal` or `desktop`, with `rc` true while connected, and codes and notices of their own (such as `turned_off_at_pc`, `approval_at_pc`). Apps keep reading all of these, and a daemon keeps sending `surface`, `rc`, `status` and `synced`, and taking `session.rc_off` and `session.close`, for the apps that use them.
-- **The agent plugins.** An installed plugin's `denrei hook` may be of another version than the daemon, in either direction. That it does nothing, within 2 seconds, holds for the binary the plugin's launcher picks: one of denrei up to 0.1.4 that `DENREI_BIN` or `PATH` names asks the daemon, which answers it without output, and differs from this only for denrei's own commands, marked prompts and an input that never ends ([02-agent-adapters](02-agent-adapters.md#the-agent-plugins)).
-- **The event log.** Schema migrations run in order when the daemon starts. A database whose schema is newer than any this daemon knows, left by a newer denrei for Mac, stops the start before anything is written: "the database is from a newer denrei for Mac (schema 9, this one reads up to 8); update denrei for Mac". denrei for Mac shows it as its reason. The database is left as it was, so the newer app reads it again.
+- **The agent plugins.** An installed plugin's `denrei hook` may be of another version than the daemon, in either direction. That it does nothing, within 2 seconds, holds for the binary the plugin's launcher picks: one of Denrei up to 0.1.4 that `DENREI_BIN` or `PATH` names asks the daemon, which answers it without output, and differs from this only for Denrei's own commands, marked prompts and an input that never ends ([02-agent-adapters](02-agent-adapters.md#the-agent-plugins)).
+- **The event log.** Schema migrations run in order when the daemon starts. A database whose schema is newer than any this daemon knows, left by a newer Denrei for Mac, stops the start before anything is written: "the database is from a newer Denrei for Mac (schema 9, this one reads up to 8); update Denrei for Mac". Denrei for Mac shows it as its reason. The database is left as it was, so the newer app reads it again.
 
 ### Not built yet
 

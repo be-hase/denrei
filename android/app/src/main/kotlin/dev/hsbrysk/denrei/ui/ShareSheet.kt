@@ -51,7 +51,7 @@ fun ShareSheet(shared: Shared, onDismiss: () -> Unit) {
                 item("empty") {
                     Empty(
                         Icons.Default.Computer, tr("No Macs yet"),
-                        tr("Choose Pair a New Device in the denrei menu on your Mac, then scan its QR code."),
+                        tr("Choose Pair a New Device in the Denrei menu on your Mac, then scan its QR code."),
                     )
                 }
             }

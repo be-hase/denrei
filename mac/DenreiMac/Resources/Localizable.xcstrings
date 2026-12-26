@@ -119,12 +119,12 @@
         }
       }
     },
-    "About denrei" : {
+    "About Denrei" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiについて"
+            "value" : "Denreiについて"
           }
         }
       }
@@ -170,12 +170,12 @@
         }
       }
     },
-    "Allow denrei in System Settings" : {
+    "Allow Denrei in System Settings" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "システム設定でdenreiを許可してください"
+            "value" : "システム設定でDenreiを許可してください"
           }
         }
       }
@@ -541,13 +541,13 @@
         }
       }
     },
-    "In Privacy & Security > Local Network, turn on denrei" : {
+    "In Privacy & Security > Local Network, turn on Denrei" : {
       "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "「プライバシーとセキュリティ」>「ローカルネットワーク」でdenreiをオンにしてください"
+            "value" : "「プライバシーとセキュリティ」>「ローカルネットワーク」でDenreiをオンにしてください"
           }
         }
       }
@@ -562,22 +562,22 @@
         }
       }
     },
-    "In the denrei app, tap + and scan this code." : {
+    "In the Denrei app, tap + and scan this code." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiアプリで「＋」をタップして、このコードを読み取ってください。"
+            "value" : "Denreiアプリで「＋」をタップして、このコードを読み取ってください。"
           }
         }
       }
     },
-    "In use by a process from before denrei restarted" : {
+    "In use by a process from before Denrei restarted" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiの再起動前のプロセスが使用中"
+            "value" : "Denreiの再起動前のプロセスが使用中"
           }
         }
       }
@@ -1074,12 +1074,12 @@
         }
       }
     },
-    "Open denrei at login?" : {
+    "Open Denrei at login?" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ログイン時にdenreiを開きますか？"
+            "value" : "ログイン時にDenreiを開きますか？"
           }
         }
       }
@@ -1229,22 +1229,22 @@
         }
       }
     },
-    "Quit denrei" : {
+    "Quit Denrei" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiを終了"
+            "value" : "Denreiを終了"
           }
         }
       }
     },
-    "Quit denrei?" : {
+    "Quit Denrei?" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiを終了しますか？"
+            "value" : "Denreiを終了しますか？"
           }
         }
       }
@@ -1299,12 +1299,12 @@
         }
       }
     },
-    "Restart denrei now?" : {
+    "Restart Denrei now?" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiを今すぐ再起動しますか？"
+            "value" : "Denreiを今すぐ再起動しますか？"
           }
         }
       }
@@ -1359,13 +1359,13 @@
         }
       }
     },
-    "Scan this with the denrei app" : {
+    "Scan this with the Denrei app" : {
       "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiアプリで読み取ってください"
+            "value" : "Denreiアプリで読み取ってください"
           }
         }
       }
@@ -1533,12 +1533,12 @@
         }
       }
     },
-    "There is already %@ named denrei in %@, and it isn't a link. denrei leaves it alone: move or rename it, then try again, or choose another folder." : {
+    "There is already %@ named denrei in %@, and it isn't a link. Denrei leaves it alone: move or rename it, then try again, or choose another folder." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "There is already %1$@ named denrei in %2$@, and it isn't a link. denrei leaves it alone: move or rename it, then try again, or choose another folder."
+            "value" : "There is already %1$@ named denrei in %2$@, and it isn't a link. Denrei leaves it alone: move or rename it, then try again, or choose another folder."
           }
         },
         "ja" : {
@@ -1569,12 +1569,12 @@
         }
       }
     },
-    "This setting takes effect once denrei has restarted." : {
+    "This setting takes effect once Denrei has restarted." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "この設定は、denreiを再起動すると有効になります。"
+            "value" : "この設定は、Denreiを再起動すると有効になります。"
           }
         }
       }
@@ -1609,32 +1609,32 @@
         }
       }
     },
-    "Turn On denrei in Privacy & Security > Local Network…" : {
+    "Turn On Denrei in Privacy & Security > Local Network…" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "「プライバシーとセキュリティ」>「ローカルネットワーク」でdenreiをオンにする…"
+            "value" : "「プライバシーとセキュリティ」>「ローカルネットワーク」でDenreiをオンにする…"
           }
         }
       }
     },
-    "Update denrei on %@" : {
+    "Update Denrei on %@" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "%@のdenreiをアップデートしてください"
+            "value" : "%@のDenreiをアップデートしてください"
           }
         }
       }
     },
-    "Update to denrei %@…" : {
+    "Update to Denrei %@…" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denrei %@にアップデート…"
+            "value" : "Denrei %@にアップデート…"
           }
         }
       }
@@ -1736,23 +1736,23 @@
         }
       }
     },
-    "denrei %@ is running" : {
+    "Denrei %@ is running" : {
       "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denrei %@を実行中"
+            "value" : "Denrei %@を実行中"
           }
         }
       }
     },
-    "denrei can't start" : {
+    "Denrei can't start" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiを起動できません"
+            "value" : "Denreiを起動できません"
           }
         }
       }
@@ -1767,7 +1767,7 @@
         }
       }
     },
-    "denrei" : {
+    "Denrei" : {
       "shouldTranslate" : false
     },
     "This makes a link to denrei in %@, so that you can use it in a terminal." : {
@@ -1820,33 +1820,33 @@
         }
       }
     },
-    "denrei is running" : {
+    "Denrei is running" : {
       "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiを実行中"
+            "value" : "Denreiを実行中"
           }
         }
       }
     },
-    "denrei's Plugins Aren't Needed Anymore…" : {
+    "Denrei's Plugins Aren't Needed Anymore…" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiのプラグインは不要になりました…"
+            "value" : "Denreiのプラグインは不要になりました…"
           }
         }
       }
     },
-    "denrei's plugins aren't needed anymore" : {
+    "Denrei's plugins aren't needed anymore" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiのプラグインは不要になりました"
+            "value" : "Denreiのプラグインは不要になりました"
           }
         }
       }
@@ -1871,12 +1871,12 @@
         }
       }
     },
-    "macOS asks you to allow denrei to open at login, in General > Login Items & Extensions." : {
+    "macOS asks you to allow Denrei to open at login, in General > Login Items & Extensions." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ログイン時に開くには、「一般」＞「ログイン項目と機能拡張」でdenreiを許可する必要があります。"
+            "value" : "ログイン時に開くには、「一般」＞「ログイン項目と機能拡張」でDenreiを許可する必要があります。"
           }
         }
       }
@@ -2111,7 +2111,7 @@
         }
       }
     },
-    "denrei didn't say whether something still runs from your devices. It would stop." : {
+    "Denrei didn't say whether something still runs from your devices. It would stop." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -2121,12 +2121,12 @@
         }
       }
     },
-    "denrei runs a daemon on this Mac. Your devices can reach this Mac only while it runs. You can change this later in its menu, under Settings." : {
+    "Denrei runs a daemon on this Mac. Your devices can reach this Mac only while it runs. You can change this later in its menu, under Settings." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denreiはこのMacでデーモンを実行します。デバイスからこのMacに接続できるのは、実行中の間だけです。この設定は、あとからメニューの「設定」で変更できます。"
+            "value" : "DenreiはこのMacでデーモンを実行します。デバイスからこのMacに接続できるのは、実行中の間だけです。この設定は、あとからメニューの「設定」で変更できます。"
           }
         }
       }

@@ -21,8 +21,8 @@ Let one person control the Claude Code and Codex sessions on **their own Mac** f
 - iOS and iPadOS 26 or later, and Android 10 or later ([ADR-0031](../adr/0031-an-android-app-on-a-rust-core.md))
 - One owner per host. The owner may pair several devices, and one device may pair with several hosts
 - Direct connections: on the same network (Personal Hotspot or Wi-Fi), or over the internet with a WebRTC data channel when the networks allow it. The channel never goes through a server or TURN ([ADR-0009](../adr/0009-direct-connections-only.md)). A Mac can be set to the local network only ([ADR-0015](../adr/0015-local-network-only.md)), and then be reached from away through another Mac of the owner's on its network, which relays the channel unread ([ADR-0018](../adr/0018-reaching-a-mac-through-another-mac.md))
-- denrei for Mac, a menu bar app that runs the daemon ([ADR-0010](../adr/0010-mac-app-runs-the-daemon.md))
-- Official builds of the iOS app and the Mac app, and a gateway run by the project that relays sealed messages, which it can't read, and stores nothing. Building the apps and running the gateway yourself stays possible ([ADR-0011](../adr/0011-official-builds-and-push-gateway.md)). denrei for Mac is released; the iOS app isn't on the App Store, and the Android app isn't released, so they are built yourself ([08](08-setup-and-operations.md#building-it-yourself))
+- Denrei for Mac, a menu bar app that runs the daemon ([ADR-0010](../adr/0010-mac-app-runs-the-daemon.md))
+- Official builds of the iOS app and the Mac app, and a gateway run by the project that relays sealed messages, which it can't read, and stores nothing. Building the apps and running the gateway yourself stays possible ([ADR-0011](../adr/0011-official-builds-and-push-gateway.md)). Denrei for Mac is released; the iOS app isn't on the App Store, and the Android app isn't released, so they are built yourself ([08](08-setup-and-operations.md#building-it-yourself))
 
 ### Out of scope (v1)
 
@@ -40,8 +40,8 @@ Let one person control the Claude Code and Codex sessions on **their own Mac** f
 | --- | --- |
 | host | The Mac where the agents run |
 | daemon | `denrei daemon`, the long-running process on the host, run by the Mac app. It runs the devices' sessions and connects them with the devices |
-| Mac app | denrei for Mac, the menu bar app. It runs the daemon and shows pairing and status |
-| device | A paired iPhone, iPad or Android device running the denrei app |
+| Mac app | Denrei for Mac, the menu bar app. It runs the daemon and shows pairing and status |
+| device | A paired iPhone, iPad or Android device running the Denrei app |
 | gateway | A Cloudflare Worker that the daemon keeps a WebSocket open to. It relays devices' sealed messages to the Mac and the Mac's sealed replies back: signaling, pairing over the internet and unpairing, never channel content. It stores nothing ([04](04-transport.md#relay)) |
 | pairing | Making a device known to a host: the device scans the host's QR code (or opens its link), and the owner compares six words on both and confirms on the Mac ([06](06-security.md#pairing)) |
 | grant | The host's signed permission for one sender key to send to it through the gateway: a paired device's key, or a pairing ticket's ([04](04-transport.md#relay)) |
@@ -61,7 +61,7 @@ Let one person control the Claude Code and Codex sessions on **their own Mac** f
 ## Components and connections
 
 ```
- iPhone / iPad / Android (denrei app)
+ iPhone / iPad / Android (Denrei app)
    │  ▲  end-to-end encrypted channel (P-256 identities, AES-256-GCM)
    │  │
    │  ├── local: TCP on the same network, found with Bonjour ────────────────────▶ daemon
@@ -71,7 +71,7 @@ Let one person control the Claude Code and Codex sessions on **their own Mac** f
    │  device ──▶ gateway ──▶ WebSocket the daemon keeps open ──▶ daemon, and its reply back
    ▼
  Mac (host)
-   denrei for Mac (menu bar) ── runs ──▶ denrei daemon ── SQLite (sessions, event log, approvals, devices)
+   Denrei for Mac (menu bar) ── runs ──▶ denrei daemon ── SQLite (sessions, event log, approvals, devices)
      ▲  local control socket (peer uid checked; pairing only from the Mac app when it is team-signed)
      │  the CLI (denrei status, denrei end, denrei resume, …)
      │

@@ -213,9 +213,9 @@ pub fn admit(
             Err(e) => {
                 tracing::warn!(error = %e, "refused a control request from another program");
                 Err(if pairing {
-                    "pairing is done from the denrei for Mac menu bar app in signed builds"
+                    "pairing is done from the Denrei for Mac menu bar app in signed builds"
                 } else {
-                    "this request is accepted only from denrei for Mac in signed builds"
+                    "this request is accepted only from Denrei for Mac in signed builds"
                 }
                 .into())
             }
@@ -283,7 +283,7 @@ pub fn bind(paths: &Paths) -> anyhow::Result<Bound> {
     // SAFETY: flock on a file descriptor we own.
     if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         bail!(
-            "another denrei daemon is already running (lock {})",
+            "another Denrei daemon is already running (lock {})",
             lock_path.display()
         );
     }
@@ -303,7 +303,7 @@ pub fn bind(paths: &Paths) -> anyhow::Result<Bound> {
         }
         if std::os::unix::net::UnixStream::connect(&paths.socket).is_ok() {
             bail!(
-                "another denrei daemon is already running ({})",
+                "another Denrei daemon is already running ({})",
                 paths.socket.display()
             );
         }
@@ -3190,11 +3190,11 @@ mod tests {
         let other = |_: &str| Err("not the app".to_owned());
         let err = admit(&required, Access::App, true, other).unwrap_err();
         assert!(
-            err.starts_with("pairing is done from the denrei for Mac"),
+            err.starts_with("pairing is done from the Denrei for Mac"),
             "{err}"
         );
         let err = admit(&required, Access::App, false, other).unwrap_err();
-        assert!(err.starts_with("this request is accepted only from denrei for Mac"));
+        assert!(err.starts_with("this request is accepted only from Denrei for Mac"));
         // Signed without an app: refused, with the reason.
         let broken = PeerCheck::Unavailable("not in an app".into());
         assert_eq!(admit(&broken, Access::Any, false, never), Ok(()));
@@ -3232,7 +3232,7 @@ mod tests {
         assert_eq!(r["ok"], false);
         assert_eq!(
             r["message"],
-            "pairing is done from the denrei for Mac menu bar app in signed builds"
+            "pairing is done from the Denrei for Mac menu bar app in signed builds"
         );
         // Let through, a pairing without host keys ends at once, saying why by code.
         let r = ask(&fx, PeerCheck::Off, json!({"type": "pair"})).await;
@@ -3248,7 +3248,7 @@ mod tests {
                 r["output"]["error"]
                     .as_str()
                     .unwrap()
-                    .starts_with("this request is accepted only from denrei for Mac"),
+                    .starts_with("this request is accepted only from Denrei for Mac"),
                 "{r}"
             );
         }
@@ -3436,7 +3436,7 @@ mod tests {
         assert!(
             message
                 .unwrap()
-                .contains("Codex plugin: denrei@denrei is installed, but denrei doesn't need it"),
+                .contains("Codex plugin: denrei@denrei is installed, but Denrei doesn't need it"),
         );
     }
 

@@ -1,4 +1,4 @@
-# denrei for Android
+# Denrei for Android
 
 The Android app: Kotlin and Jetpack Compose, on the Rust core in [`daemon/crates/denrei-device`](../daemon/crates/denrei-device). [docs/spec/10-android-app.md](../docs/spec/10-android-app.md) describes it.
 

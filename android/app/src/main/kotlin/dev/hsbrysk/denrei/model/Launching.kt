@@ -454,7 +454,7 @@ fun conversationStays(resumable: Boolean): String = if (resumable) {
 }
 
 fun SessionModel.disconnectMessage(host: HostConnection): String = if (host.cannotResume(summary.agent)) {
-    tr("Its agent keeps running at the Mac. To continue on this device later, close the session at the Mac, update denrei for Mac, and resume it here.")
+    tr("Its agent keeps running at the Mac. To continue on this device later, close the session at the Mac, update Denrei for Mac, and resume it here.")
 } else {
     tr("Its agent keeps running at the Mac. To continue on this device later, close the session at the Mac and resume it here.")
 }
@@ -463,7 +463,7 @@ fun SessionModel.disconnectMessage(host: HostConnection): String = if (host.cann
 fun SessionModel.endedText(host: HostConnection): String = when {
     endable(host) -> tr("Its agent may still be running on the Mac. End the session to stop it.")
     maybeOpenAtMac -> tr("This session has ended here. It may still be open at the Mac.")
-    host.cannotResume(summary.agent) -> tr("This session has ended. Update denrei for Mac to resume it here.")
+    host.cannotResume(summary.agent) -> tr("This session has ended. Update Denrei for Mac to resume it here.")
     else -> tr("This session has ended.")
 }
 
