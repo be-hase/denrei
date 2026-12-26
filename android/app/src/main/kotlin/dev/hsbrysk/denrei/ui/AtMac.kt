@@ -4,6 +4,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -19,12 +20,14 @@ import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -112,6 +115,18 @@ private fun SlimBanner(title: String, about: String, note: String? = null, actio
     }
 }
 
+/** A card's button. In a card of one line ([slim]) it is a small one, which still takes a tap as a full one does. */
+@Composable
+private fun CardButton(text: String, enabled: Boolean, slim: Boolean, outlined: Boolean = false, onClick: () -> Unit) {
+    val size = if (slim) Modifier.minimumInteractiveComponentSize().heightIn(min = 32.dp) else Modifier
+    val padding = if (slim) PaddingValues(horizontal = 12.dp, vertical = 4.dp) else ButtonDefaults.ContentPadding
+    if (outlined) {
+        OutlinedButton(onClick, size, enabled, contentPadding = padding) { Text(text) }
+    } else {
+        Button(onClick, size, enabled, contentPadding = padding) { Text(text) }
+    }
+}
+
 /**
  * Whether its card is in one line: the composer says that what is sent is queued, and Continue Here
  * asks before it closes anything. An idle terminal's button closes it at once, so what is lost stays
@@ -172,18 +187,19 @@ fun AtMacBanner(host: HostConnection, session: SessionModel) {
         mac?.place == "claude_app" && mac.state == "background" -> tr("Open in the Claude App")
         else -> atMacLabel(mac)
     }
+    val slim = mac != null && slim(mac)
     val action = @Composable {
         val hold = mac?.hold.orEmpty()
         when {
             mac == null || mac.hold == null && !mac.whenIdle -> {}
             sending || mac.closing -> Spinner()
-            mac.whenIdle -> OutlinedButton({ take(TakeOver(hold), true) }, enabled = host.online) { Text(tr("Cancel")) }
-            mac.state == "idle" -> Button({ take(TakeOver(hold)) }, enabled = host.online) { Text(tr("Continue Here")) }
-            else -> Button({ asking = mac }, enabled = host.online) { Text(tr("Continue Here…")) }
+            mac.whenIdle -> CardButton(tr("Cancel"), host.online, slim, outlined = true) { take(TakeOver(hold), true) }
+            mac.state == "idle" -> CardButton(tr("Continue Here"), host.online, slim) { take(TakeOver(hold)) }
+            else -> CardButton(tr("Continue Here…"), host.online, slim) { asking = mac }
         }
     }
     val about = about(mac, session.summary.queue > 0)
-    if (mac != null && slim(mac)) SlimBanner(title, about, action = action) else Banner(Icons.Default.Computer, title, listOf(about), action)
+    if (slim) SlimBanner(title, about, action = action) else Banner(Icons.Default.Computer, title, listOf(about), action)
     asking?.let { TakeOverQuestion(it, { asking = null }) { how -> take(how) } }
     error?.let { Told(tr("Couldn't do that"), it) { error = null } }
 }
@@ -241,8 +257,8 @@ fun ElsewhereBanner(host: HostConnection, session: SessionModel, mac: AtMac, dic
             Spinner()
         } else {
             // While dictating, the words would miss the copy.
-            Button({ host.continueInCopy(session) }, enabled = host.online && session.images.sendable && !dictating) {
-                Text(tr("Continue in a Copy"))
+            CardButton(tr("Continue in a Copy"), host.online && session.images.sendable && !dictating, slim = true) {
+                host.continueInCopy(session)
             }
         }
     }
