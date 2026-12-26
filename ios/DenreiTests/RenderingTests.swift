@@ -317,3 +317,30 @@ struct UnifiedDiffTests {
         }
     }
 }
+
+@MainActor
+struct SelectableTextTests {
+    /// In the size it asks for, the text has the lines it was measured with: one more has no room, and
+    /// isn't drawn.
+    @Test(arguments: ["en", "ja"]) func itsSizeHoldsAllLines(language: String) {
+        let view = SelectableTextView()
+        view.show(.blocks(MarkdownParser.parse("""
+        - **トップページ:** `/private/tmp/denrei-proj/live6/shop/index.html`
+        - **朗読会のページ:** `/private/tmp/denrei-proj/live6/shop/events.html`
+        """), secondary: false), size: .large)
+        let text = NSMutableAttributedString(attributedString: view.attributedText)
+        text.addAttribute(.languageIdentifier, value: language, range: NSRange(location: 0, length: text.length))
+        view.attributedText = text
+        let cut = stride(from: CGFloat(200), through: 440, by: 1).filter { width in
+            let size = view.size(within: width, scale: 3)
+            return view.sizeThatFits(CGSize(width: size.width, height: .greatestFiniteMagnitude)).height > size.height
+        }
+        #expect(cut.isEmpty)
+    }
+
+    @Test func itIsNoWiderThanItsLines() {
+        let view = SelectableTextView()
+        view.show(.plain("One\nTwo"), size: .large)
+        #expect(view.size(within: 300, scale: 3).width < 60)
+    }
+}

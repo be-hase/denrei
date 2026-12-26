@@ -36,11 +36,7 @@ private struct SelectableTextRepresentable: UIViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: SelectableTextView, context: Context) -> CGSize? {
-        let width = proposal.width.map { max($0, 1) } ?? .greatestFiniteMagnitude
-        let size = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
-        let scale = context.environment.displayScale
-        func up(_ length: CGFloat) -> CGFloat { (length * scale).rounded(.up) / scale }
-        return CGSize(width: min(up(size.width), width), height: up(size.height))
+        uiView.size(within: proposal.width.map { max($0, 1) } ?? .greatestFiniteMagnitude, scale: context.environment.displayScale)
     }
 }
 
@@ -75,6 +71,17 @@ final class SelectableTextView: UITextView {
             selectedRange = selected
         }
         invalidateIntrinsicContentSize()
+    }
+
+    /// How large it is within `width`: no wider than its lines, unless they break elsewhere then. A line
+    /// more has no room, and isn't drawn.
+    func size(within width: CGFloat, scale: CGFloat) -> CGSize {
+        let size = sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+        func up(_ length: CGFloat) -> CGFloat { (length * scale).rounded(.up) / scale }
+        let lines = min(up(size.width), width)
+        let breaks = lines < width
+            && sizeThatFits(CGSize(width: lines, height: .greatestFiniteMagnitude)).height > size.height
+        return CGSize(width: breaks ? width : lines, height: up(size.height))
     }
 
     override func becomeFirstResponder() -> Bool {
