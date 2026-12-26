@@ -62,7 +62,22 @@ scripts/build-rtc-xcframework.sh
 - **No secrets in the repository.** Signing keys, APNs keys, `gateway/secrets.*.json` and `Local.xcconfig` files stay untracked.
 - **Deploying and releasing need an explicit OK.** Deploying the gateway, publishing a Mac release (`mac/scripts/publish.sh`; `--dry-run` publishes nothing), pushing the Homebrew tap, and submitting to the App Store all reach users. So does pushing `site/` to `main`, `site/appcast.xml` included: the website deploys from it. GitHub releases are immutable.
 
+## Working with the maintainer
+
+- **Chat in Japanese**, progress notes included. Only what goes into the repository is in English.
+- **What is seen is shown first.** A change to a screen, or to how something is used, is shown as before and after pictures, and one to wording as a list of old and new texts. It lands after an OK. One such change at a time.
+- **Only what was agreed.** Anything more, found on the way, is a suggestion of its own.
+- **Bug fixes that change nothing seen** go on without asking, also when found on the way, with a short report.
+- **Ask one question at a time**, at the end of the message, naming what would be done and to what.
+- **Push to `main`**, without a branch on GitHub or a pull request unless asked for. Other sessions push too: `git fetch` first, and look at what came in. What deploys or releases, `site/` included, still needs its OK first (above).
+- **Codex reviews every step** before the next one: `codex exec -m gpt-6.2-sol -c model_reasoning_effort=high --sandbox read-only "…" < /dev/null`, told to read files only.
+- **The iPhone app** is installed on the maintainer's iPhone whenever a build is ready and checked; say afterwards what is new. **Swapping or restarting denrei for Mac** ends the sessions it runs, so that needs an OK each time.
+- **Both apps.** What changes on the iPhone's screens changes on Android's too.
+- **Say what a feature doesn't cover** before it is released, and check what goes away before something is removed.
+- **A maintained library before one of our own** for a solved problem. Propose it first: its license, its last release, what it sends over the network.
+
 ## Writing
 
 - Code, comments, docs and commit messages are in English. Plain words and short sentences; say what a thing does and why.
 - Commit messages: a subject that says what changed in a sentence, without a type prefix, then a body in prose when the subject isn't enough.
+- Japanese texts read as written in Japanese, not as a translation, with the words of the glossary: plain noun headings, short sentences, nothing said twice. A button is one plain word; an explanation comes only where it is needed.
