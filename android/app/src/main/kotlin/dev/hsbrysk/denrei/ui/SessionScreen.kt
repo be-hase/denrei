@@ -24,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.MoreVert
@@ -467,6 +468,7 @@ private fun Overflow(ui: SessionUi) {
             val running = SessionTask.named(session.summary).count { it.running }
             Item(if (running > 0) tr("Background Tasks (%lld)", running) else tr("Background Tasks"), Icons.Default.Layers) { ui.over = Over.TASKS }
             if (session.commandAtMac(host) != null) Item(tr("Open on Mac"), Icons.Default.Computer) { ui.over = Over.ON_MAC }
+            Item(tr("Rename"), Icons.Default.Edit, enabled = host.online) { ui.question = Question.Rename }
             Item(tr("Copy Path"), Icons.Default.ContentCopy) { context.copyText(session.summary.cwd) }
             if (session.resumable(host)) Item(tr("Resume"), Icons.Default.Refresh, enabled = host.online) { ui.over = Over.RESUME }
             if (session.endable(host)) Item(tr("End Session"), Icons.Outlined.Cancel, true, host.online, ui::end)

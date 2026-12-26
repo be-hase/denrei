@@ -218,6 +218,10 @@ struct SessionView: View {
                 }
             }
             ToolbarItem(placement: .secondaryAction) {
+                Button("Rename", systemImage: "pencil") { renaming = session.title }
+                    .disabled(host.state != .online)
+            }
+            ToolbarItem(placement: .secondaryAction) {
                 Button("Copy Path", systemImage: "doc.on.doc") { UIPasteboard.general.string = session.summary.cwd }
             }
             if session.endable(in: host) {
