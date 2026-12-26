@@ -4,12 +4,36 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 
-private class Follower(var follows: Boolean, var shown: Any?, var own: Any?)
+/** Whether the end of [list] is followed. */
+class Follower(private val list: LazyListState, private val near: Int, internal var shown: Any?, internal var own: Any?) {
+    internal val atEnd get() = list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset <= near
+
+    /** A list made again, as the screen turned, may be further up. */
+    var follows by mutableStateOf(Snapshot.withoutReadObservation { atEnd })
+        internal set
+    internal var returning = false
+
+    /** Goes to the end, followed from now on unless the reader stops it on the way. */
+    suspend fun toEnd() {
+        returning = true
+        follows = true
+        try {
+            list.animateScrollToItem(0)
+        } finally {
+            returning = false
+            follows = atEnd
+        }
+    }
+}
 
 /**
  * Keeps the end of [list], which is laid out from its end, in view as what it [shown]s changes,
@@ -17,12 +41,14 @@ private class Follower(var follows: Boolean, var shown: Any?, var own: Any?)
  * they come back, or did something here themselves ([own] changed).
  */
 @Composable
-fun Following(list: LazyListState, shown: Any?, own: Any?) {
+fun rememberFollower(list: LazyListState, shown: Any?, own: Any?): Follower {
     val near = with(LocalDensity.current) { 80.dp.roundToPx() }
-    val follower = remember(list) { Follower(true, shown, own) }
+    val follower = remember(list) { Follower(list, near, shown, own) }
     LaunchedEffect(list) {
-        snapshotFlow { list.isScrollInProgress to (list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset <= near) }
-            .collect { (moving, atEnd) -> if (moving) follower.follows = atEnd }
+        snapshotFlow { list.isScrollInProgress to follower.atEnd }
+            .collect { (moving, atEnd) ->
+                if (atEnd) follower.follows = true else if (moving && !follower.returning) follower.follows = false
+            }
     }
     // As the change is applied, before it is laid out: a list keeps its rows in place otherwise.
     SideEffect {
@@ -33,4 +59,5 @@ fun Following(list: LazyListState, shown: Any?, own: Any?) {
             follower.own = own
         }
     }
+    return follower
 }

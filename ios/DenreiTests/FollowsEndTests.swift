@@ -25,6 +25,17 @@ struct FollowsEndTests {
         #expect(!f.follows)
         f.moved(from: Place(top: 900, below: 200, height: 1600), to: Place(top: 1050, below: 50, height: 1600))
         #expect(f.follows)
+        // Taken back to the end: followed from there on, also on the way.
+        f.moved(from: Place(top: 1050, below: 50, height: 1600), to: Place(top: 300, below: 800, height: 1600))
+        #expect(!f.follows)
+        f.returned()
+        f.moved(from: Place(top: 300, below: 800, height: 1600), to: Place(top: 600, below: 500, height: 1600))
+        #expect(f.follows)
+        // Stopped there by the reader; at the end.
+        f.rested(at: Place(top: 600, below: 500, height: 1600))
+        #expect(!f.follows)
+        f.rested(at: Place(top: 1050, below: 50, height: 1600))
+        #expect(f.follows)
     }
 
     private func connected() throws -> (HostConnection, SessionModel) {

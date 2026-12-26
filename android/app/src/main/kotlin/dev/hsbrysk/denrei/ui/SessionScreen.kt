@@ -2,6 +2,9 @@ package dev.hsbrysk.denrei.ui
 
 import android.content.Context
 import android.content.Intent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -22,6 +25,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Edit
@@ -38,6 +42,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -46,6 +51,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -497,59 +503,68 @@ private fun Timeline(ui: SessionUi, composer: ComposerState, tools: OpenTools, m
     val list = rememberLazyListState()
     val focus = LocalFocusManager.current
     val pending = session.pending
-    Following(list, listOf(entries.firstOrNull()?.id, session.items.lastOrNull(), pending.map { it.commandId }), pending.lastOrNull { it.delivery == Delivery.Sending }?.commandId ?: "")
+    val follower = rememberFollower(list, listOf(entries.firstOrNull()?.id, session.items.lastOrNull(), pending.map { it.commandId }), pending.lastOrNull { it.delivery == Delivery.Sending }?.commandId ?: "")
     // The keyboard goes as the timeline is scrolled, or tapped.
     LaunchedEffect(list.isScrollInProgress) { if (list.isScrollInProgress) focus.clearFocus() }
-    LazyColumn(
-        modifier.fillMaxWidth().pointerInput(Unit) { detectTapGestures { focus.clearFocus() } }, list,
-        PaddingValues(16.dp), reverseLayout = true, verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom),
-    ) {
-        items(pending.asReversed(), { "pending-" + it.commandId }) {
-            val cancel = { ui.cancel(it) }.takeIf { _ -> session.cancelsPrompts && it.delivery is Delivery.Queued }
-            UserBubble(
-                it.text, true, it.delivery, host, images = it.images, command = it.command, agent = session.summary.agent,
-                canCancel = host.online && it.commandId !in session.cancelling, cancel = cancel,
-            )
-        }
-        items(entries, { it.id }, { it::class }) { entry ->
-            when (entry) {
-                is TimelineEntry.Item -> {
-                    val item = entry.item
-                    val kind = item.kind
-                    if (kind is TimelineItem.User) {
-                        UserBubble(
-                            kind.text, kind.fromDevice, session.delivery(item), host, kind.attachments, 0, item.command,
-                            session.summary.agent, item.id == latest, session.failure(item),
-                            canResend = composer.online && composer.pristine,
-                        ) { session.requestResend(item) }
-                    } else {
-                        TimelineRow(item, host)
-                    }
-                }
-                is TimelineEntry.Notice -> {
-                    val notice = entry.item.kind as TimelineItem.Notice
-                    val step = session.nextStep(entry.item)
-                    if (step != null) NoticeCard(step, notice.text) else NoticeRow(notice, entry.times)
-                }
-                is TimelineEntry.Tools -> ToolGroup(entry.items, cwd, host)
-                is TimelineEntry.Folded -> FoldedTools(entry.fold, cwd, host, entry.id in folds) {
-                    if (entry.id in folds) {
-                        folds = folds - entry.id
-                        // Closed with it: open, they would keep it from folding.
-                        tools.rows -= entry.fold.items.map { it.id }.toSet()
-                    } else {
-                        folds = folds + entry.id
-                    }
-                }
-            }
-        }
-        if (entries.isEmpty() && pending.isEmpty()) {
-            item("empty") {
-                Text(
-                    tr("Instructions and replies show here."), Modifier.fillMaxWidth().padding(vertical = 32.dp),
-                    MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium,
+    val scope = rememberCoroutineScope()
+    Box(modifier.fillMaxWidth()) {
+        LazyColumn(
+            Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { focus.clearFocus() } }, list,
+            PaddingValues(16.dp), reverseLayout = true, verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom),
+        ) {
+            items(pending.asReversed(), { "pending-" + it.commandId }) {
+                val cancel = { ui.cancel(it) }.takeIf { _ -> session.cancelsPrompts && it.delivery is Delivery.Queued }
+                UserBubble(
+                    it.text, true, it.delivery, host, images = it.images, command = it.command, agent = session.summary.agent,
+                    canCancel = host.online && it.commandId !in session.cancelling, cancel = cancel,
                 )
             }
+            items(entries, { it.id }, { it::class }) { entry ->
+                when (entry) {
+                    is TimelineEntry.Item -> {
+                        val item = entry.item
+                        val kind = item.kind
+                        if (kind is TimelineItem.User) {
+                            UserBubble(
+                                kind.text, kind.fromDevice, session.delivery(item), host, kind.attachments, 0, item.command,
+                                session.summary.agent, item.id == latest, session.failure(item),
+                                canResend = composer.online && composer.pristine,
+                            ) { session.requestResend(item) }
+                        } else {
+                            TimelineRow(item, host)
+                        }
+                    }
+                    is TimelineEntry.Notice -> {
+                        val notice = entry.item.kind as TimelineItem.Notice
+                        val step = session.nextStep(entry.item)
+                        if (step != null) NoticeCard(step, notice.text) else NoticeRow(notice, entry.times)
+                    }
+                    is TimelineEntry.Tools -> ToolGroup(entry.items, cwd, host)
+                    is TimelineEntry.Folded -> FoldedTools(entry.fold, cwd, host, entry.id in folds) {
+                        if (entry.id in folds) {
+                            folds = folds - entry.id
+                            // Closed with it: open, they would keep it from folding.
+                            tools.rows -= entry.fold.items.map { it.id }.toSet()
+                        } else {
+                            folds = folds + entry.id
+                        }
+                    }
+                }
+            }
+            if (entries.isEmpty() && pending.isEmpty()) {
+                item("empty") {
+                    Text(
+                        tr("Instructions and replies show here."), Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                        MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
+        }
+        AnimatedVisibility(!follower.follows, Modifier.align(Alignment.BottomCenter), fadeIn(), fadeOut()) {
+            SmallFloatingActionButton(
+                { scope.launch { follower.toEnd() } }, Modifier.padding(8.dp), CircleShape,
+                MaterialTheme.colorScheme.surfaceContainerHigh, MaterialTheme.colorScheme.onSurface,
+            ) { Icon(Icons.Default.ArrowDownward, tr("Go to the End")) }
         }
     }
 }

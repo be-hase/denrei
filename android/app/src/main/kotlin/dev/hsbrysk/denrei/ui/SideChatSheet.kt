@@ -113,7 +113,7 @@ fun SideChatSheet(host: HostConnection, session: SessionModel, vocabulary: List<
                 LaunchedEffect(Unit) { focus.requestFocus() }
             } else {
                 val state = rememberLazyListState()
-                Following(state, listOf(exchanges.last(), side.asked), side.asked)
+                rememberFollower(state, listOf(exchanges.last(), side.asked), side.asked)
                 LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp), state, reverseLayout = true, verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.Bottom)) {
                     itemsIndexed(exchanges.asReversed(), { _, it -> it.id }) { _, exchange ->
                         Exchange(

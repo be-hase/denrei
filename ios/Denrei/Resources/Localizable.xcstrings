@@ -2865,6 +2865,16 @@
         }
       }
     },
+    "Go to the End" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "一番下へ"
+          }
+        }
+      }
+    },
     "Handed back to the Mac" : {
       "localizations" : {
         "ja" : {

@@ -27,6 +27,12 @@ struct EndFollower: Equatable {
             follows = false
         }
     }
+
+    /// Taken back to the end, on the way there from now on.
+    mutating func returned() { follows = true }
+
+    /// Let go of by the reader, who may have stopped it on its way to the end.
+    mutating func rested(at place: Place) { follows = place.below <= Self.near }
 }
 
 extension EndFollower.Place {
@@ -42,21 +48,56 @@ struct FollowsEnd<Shown: Equatable>: ViewModifier {
     let shown: Shown
     let end: String
     let proxy: ScrollViewProxy
+    /// Shows a button that goes to the end while it isn't followed.
+    var button = false
     let own: (_ before: Shown, _ now: Shown) -> Bool
     @State private var follower = EndFollower()
 
     func body(content: Content) -> some View {
         content
+            .overlay(alignment: .bottom) {
+                if button, !follower.follows {
+                    ToEndButton {
+                        follower.returned()
+                        withAnimation { proxy.scrollTo(end, anchor: .bottom) }
+                    }
+                    .transition(.opacity)
+                }
+            }
+            .animation(.easeOut(duration: 0.15), value: follower.follows)
             .onScrollGeometryChange(for: EndFollower.Place.self) { EndFollower.Place($0) } action: { old, new in
                 var next = follower
                 next.moved(from: old, to: new)
                 // Not at every point scrolled.
                 if next != follower { follower = next }
             }
+            .onScrollPhaseChange { old, new, context in
+                guard new == .idle, old != .animating else { return }
+                follower.rested(at: EndFollower.Place(context.geometry))
+            }
             .onChange(of: shown) { before, now in
                 guard follower.follows || own(before, now) else { return }
                 withAnimation { proxy.scrollTo(end, anchor: .bottom) }
             }
+    }
+}
+
+/// Over the end of a scroll view, for one tap to what came last.
+private struct ToEndButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "arrow.down")
+                .font(.body.weight(.medium))
+                .frame(width: 40, height: 40)
+                .glassEffect(.regular.interactive(), in: .circle)
+                .frame(width: 44, height: 44)
+                .contentShape(.circle)
+        }
+        .buttonStyle(.plain)
+        .padding(.bottom, 8)
+        .accessibilityLabel("Go to the End")
     }
 }
 

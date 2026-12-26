@@ -90,7 +90,7 @@ struct SessionView: View {
             })
             .modifier(FollowsEnd(shown: TimelineEnd(last: session.items.last?.id, pending: session.pending.map(\.id),
                                                     activity: session.activity != nil),
-                                 end: Self.end, proxy: proxy) { before, now in
+                                 end: Self.end, proxy: proxy, button: true) { before, now in
                 // Sent here.
                 now.pending.contains { !before.pending.contains($0) }
             })

@@ -139,6 +139,36 @@ final class Screens: XCTestCase {
         try check(app, "18c-turn-approval-delivered")
     }
 
+    /// Scrolled up in a timeline: the button that goes to its end, until it is there.
+    @MainActor func test18eToTheEnd() throws {
+        var app = launch("sessions")
+        open(app, "shop")
+        sleep(2)
+        let button = app.buttons[japanese ? "一番下へ" : "Go to the End"].firstMatch
+        XCTAssertFalse(button.exists)
+        app.swipeDown(velocity: .slow)
+        XCTAssert(button.waitForExistence(timeout: 3))
+        sleep(1)
+        try check(app, "18e-scrolled-up")
+        // Also while it still moves.
+        app.swipeDown(velocity: .fast)
+        button.tap()
+        XCTAssert(button.waitForNonExistence(timeout: 3))
+        sleep(1)
+        XCTAssertFalse(button.exists)
+        try check(app, "18f-at-the-end")
+        // Above the card of a session that works at the Mac.
+        app = launch("at-mac-busy")
+        open(app, "shop")
+        sleep(1)
+        app.swipeDown(velocity: .slow)
+        XCTAssert(button.waitForExistence(timeout: 3))
+        sleep(1)
+        try check(app, "18g-scrolled-up-works-at-mac")
+        button.tap()
+        XCTAssert(button.waitForNonExistence(timeout: 3))
+    }
+
     /// Something typed while a turn runs: Stop becomes Add to Queue.
     @MainActor func test18dTurnAddToQueue() throws {
         let app = launch("thinking")

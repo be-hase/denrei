@@ -279,7 +279,7 @@ private fun Log(host: HostConnection, session: SessionModel, tasks: BackgroundTa
     val parts = remember(log) { log.parts }
     val tools = rememberOpenTools(task.id)
     val state = rememberLazyListState()
-    Following(state, log.items.lastOrNull(), null)
+    rememberFollower(state, log.items.lastOrNull(), null)
     val calls = { parts.flatMap { ((it as? SubagentLog.Part.Entry)?.entry as? TimelineEntry.Tools)?.items.orEmpty() } }
     OpensTools(tools, session.summary.cwd, calls) {
         LazyColumn(modifier.fillMaxWidth().padding(horizontal = 16.dp), state, reverseLayout = true, verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom)) {
