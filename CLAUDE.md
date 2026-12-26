@@ -2,6 +2,8 @@
 
 Remote control for Claude Code and Codex from an iPhone or an Android phone: the phone talks to the Mac directly, and a small gateway relays the sealed requests that set up connections over the internet; it never carries the conversation. [README.md](README.md) explains the pieces and the repository map; [docs/spec/](docs/spec/00-overview.md) is the design.
 
+`AGENTS.md`, which Codex reads, is a link to this file: change this one.
+
 ## Where things are
 
 | Path | What | Language |
