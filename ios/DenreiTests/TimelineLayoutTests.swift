@@ -37,9 +37,22 @@ struct TimelineLayoutTests {
 
     @Test func aFinishedTurnFoldsItsToolsButNotItsReply() {
         let items = [user("u1"), text("a1"), tool("t1"), text("a2"), tool("t2"), tool("t3"), text("r1", final: true),
-                     user("u2"), tool("t4"), tool("t5"), tool("t6")]
+                     user("u2"), tool("t4"), tool("t5"), tool("t6"), text("r2", final: true)]
         #expect(shape(TimelineEntry.layout(items, running: false))
-            == ["u1", "a1", "fold(t1,a2,t2,t3)", "r1", "u2", "fold(t4,t5,t6)"])
+            == ["u1", "a1", "fold(t1,a2,t2,t3)", "r1", "u2", "fold(t4,t5,t6)", "r2"])
+    }
+
+    @Test func aTurnThatWasStoppedStaysAsItWas() {
+        let items = [user("u1"), text("a1"), tool("t1"), text("a2"), tool("t2"), tool("t3"), tool("t4"), text("a3")]
+        let was = shape(TimelineEntry.layout(items, running: true))
+        #expect(was == ["u1", "a1", "[t1]", "a2", "run(t2,t3,t4)", "a3"])
+        // Stopped at the Mac, no notice says so.
+        #expect(shape(TimelineEntry.layout(items, running: false)) == was)
+        // An instruction that waited in the queue goes back with a row of its own, before the notice.
+        let stopped = items + [user("failed"), notice("n1", "Stopped.")]
+        #expect(shape(TimelineEntry.layout(stopped, running: false)) == was + ["failed", "n1×1"])
+        // What is sent next doesn't fold it either.
+        #expect(shape(TimelineEntry.layout(stopped + [user("u2")], running: true)) == was + ["failed", "n1×1", "u2"])
     }
 
     @Test func aRunningTurnFoldsFinishedToolsNextToEachOther() {
@@ -63,10 +76,11 @@ struct TimelineLayoutTests {
         let few = [user("u1"), tool("t1"), tool("t2"), text("r1", final: true)]
         #expect(shape(TimelineEntry.layout(few, running: false)) == ["u1", "[t1,t2]", "r1"])
         let warned = [user("u1"), tool("t1"), notice("n1", "careful", .warn), tool("t2"), tool("t3")]
-        #expect(shape(TimelineEntry.layout(warned, running: false)) == ["u1", "[t1]", "n1×1", "[t2,t3]"])
+        let reply = text("r1", final: true)
+        #expect(shape(TimelineEntry.layout(warned + [reply], running: false)) == ["u1", "[t1]", "n1×1", "[t2,t3]", "r1"])
         // Those next to each other still do.
-        let more = warned + [tool("t4")]
-        #expect(shape(TimelineEntry.layout(more, running: false)) == ["u1", "[t1]", "n1×1", "run(t2,t3,t4)"])
+        let more = warned + [tool("t4"), reply]
+        #expect(shape(TimelineEntry.layout(more, running: false)) == ["u1", "[t1]", "n1×1", "run(t2,t3,t4)", "r1"])
     }
 
     @Test func theSameNoticeInARowShowsOnce() {

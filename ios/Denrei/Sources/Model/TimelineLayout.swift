@@ -12,7 +12,7 @@ enum TimelineEntry: Identifiable {
     case notice(TimelineItem, times: Int)
     /// Tool calls next to each other.
     case tools([TimelineItem])
-    /// The tool calls of a turn that has ended, with the text between them; or finished ones
+    /// The tool calls of a turn that ended with a reply, with the text between them; or finished ones
     /// next to each other.
     case folded(Fold)
 
@@ -114,10 +114,12 @@ enum TimelineEntry: Identifiable {
 
     /// The part of a turn that folds: from its first tool call to its last, when it has
     /// enough of them and nothing between them that has to stay in view (the reply, a
-    /// warning).
+    /// warning). One with no final reply after them, as when it was stopped, has nothing that
+    /// stands for them: it stays as it was while it ran.
     private static func foldable(_ turn: ArraySlice<TimelineItem>) -> ClosedRange<Int>? {
         let tools = turn.indices.filter { if case .tool = turn[$0].kind { true } else { false } }
         guard tools.count >= foldFrom, let first = tools.first, let last = tools.last else { return nil }
+        guard turn[last...].contains(where: { if case .assistant(_, true) = $0.kind { true } else { false } }) else { return nil }
         for item in turn[first...last] {
             switch item.kind {
             case .tool, .assistant(_, false): continue

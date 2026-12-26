@@ -8,7 +8,7 @@ import org.junit.Test
 class TimelineTest {
     private fun user(id: String) = TimelineItem(id, 0, TimelineItem.User("go", true))
 
-    private fun text(id: String) = TimelineItem(id, 0, TimelineItem.Assistant("so", false))
+    private fun text(id: String, final: Boolean = false) = TimelineItem(id, 0, TimelineItem.Assistant("so", final))
 
     private fun tool(id: String, ok: Boolean? = true) = TimelineItem(id, 0, TimelineItem.Tool(id, "Bash", "Bash: ls", ok = ok))
 
@@ -24,8 +24,18 @@ class TimelineTest {
 
     @Test
     fun `a finished turn folds from its first tool call to its last`() {
-        val items = listOf(user("u1"), text("a0"), tool("t1"), text("a1"), tool("t2"), tool("t3"), text("a2"))
-        assertEquals(listOf("u1", "a0", "fold(t1,a1,t2,t3)", "a2"), laidOut(items, false))
+        val items = listOf(user("u1"), text("a0"), tool("t1"), text("a1"), tool("t2"), tool("t3"), text("r1", true))
+        assertEquals(listOf("u1", "a0", "fold(t1,a1,t2,t3)", "r1"), laidOut(items, false))
+    }
+
+    @Test
+    fun `a turn that was stopped stays as it was`() {
+        val items = listOf(user("u1"), text("a1"), tool("t1"), text("a2"), tool("t2"), tool("t3"), tool("t4"), text("a3"))
+        val was = listOf("u1", "a1", "[t1]", "a2", "run(t2,t3,t4)", "a3")
+        assertEquals(was, laidOut(items, true))
+        assertEquals(was, laidOut(items, false))
+        // An instruction that waited in the queue goes back with a row of its own.
+        assertEquals(was + "failed" + "u2", laidOut(items + user("failed") + user("u2"), true))
     }
 
     @Test

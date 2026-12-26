@@ -199,7 +199,7 @@ data class Fold(val items: List<TimelineItem>, val run: Boolean = false) {
 /**
  * How a session's timeline is laid out (docs/spec/07-ios-app.md#session): tool calls next to each
  * other share one box, the same notice said again shows once with a count, and the tool calls of a
- * turn that has ended fold into one line, and so do those next to each other in a turn that runs,
+ * turn that ended with a reply fold into one line, and so do those next to each other in a turn that runs,
  * but for the one that runs now.
  */
 sealed interface TimelineEntry {
@@ -259,10 +259,14 @@ sealed interface TimelineEntry {
             return listOf(Folded(Fold(done, true))) + if (rest.isEmpty()) emptyList() else listOf(Tools(rest))
         }
 
-        /** From a turn's first tool call to its last, when nothing between has to stay in view. */
+        /**
+         * From a turn's first tool call to its last, when nothing between has to stay in view. One
+         * with no final reply after them, as when it was stopped, stays as it was while it ran.
+         */
         private fun foldable(turn: List<TimelineItem>): IntRange? {
             if (turn.count { it.kind is TimelineItem.Tool } < FOLD_FROM) return null
             val span = turn.indexOfFirst { it.kind is TimelineItem.Tool }..turn.indexOfLast { it.kind is TimelineItem.Tool }
+            if (turn.drop(span.last).none { (it.kind as? TimelineItem.Assistant)?.final == true }) return null
             return span.takeIf {
                 it.all { i ->
                     when (val kind = turn[i].kind) {
