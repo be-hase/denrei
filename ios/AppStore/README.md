@@ -24,7 +24,7 @@ The locales are `en-US` (the primary language) and `ja`. The texts follow the we
 | Field | Value |
 | --- | --- |
 | Platform | iOS (the app also runs on iPad: `TARGETED_DEVICE_FAMILY` 1,2) |
-| Name | denrei |
+| Name | denrei mobile (the Home Screen says denrei) |
 | Primary language | English (U.S.) |
 | Bundle ID | `io.github.be-hase.denrei` |
 | SKU | `denrei-ios` |
