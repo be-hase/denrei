@@ -163,6 +163,7 @@ internal val fixed: Map<String, String> = mapOf(
     "task_of_mac" to "it was started at the Mac, or may have been",
     "task_unread" to "its output can't be read now",
     "schedule_gone" to "it isn't scheduled any more",
+    "not_queued" to "this instruction isn't waiting any more",
     "schedule_cancelling" to "cancelling it",
     "schedule_not_cancelled" to "Claude Code didn't cancel what it scheduled",
     "schedule_after_turn" to "it is cancelled when this turn ends",

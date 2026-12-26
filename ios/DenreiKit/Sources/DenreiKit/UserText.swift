@@ -611,6 +611,7 @@ public struct MacText: Hashable, Sendable {
         case "task_of_mac": LocalizedStringResource("it was started at the Mac, or may have been", bundle: kit)
         case "task_unread": LocalizedStringResource("its output can't be read now", bundle: kit)
         case "schedule_gone": LocalizedStringResource("it isn't scheduled any more", bundle: kit)
+        case "not_queued": LocalizedStringResource("this instruction isn't waiting any more", bundle: kit)
         case "schedule_cancelling": LocalizedStringResource("cancelling it", bundle: kit)
         case "schedule_not_cancelled": LocalizedStringResource("Claude Code didn't cancel what it scheduled", bundle: kit)
         case "schedule_after_turn": LocalizedStringResource("it is cancelled when this turn ends", bundle: kit)

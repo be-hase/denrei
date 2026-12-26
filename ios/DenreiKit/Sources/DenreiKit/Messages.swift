@@ -537,6 +537,9 @@ public struct Command: Encodable, Sendable {
         case sessionTakeOver(session: String, TakeOver, cancel: Bool = false)
         /// Takes a launched session's Codex thread out of the archive.
         case sessionUnarchive(session: String)
+        /// Takes the instruction with command id `prompt` out of the queue, if it still waits there.
+        /// For a Mac whose `welcome` says so (`Welcome.Host.promptCancel`).
+        case promptCancel(session: String, prompt: String)
         /// Asks in a side chat of the session, whose id this device makes: answered beside the
         /// conversation, as `side.updated` says (`SideUpdate`). For a Mac whose `welcome` says
         /// so (`Welcome.Host.sideChat`).
@@ -566,7 +569,7 @@ public struct Command: Encodable, Sendable {
             case .launchCandidates, .launchModels, .launchDefaults, .launchStart, .launchHistory, .launchSettings, .sessionEnd, .sessionClose,
                  .sessionRelease, .sessionTakeOver, .sessionUnarchive, .attachBegin, .attachChunk,
                  .attachEnd, .attachDiscard, .attachGet, .vocabGet, .commandsList, .sessionCommand,
-                 .sideAsk, .sideCancel, .sideClear,
+                 .promptCancel, .sideAsk, .sideCancel, .sideClear,
                  .tasksList, .taskOutput, .taskLog, .taskStop, .scheduleCancel:
                 true
             case .promptSend(_, _, let attachments, _, _, _): !attachments.isEmpty
@@ -581,7 +584,8 @@ public struct Command: Encodable, Sendable {
         "launch.candidates", "launch.models", "launch.defaults", "launch.start", "launch.settings", "session.end",
         "attach.begin", "attach.chunk", "attach.end",
         "attach.discard", "attach.get", "vocab.get", "commands.list", "session.command", "session.close", "launch.history",
-        "session.release", "session.take_over", "session.unarchive", "side.ask", "side.cancel", "side.clear",
+        "session.release", "session.take_over", "session.unarchive", "prompt.cancel", "side.ask", "side.cancel",
+        "side.clear",
         "tasks.list", "task.output", "task.stop", "schedule.cancel",
     ]
 
@@ -722,6 +726,10 @@ public struct Command: Encodable, Sendable {
             try c.put(s, "s")
             try c.put(name, "name")
             try c.put(args, "args")
+        case .promptCancel(let s, let prompt):
+            try c.put("prompt.cancel", "op")
+            try c.put(s, "s")
+            try c.put(prompt, "prompt")
         case .sideAsk(let s, let side, let text):
             try c.put("side.ask", "op")
             try c.put(s, "s")
@@ -915,6 +923,9 @@ public struct Welcome: Decodable, Sendable {
         public var addrs: [String]
         /// True when the Mac answers side questions (`Command.Op.sideAsk`). Absent: false.
         public var sideChat: Bool
+        /// True when an instruction that waits in the queue can be cancelled
+        /// (`Command.Op.promptCancel`). Absent: false.
+        public var promptCancel: Bool
 
         public init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: JSONKey.self)
@@ -929,6 +940,7 @@ public struct Welcome: Decodable, Sendable {
             // One that isn't a string is skipped.
             addrs = (c.opt("addrs") as [Lenient<String>]?)?.compactMap(\.value) ?? []
             sideChat = c.get("side_chat", false)
+            promptCancel = c.get("prompt_cancel", false)
         }
     }
 

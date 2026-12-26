@@ -78,6 +78,7 @@ import dev.hsbrysk.denrei.model.LaunchRequest
 import dev.hsbrysk.denrei.model.LaunchSettings
 import dev.hsbrysk.denrei.model.Level
 import dev.hsbrysk.denrei.model.Op
+import dev.hsbrysk.denrei.model.PendingPrompt
 import dev.hsbrysk.denrei.model.Section
 import dev.hsbrysk.denrei.model.SessionExport
 import dev.hsbrysk.denrei.model.SessionModel
@@ -243,6 +244,23 @@ private class SessionUi(val host: HostConnection, val session: SessionModel, val
             } catch (e: Trouble) {
                 session.commandFailed(id, e is CommandFailed)
                 error = e.userText
+            }
+        }
+    }
+
+    /**
+     * Takes an instruction that waits out of the Mac's queue. Handed to the agent just before, it stands,
+     * which its row shows.
+     */
+    fun cancel(prompt: PendingPrompt) {
+        session.cancelBegan(prompt.commandId)
+        main.launch {
+            try {
+                host.send(Op.promptCancel(session.id, prompt.commandId))
+            } catch (e: Trouble) {
+                if ((e as? CommandFailed)?.code != "not_found") error = e.userText
+            } finally {
+                session.cancelAnswered(prompt.commandId)
             }
         }
     }
@@ -485,7 +503,11 @@ private fun Timeline(ui: SessionUi, composer: ComposerState, tools: OpenTools, m
         PaddingValues(16.dp), reverseLayout = true, verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom),
     ) {
         items(pending.asReversed(), { "pending-" + it.commandId }) {
-            UserBubble(it.text, true, it.delivery, host, images = it.images, command = it.command, agent = session.summary.agent)
+            val cancel = { ui.cancel(it) }.takeIf { _ -> session.cancelsPrompts && it.delivery is Delivery.Queued }
+            UserBubble(
+                it.text, true, it.delivery, host, images = it.images, command = it.command, agent = session.summary.agent,
+                canCancel = host.online && it.commandId !in session.cancelling, cancel = cancel,
+            )
         }
         items(entries, { it.id }, { it::class }) { entry ->
             when (entry) {
@@ -495,7 +517,8 @@ private fun Timeline(ui: SessionUi, composer: ComposerState, tools: OpenTools, m
                     if (kind is TimelineItem.User) {
                         UserBubble(
                             kind.text, kind.fromDevice, session.delivery(item), host, kind.attachments, 0, item.command,
-                            session.summary.agent, item.id == latest, session.failure(item), composer.online && composer.pristine,
+                            session.summary.agent, item.id == latest, session.failure(item),
+                            canResend = composer.online && composer.pristine,
                         ) { session.requestResend(item) }
                     } else {
                         TimelineRow(item, host)

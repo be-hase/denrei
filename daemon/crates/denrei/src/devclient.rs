@@ -55,6 +55,7 @@ commands:
   /allow-session      allow it for the rest of the session
   /deny [reason]      deny it
   /stop               stop the current turn
+  /unqueue <id>       cancel an instruction that waits in the queue
   /off                turn rc off for the selected session (as older apps' Disconnect)
   /close              take the selected session, rc off and idle, off the list (closed)
   /release [interrupt]
@@ -413,6 +414,7 @@ impl State {
                 p(format!("  turn: {state:?} ({origin:?})"))
             }
             EventBody::PromptState {
+                command_id,
                 state,
                 reason,
                 position,
@@ -421,7 +423,7 @@ impl State {
             } => {
                 let mut text = format!("  instruction: {state:?}");
                 if let Some(pos) = position {
-                    text.push_str(&format!(" (#{pos} in queue)"));
+                    text.push_str(&format!(" (#{pos} in queue, {command_id})"));
                 }
                 if let Some(r) = reason {
                     text.push_str(&format!(": {r}"));
@@ -1479,6 +1481,12 @@ fn parse_input(st: &mut State, input: &str) -> Option<Op> {
             Op::Cmd(CommandOp::ScheduleCancel {
                 s,
                 task: rest.to_owned(),
+            })
+        }),
+        "/unqueue" if !rest.is_empty() => need_session(st).map(|s| {
+            Op::Cmd(CommandOp::PromptCancel {
+                s,
+                prompt: rest.to_owned(),
             })
         }),
         "/launches" => {

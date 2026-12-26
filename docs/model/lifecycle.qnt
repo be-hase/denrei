@@ -1274,6 +1274,29 @@ module lifecycle {
     st' = revokeState(st, d),
   }
 
+  // prompt.cancel: one queued instruction is discarded, whichever device sent it,
+  // and the others keep their order. Offered to the driver and not claimed yet, it
+  // isn't delivered (as with a revocation). The command itself is modeled as taking
+  // effect at once: cancelled again, or late, it changes nothing.
+  pure def cancelState(st: State, s: str, id: int): State =
+    setInstr(setS(st, s, { ...sess(st, s), queue: sess(st, s).queue.select(q => q != id) }),
+             id, i => { ...i, state: Discarded })
+
+  action cancelPrompt(d: str, s: str): bool = all {
+    authorized(st, d),
+    sess(st, s).queue.length() > 0,
+    {
+      nondet i = sess(st, s).queue.indices().oneOf()
+      st' = cancelState(st, s, sess(st, s).queue[i])
+    },
+  }
+
+  action cancelNamed(d: str, s: str, id: int): bool = all {
+    authorized(st, d),
+    sess(st, s).queue.select(q => q == id).length() > 0,
+    st' = cancelState(st, s, id),
+  }
+
   action tick: bool = all {
     st.now < MAX_TIME,
     st' = { ...st, now: st.now + 1 },
@@ -2395,8 +2418,9 @@ module lifecycle {
       deviceSend(d, op, sealed),
       // the network, the daemon's checks and the clock
       any { flush(d), reconnect(d), confirm(d), receiveChannelWith(d, flag), receiveSealed(flag), forgetResult, stopWindowEnds, tick },
-      // the daemon restarts; a device is revoked (both bounded per run)
-      any { restart, restartKilled(flag), revoke(d) },
+      // the daemon restarts; a device is revoked (both bounded per run); a queued instruction
+      // is cancelled
+      any { restart, restartKilled(flag), revoke(d), cancelPrompt(d, s) },
     }
   }
 

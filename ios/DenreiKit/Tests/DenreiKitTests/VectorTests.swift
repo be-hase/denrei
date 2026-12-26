@@ -563,6 +563,7 @@ import Testing
             text: "`daemon/crates/denrei-daemon/src/config.rs`."))
         let codex = "codex:019b2c4d-0000-7000-8000-000000000002", side = "5f0c1a3e-0000-4000-8000-000000000001"
         let sideCommand = "0193b2c4-0000-7000-8000-000000000005"
+        try expectCommand(.promptCancel(session: codex, prompt: sideCommand), "prompt_cancel")
         try expectCommand(.sideAsk(session: codex, side: side, text: "which test covers this?"), "side_ask")
         try expectCommand(.sideCancel(session: codex, side: side, asked: sideCommand), "side_cancel")
         try expectCommand(.sideClear(session: codex, side: side), "side_clear")
@@ -585,6 +586,7 @@ import Testing
               case .welcome(let older) = try ServerMessage(json: message("welcome_local_only"))
         else { Issue.record("no welcome"); return }
         #expect(answers.host.sideChat && !older.host.sideChat)
+        #expect(answers.host.promptCancel && !older.host.promptCancel)
         guard case .event(let compacted) = try ServerMessage(json: message("notice_compacted")),
               case let .notice(level, code, noticeText, launch, _) = compacted.body
         else { Issue.record("notice_compacted isn't a notice"); return }

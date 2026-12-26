@@ -223,7 +223,7 @@ class ComposerState(
                 fresh = now.sentAt >= began
                 host.send(Op.promptSend(session.id, text, ids, command), now.commandId, now.sentAt) {
                     handed = true
-                    session.handedOver(now)
+                    session.handedOver(now, raw)
                 }
                 session.settled(now)
                 sent(now, raw, uploaded)

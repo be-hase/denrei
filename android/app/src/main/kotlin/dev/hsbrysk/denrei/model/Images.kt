@@ -186,6 +186,9 @@ class ImageDraft {
 
     val remaining get() = maxOf(0, Transfer.MAX_PER_MESSAGE - list.size)
     val isEmpty get() = list.isEmpty()
+
+    /** The Mac's ids of those it has. */
+    val uploadedIds get() = list.mapNotNull { it.uploadedId }
     val busy get() = list.any { it.state is ImageChip.State.Preparing || it.state is ImageChip.State.Uploading }
     val tooMany get() = list.size > Transfer.MAX_PER_MESSAGE
     val sendable get() = !busy && !tooMany && list.all { it.usable }

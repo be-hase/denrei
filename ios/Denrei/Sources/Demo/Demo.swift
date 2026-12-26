@@ -446,7 +446,7 @@ enum Demo: String {
                     "t": "event", "s": s, "seq": seq, "at": now - Int64(minutes * 60_000), "kind": kind,
                 ]) { a, _ in a })
         }
-        var out = [welcome("Studio Mac", sessions, ["side_chat": true])]
+        var out = [welcome("Studio Mac", sessions, ["side_chat": true, "prompt_cancel": true])]
         // An approval of a command, with what Allow for this session adds.
         out += [
             event("claude:login", "prompt.state", minutes: 6, ["command_id": "demo-login", "state": "delivered"]),
@@ -1012,7 +1012,7 @@ enum Demo: String {
             data = ["commands": commands(session), "fresh_at": now]
         }
         switch op {
-        case .sessionCommand, .sideAsk, .sideCancel, .sideClear: data = [:]
+        case .promptCancel, .sessionCommand, .sideAsk, .sideCancel, .sideClear: data = [:]
         default: break
         }
         switch op {

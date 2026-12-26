@@ -81,6 +81,7 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
     /** A command meant for one connection's Mac isn't sent on another. */
     private var welcomes = 0
     private var sideChat = false
+    private var promptCancel = false
 
     val sessions = mutableStateMapOf<String, SessionModel>()
 
@@ -121,6 +122,7 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
 
     private fun newSession(summary: SessionSummary) = SessionModel(summary, this).also {
         it.side.offered = sideChat
+        it.cancelsPrompts = promptCancel
         val title = titles.remove(summary.id)
         // Of one the user named, it may be that name.
         if (summary.label.isNullOrEmpty()) it.conversationTitle = title
@@ -252,7 +254,11 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
         replaying = true
         name = w.name
         sideChat = w.sideChat
-        sessions.values.forEach { it.side.offered = sideChat }
+        promptCancel = w.promptCancel
+        sessions.values.forEach {
+            it.side.offered = sideChat
+            it.cancelsPrompts = promptCancel
+        }
         // A session may have been named, and its name cleared, meanwhile.
         titles.clear()
         for (s in w.sessions) (sessions[s.id] ?: newSession(s)).welcomed(s)

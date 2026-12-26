@@ -208,6 +208,9 @@ class Op internal constructor(val name: String, internal val fields: JsonObjectB
 
         fun scheduleCancel(session: String, task: String) = ofSession("schedule.cancel", session) { put("task", task) }
 
+        /** Takes the instruction with command id [prompt] out of the queue, if it still waits there. */
+        fun promptCancel(session: String, prompt: String) = ofSession("prompt.cancel", session) { put("prompt", prompt) }
+
         fun sideAsk(session: String, side: String, text: String) = ofSession("side.ask", session) {
             put("side", side)
             put("text", text)
@@ -691,6 +694,8 @@ data class SideUpdate(
 data class Welcome(
     val name: String,
     val sideChat: Boolean,
+    /** An instruction that waits in the queue can be cancelled ([Op.promptCancel]). */
+    val promptCancel: Boolean,
     val sessions: List<SessionSummary>,
     val gaps: Map<String, String>,
     val launches: List<Launch>,
@@ -718,7 +723,7 @@ sealed interface ServerMessage {
                     val host = o.obj("host") ?: return null
                     Welcomed(
                         Welcome(
-                            host.str("name").orEmpty(), host.isOn("side_chat"),
+                            host.str("name").orEmpty(), host.isOn("side_chat"), host.isOn("prompt_cancel"),
                             o.objects("sessions").mapNotNull(SessionSummary::of),
                             o.obj("gaps").orEmpty().mapNotNull { (k, v) -> (v as? JsonPrimitive)?.let { k to it.content } }.toMap(),
                             o.objects("launches").mapNotNull(Launch::of),

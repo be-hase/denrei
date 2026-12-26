@@ -39,6 +39,8 @@ final class HostConnection: Identifiable {
     private(set) var welcomes = 0
     /// The Mac answers side questions, as its last `welcome` said (`SideChat`).
     private var sideChat = false
+    /// It can take an instruction out of its queue (`Welcome.Host.promptCancel`).
+    private var promptCancel = false
     private(set) var host: PairedHost
     /// `host` as last stored (or as given), which a change that can't be stored reverts to.
     private var storedHost: PairedHost
@@ -306,6 +308,7 @@ final class HostConnection: Identifiable {
     private func newSession(_ summary: SessionSummary) -> SessionModel {
         let model = SessionModel(summary: summary)
         model.side.offered = sideChat
+        model.cancelsPrompts = promptCancel
         model.host = host.id
         // Of one the user named, it may be that name (`SessionModel.summary`).
         let title = conversationTitles.removeValue(forKey: summary.id)
@@ -889,7 +892,11 @@ final class HostConnection: Identifiable {
             replaying = true
             hostName = w.host.name
             sideChat = w.host.sideChat
-            for model in sessions.values { model.side.offered = sideChat }
+            promptCancel = w.host.promptCancel
+            for model in sessions.values {
+                model.side.offered = sideChat
+                model.cancelsPrompts = promptCancel
+            }
             var changed = host.update(discoveryKey: w.host.discoveryKey)
             // Every welcome brings a grant for the relay that lasts longer than the last.
             if host.update(grant: w.host.grant, device: keys.signer.publicKey) { changed = true }

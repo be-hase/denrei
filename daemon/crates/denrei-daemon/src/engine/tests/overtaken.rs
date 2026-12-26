@@ -189,6 +189,87 @@ fn revoking_a_device_discards_only_its_queued_instructions() {
     assert_eq!(queued[0].command_id, kept.command_id);
 }
 
+/// `prompt.cancel` of the instruction `sent` answered.
+fn cancel(e: &mut Engine, who: &Device, sent: &CommandResult) -> CommandResult {
+    e.device_command(
+        &who.rec.name,
+        &who.rec.id,
+        &cmd(CommandOp::PromptCancel {
+            s: SID.into(),
+            prompt: sent.command_id.clone(),
+        }),
+    )
+}
+
+#[test]
+fn a_queued_instruction_is_cancelled_alone() {
+    let mut e = engine();
+    let (d, _w) = running(&mut e);
+    let other = Device::new("pad");
+    e.add_device(other.rec.clone()).unwrap();
+    let first = send(&mut e, "one");
+    let second = send(&mut e, "two");
+    assert!(first.ok && second.ok);
+    let mut events = e.subscribe();
+    let r = cancel(&mut e, &d, &first);
+    assert!(r.ok, "{r:?}");
+    let bodies = drain(&mut events);
+    assert!(bodies.iter().any(|b| matches!(
+        b,
+        EventBody::PromptState { command_id, state: PromptState::Discarded, reason: Some(r), .. }
+            if *command_id == first.command_id && r == "cancelled"
+    )));
+    // The next one moved up, and the turn goes on.
+    assert!(bodies.iter().any(|b| matches!(
+        b,
+        EventBody::PromptState { command_id, state: PromptState::Queued, position: Some(1), .. }
+            if *command_id == second.command_id
+    )));
+    assert_eq!(turn(&e), TurnState::Running);
+    let queued = e.store.queued_prompts().unwrap();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].command_id, second.command_id);
+    // Gone already, which changes nothing; and any device may, as with a stop.
+    let r = cancel(&mut e, &d, &first);
+    assert_eq!(r.code.as_deref(), Some("not_found"));
+    assert!(cancel(&mut e, &other, &second).ok);
+    assert_eq!(e.session(SID).unwrap().queue, 0);
+    // The turn's end finds nothing to deliver.
+    assert!(!matches!(
+        hook(&mut e, "Stop", json!({"last_assistant_message": "done"})),
+        HookReply::Deliver(_)
+    ));
+}
+
+#[test]
+fn a_cancel_comes_before_the_instruction_is_taken_or_does_nothing() {
+    let mut e = engine();
+    let d = Device::new("phone");
+    e.add_device(d.rec.clone()).unwrap();
+    let mut w = launched(&mut e);
+    let sent = send(&mut e, "go");
+    assert_eq!(w.rx.try_recv().unwrap(), WaitSignal::Wake);
+    let StopPoll::Deliver(handed) = e.stop_poll(&w.sid, w.waiter) else {
+        panic!("expected a delivery")
+    };
+    let next = send(&mut e, "and this");
+    // Offered, not taken yet.
+    assert!(cancel(&mut e, &d, &sent).ok);
+    assert!(!e.confirm_delivery(&handed));
+    assert_eq!(turn(&e), TurnState::Idle);
+    // The process waits again, and takes the one after it.
+    let run = e.owned_launch(SID).unwrap().run;
+    let HookReply::Deliver(handed) = e.owned_rewait(SID, run) else {
+        panic!("expected a delivery")
+    };
+    assert_eq!(handed.command_id, next.command_id);
+    assert!(e.confirm_delivery(&handed));
+    // Taken: it stands.
+    let r = cancel(&mut e, &d, &next);
+    assert_eq!(r.code.as_deref(), Some("not_found"));
+    assert_eq!(turn(&e), TurnState::Running);
+}
+
 #[test]
 fn an_instruction_being_handed_over_from_a_revoked_device_isnt_delivered() {
     let mut e = engine();

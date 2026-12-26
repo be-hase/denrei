@@ -108,6 +108,7 @@ struct PendingPrompt: Identifiable, Equatable {
     /// Its text isn't all the Mac has of it (masked or shortened): Send Again can't send it.
     var partial = false
     var id: String { "pending-\(commandID)" }
+    var isQueued: Bool { if case .queued = delivery { true } else { false } }
 }
 
 /// An instruction from this device that the Mac refused or discarded after it was handed over:
@@ -240,6 +241,37 @@ final class SessionModel: Identifiable {
     private var deliveryOrder: [String] = []
     /// This device's instructions not yet delivered, the latest last.
     private(set) var pending: [PendingPrompt] = []
+    /// The Mac can take an instruction out of its queue (`Welcome.Host.promptCancel`).
+    var cancelsPrompts = false
+    /// The instructions Cancel was tapped for, while the Mac hasn't answered.
+    private(set) var cancelling: Set<String> = []
+    /// Those cancelled from here, whose words come back.
+    private var cancelledHere: Set<String> = []
+
+    func cancelBegan(_ commandID: String) {
+        cancelling.insert(commandID)
+        cancelledHere.insert(commandID)
+    }
+
+    func cancelAnswered(_ commandID: String) { cancelling.remove(commandID) }
+
+    /// The Mac took the instruction out of its queue. Cancelled from here, it is in the composer
+    /// again, with its images, unless something else was written there meanwhile.
+    private func cancelled(_ commandID: String) {
+        let sent = handed.first { $0.id == commandID }
+        handed.removeAll { $0.id == commandID }
+        guard cancelledHere.remove(commandID) != nil, let prompt = pending.first(where: { $0.commandID == commandID }),
+              sent != nil || !prompt.partial else { return }
+        // Still there as it was sent, when this comes before the answer to its sending: it stays.
+        let left = sent.map { draft == $0.draft && images.uploadedIDs == $0.attachments } ?? false
+        guard left || images.isEmpty && draft.allSatisfy(\.isWhitespace) else { return }
+        if !left { draft = sent?.draft ?? prompt.text }
+        droppedIDs = Array((droppedIDs + [commandID]).suffix(32))
+        if let sent, !sent.attachments.isEmpty, images.putBack(sent.attachments, from: host) {
+            imagesBackIDs = Array((imagesBackIDs + [commandID]).suffix(32))
+        }
+    }
+
     /// The instructions whose answer is unknown, all of them: sent again unchanged, each keeps
     /// its command id (and time), so the Mac runs it once, whatever was sent in between.
     private(set) var unansweredPrompts: [UnansweredPrompt] = []
@@ -306,8 +338,9 @@ final class SessionModel: Identifiable {
 
     /// Handed to the channel: its text is kept a while, for the composer to have it back if
     /// the Mac drops it (`attachment_gone`), which may be said before or after its result.
-    /// Until it is delivered, it shows at the end of the timeline.
-    func promptHanded(_ attempt: UnansweredPrompt) {
+    /// Until it is delivered, it shows at the end of the timeline. `draft`: the composer's text, of
+    /// which a slash command's is made.
+    func promptHanded(_ attempt: UnansweredPrompt, draft: String? = nil) {
         leftPrompts.removeAll { $0.commandID == attempt.commandID }
         if let i = pending.firstIndex(where: { $0.commandID == attempt.commandID }) {
             // Sent again after an unknown outcome.
@@ -319,19 +352,22 @@ final class SessionModel: Identifiable {
             if let resent, resent.text == attempt.text { prompt.failures = resent.count }
             resent = nil
             pending.append(prompt)
-            // As many as a queue can hold.
-            if pending.count > 50 { pending.removeFirst(pending.count - 50) }
+            // A queue holds 50, and more may be on their way.
+            if pending.count > 64 { pending.removeFirst(pending.count - 64) }
         }
         guard !handed.contains(where: { $0.id == attempt.commandID }) else { return }
-        handed.append((attempt.commandID, attempt.text, attempt.attachments))
-        if handed.count > 32 { handed.removeFirst(handed.count - 32) }
+        handed.append((attempt.commandID, attempt.text, draft ?? attempt.text, attempt.attachments))
+        // Those still waiting stay longest: their words may be asked for.
+        if handed.count > 64 {
+            handed.remove(at: handed.firstIndex { one in !pending.contains { $0.commandID == one.id } } ?? 0)
+        }
     }
 
     /// The instruction a launch was sent with (`attachments`: the uploads that went with it), which
     /// wasn't delivered: kept as those sent from the composer are.
     func handed(_ commandID: String, _ text: String, attachments: [String]) {
         guard !text.isEmpty || !attachments.isEmpty, !handed.contains(where: { $0.id == commandID }) else { return }
-        handed.append((commandID, text, attachments))
+        handed.append((commandID, text, text, attachments))
         guard !pending.contains(where: { $0.commandID == commandID }) else { return }
         pending.append(PendingPrompt(commandID: commandID, text: text, images: attachments.count, delivery: .sending))
     }
@@ -506,7 +542,7 @@ final class SessionModel: Identifiable {
     /// Its images are in the composer again, to be sent anew.
     func imagesBack(_ commandID: String) -> Bool { imagesBackIDs.contains(commandID) }
 
-    private var handed: [(id: String, text: String, attachments: [String])] = []
+    private var handed: [(id: String, text: String, draft: String, attachments: [String])] = []
     private var droppedIDs: [String] = []
     private var imagesBackIDs: [String] = []
 
@@ -582,7 +618,7 @@ final class SessionModel: Identifiable {
         catchingUp = false
         // Some history may be gone, and with it what became of instructions shown as queued: the
         // latest are the ones the Mac still has.
-        let queued = pending.filter { if case .queued = $0.delivery { true } else { false } }.map(\.commandID)
+        let queued = pending.filter(\.isQueued).map(\.commandID)
         let over = Set(queued.dropLast(summary.queue))
         pending.removeAll { over.contains($0.commandID) }
     }
@@ -951,6 +987,8 @@ final class SessionModel: Identifiable {
                let command = commandOver(id: commandID, name: "compact") { giveBack(command) }
             // Only when its words are known here. Else (sent by another device, or before the app was
             // started again) its row stays, with its words and how many images it had.
+            let cancelled = state == .discarded && reason?.code == "cancelled"
+            if cancelled { self.cancelled(commandID) }
             let sent = handed.firstIndex { $0.id == commandID }
             let back = sent != nil && comesBack(commandID, state, reason)
             if back, let i = sent {
@@ -984,7 +1022,7 @@ final class SessionModel: Identifiable {
                     // Handed to the agent (its own row comes next), or dropped: no longer on its way.
                     if [.notDelivered, .sent, .delivered].contains(delivery) {
                         let prompt = pending.remove(at: i)
-                        if delivery == .notDelivered, !back, !refusedIDs.contains(commandID) {
+                        if delivery == .notDelivered, !back, !cancelled, !refusedIDs.contains(commandID) {
                             // Refused or discarded: its row stays where it was sent, with why.
                             noteFailure(commandID, FailedPrompt(
                                 reason: reason.map(Self.why), count: prompt.failures + 1, images: prompt.images,
@@ -1003,7 +1041,7 @@ final class SessionModel: Identifiable {
             promptSeen(commandID, gone: !back && (kept || state != .discarded && state != .rejected))
             // `sent` and `delivered` come right before the instruction's own row.
             let quiet = kept || refusedIDs.contains(commandID) || state == .sent || state == .delivered
-                || (shown && (state == .queued || state == .unknown))
+                || (shown && (state == .queued || state == .unknown || cancelled))
                 || (back && state == .discarded)
             if !quiet, let text = Self.describe(state, reason: reason, position: position) {
                 append(TimelineItem(id: id, at: at, kind: .notice(text: text, level: state == .rejected ? .warn : .info)))

@@ -132,6 +132,9 @@ final class ImageDraft {
         fileprivate let chips: Set<UUID>
     }
 
+    /// The Mac's ids of those it has.
+    var uploadedIDs: [String] { chips.compactMap(\.uploadedID) }
+
     /// The draft has the images `sent` has (without it, none), and no other.
     func unchanged(since sent: Uploaded?) -> Bool { Set(chips.map(\.id)) == sent?.chips ?? [] }
 

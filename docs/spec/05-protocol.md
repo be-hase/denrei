@@ -166,6 +166,7 @@ Daemon → device:
 | `host.hub` | `true` when the Mac relays channels to other Macs on its network ([04-transport](04-transport.md#through-a-hub)); absent otherwise. The device keeps what the latest `welcome` says |
 | `host.addrs` | The Mac's own addresses on its local path, `ip:port` or `[ip]:port` with the local path's port: IPv4 first, then IPv6, without loopback, link-local or multicast addresses, at most 8. Absent when the local path is off or there are none. The device keeps what the latest `welcome` says, and links the Mac to a hub with them ([04-transport](04-transport.md#through-a-hub)) |
 | `host.side_chat` | True when the Mac answers side questions ([Side chats](#side-chats)). Absent: false |
+| `host.prompt_cancel` | True when an instruction that waits in the queue can be cancelled ([prompt.cancel](#promptcancel)). Absent: false |
 | `clock` | The daemon's clock |
 | `sessions` | A summary of every active session, in the form of `session.updated` (without `t`, `s`, `seq`, `at` and `kind`). A closed session named by a `resume` cursor has no summary here, but its events are still replayed |
 | `launches` | The launches that count toward `maxLaunched`: `starting` ones, and `bound` ones whose session is rc on. In the form of `launch.updated` (without `t`, `s`, `seq`, `at` and `kind`). Absent when there are none. A bound session's summary also carries its `launch` |
@@ -411,7 +412,7 @@ A Codex allow is resolved only after the daemon's final check of the session and
 | `queued` | Accepted and waiting; `position` is its place in the queue. The first one has the instruction itself: `text` (masked, and shortened as `message.user`'s; `partial` when either changed it, so that it isn't sent again as it is), `images` (how many go with it) and `command` (as in `message.user`), so that a device that didn't send it, or was started again since, shows it, and can send it again if it is dropped. `/compact` has none |
 | `sent` | Codex: its `turn/start` sent, and not answered yet ([02](02-agent-adapters.md#codex-1)). Claude Code: taken for its process, still to be written to its input ([02](02-agent-adapters.md#claude-code-1)). `delivered` follows |
 | `delivered` | Codex: answered with the turn it runs in. Claude Code: written to its process's input |
-| `discarded` | Dropped after acceptance: a stop, rc off, end, a daemon restart, the revocation of the device that sent it, or (for a reply) a turn started at the PC. `reason` says why |
+| `discarded` | Dropped after acceptance: cancelled (`cancelled`), a stop, rc off, end, a daemon restart, the revocation of the device that sent it, or (for a reply) a turn started at the PC. `reason` says why |
 | `rejected` | Not accepted (the result's code is the reason), or dropped later; `reason` says why. With the code `attachment_gone` ("an image of it is no longer kept"), an image of a queued instruction is no longer kept when its turn to be delivered comes: the instruction is dropped, never delivered without its images ([Attachments](#attachments)) |
 | `unknown` | Handed over, but there is no sign that the agent received it |
 
@@ -440,6 +441,7 @@ A command asks the daemon to act or to answer. Each one gets exactly one [result
 | Command | Fields | Notes |
 | --- | --- | --- |
 | `prompt.send` | `s`, `text`, `attachments?` (ids), `epoch?`, `after_seq?`, `command?` | An instruction for the session. Accepted or rejected as [03](03-session-lifecycle.md#ordering-and-freshness) describes; progress follows as `prompt.state`. See [prompt.send](#promptsend) |
+| `prompt.cancel` | `s`, `prompt` | Takes an instruction out of the queue. See [prompt.cancel](#promptcancel) |
 | `approval.decide` | `s`, `n`, `decision` (allow, allow_session, deny), `reason?`, `digest?` | Answers the session's latest open approval. See [approval.decide](#approvaldecide) |
 | `turn.stop` | `s`, `gen?` | Two-phase stop of the current turn. With `gen`: `old_turn` when that isn't the current turn; when it is but nothing is running, the result is ok ("nothing is running") and queued input is left alone. So it is while the turn is `aside`, with or without `gen`. An app sends the generation it shows as Stop is tapped, so a turn that began meanwhile isn't stopped. `gen` is required in sealed messages |
 | `session.rc_off` | `s` | Ends the session, as `session.end` does for one the daemon runs. Older apps send it (their Disconnect), and an app sends it for a session of a terminal, which a daemon up to 0.1.4 has |
@@ -533,6 +535,12 @@ The daemon runs a launched Claude Code conversation in a process of its own ([02
 - `command` (`name`, `args?`) names a slash command for the agent to run; the daemon delivers the text it builds from it in place of `text` ([Slash commands](#slash-commands)).
 - A `prompt.send` whose `sent_at` is earlier than that of a `turn.stop` the daemon already took from the same sender for the session is refused with `stopped` ([03](03-session-lifecycle.md#ordering-and-freshness)). A sealed reply can arrive after a stop sent later.
 
+#### prompt.cancel
+
+- `prompt` is the `command_id` of the instruction's `prompt.send` or `launch.start`. Any device can cancel it, whichever sent it, as any device's stop discards what is queued. It goes only over a channel.
+- Still queued: it is discarded (`prompt.state` `discarded` with `cancelled`, then the new places of the others), and the result is ok (`cancelled`). One offered to the agent's process or thread and not taken yet isn't delivered.
+- Otherwise, as when it was handed to the agent just before, nothing changes: `not_found` (`not_queued`).
+
 #### approval.decide
 
 - Only the session's latest open approval can be decided: an older `n` is `not_latest`, one no longer open `closed`, with `wait_ended_denied` when its wait has just run out.
@@ -584,6 +592,7 @@ Result codes:
 | `busy` | Also an instruction or `/compact` for a launched Claude Code conversation that a process from before a restart of the daemon may still run (`leftover_running`) |
 | `rc_on`, `old_epoch`, `launch_active`, `busy` | `session.close` ([session.close](#sessionclose)) |
 | `bad_command`, `not_launched`, `unavailable`, `busy` | Slash commands ([Slash commands](#slash-commands)) |
+| `not_found` | Also a `prompt.cancel` of an instruction that doesn't wait in the queue ([prompt.cancel](#promptcancel)) |
 | `limit`, `bad_offset`, `incomplete`, `checksum`, `bad_image`, `busy`, `bad_attachment`, `not_found` | Attachments ([Attachments](#attachments)) |
 
 ### Text codes
@@ -844,6 +853,7 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `task_of_mac` | it was started at the Mac, or may have been |
 | `task_unread` | its output can't be read now |
 | `schedule_gone` | it isn't scheduled any more |
+| `not_queued` | this instruction isn't waiting any more |
 | `schedule_cancelling` | cancelling it |
 | `schedule_not_cancelled` | Claude Code didn't cancel what it scheduled |
 | `schedule_after_turn` | it is cancelled when this turn ends |

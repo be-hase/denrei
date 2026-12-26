@@ -494,7 +494,7 @@ struct Composer: View {
                     commandID: command.commandID, sentAt: command.sentAt,
                     handedOff: {
                         handed = true
-                        session.promptHanded(command)
+                        session.promptHanded(command, draft: raw)
                     },
                     allowed: {
                         guard let token else { return true }

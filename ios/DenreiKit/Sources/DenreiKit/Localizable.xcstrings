@@ -3656,6 +3656,16 @@
         }
       }
     },
+    "this instruction isn't waiting any more" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この指示はもう待機していません"
+          }
+        }
+      }
+    },
     "this instruction may not have arrived; resend it if needed" : {
       "localizations" : {
         "ja" : {

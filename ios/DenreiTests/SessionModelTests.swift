@@ -213,6 +213,92 @@ struct SessionModelTests {
         #expect(!model.pending.contains { $0.commandID == early.commandID })
     }
 
+    @Test func anInstructionCancelledInTheQueueComesBackToAnEmptyComposer() throws {
+        let model = SessionModel(summary: try summary(lastSeq: 0))
+        var seq: Int64 = 0
+        func say(_ id: String, _ state: String) throws {
+            seq += 1
+            try model.apply(event(seq, at: seq, #""kind":"prompt.state","command_id":"\#(id)",\#(state)"#), live: true)
+        }
+        func queued(_ text: String) throws -> String {
+            let attempt = model.promptAttempt(text: text, attachments: [])
+            model.promptHanded(attempt)
+            model.promptSettled(attempt)
+            try say(attempt.commandID, #""state":"queued","position":1"#)
+            #expect(model.pending.last?.isQueued == true)
+            return attempt.commandID
+        }
+        let cancelled = #""state":"discarded","reason":"cancelled","detail":{"code":"cancelled"}"#
+        // From here: its words are there again, and no row or notice is left.
+        var id = try queued("go on")
+        model.cancelBegan(id)
+        #expect(model.cancelling == [id])
+        try say(id, cancelled)
+        model.cancelAnswered(id)
+        #expect(model.cancelling.isEmpty && model.pending.isEmpty && model.items.isEmpty)
+        #expect(model.draft == "go on")
+        // Something is written there: it stays.
+        model.draft = "something else"
+        id = try queued("and this")
+        model.cancelBegan(id)
+        try say(id, cancelled)
+        #expect(model.draft == "something else" && model.pending.isEmpty && model.items.isEmpty)
+        // From another device: it goes.
+        model.draft = ""
+        try say(queued("that too"), cancelled)
+        #expect(model.draft == "" && model.pending.isEmpty && model.items.isEmpty)
+        // Sent before the app was started again.
+        try say("c9", #""state":"queued","position":1,"text":"look""#)
+        model.cancelBegan("c9")
+        try say("c9", cancelled)
+        #expect(model.draft == "look")
+        // Before the answer to its sending: the composer still has it, and keeps it.
+        model.draft = "right away"
+        let early = model.promptAttempt(text: "right away", attachments: [])
+        model.promptHanded(early)
+        try say(early.commandID, #""state":"queued","position":1"#)
+        model.cancelBegan(early.commandID)
+        try say(early.commandID, cancelled)
+        #expect(model.draft == "right away" && model.dropped(early.commandID))
+        // A slash command is sent with less space than was written.
+        model.draft = "/review  42"
+        let slash = model.promptAttempt(text: "/review 42", attachments: [])
+        model.promptHanded(slash, draft: "/review  42")
+        try say(slash.commandID, #""state":"queued","position":1"#)
+        model.cancelBegan(slash.commandID)
+        try say(slash.commandID, cancelled)
+        #expect(model.draft == "/review  42" && model.dropped(slash.commandID))
+        // The Mac has it masked, and this device as it was written.
+        model.draft = ""
+        try say("c10", #""state":"queued","position":1,"text":"the key is …","partial":true"#)
+        model.handed("c10", "the key is k1", attachments: [])
+        model.cancelBegan("c10")
+        try say("c10", cancelled)
+        #expect(model.draft == "the key is k1")
+        // The first of a full queue, after more were refused.
+        model.draft = ""
+        let first = model.promptAttempt(text: "first of many", attachments: [])
+        for n in 0..<120 {
+            let attempt = n == 0 ? first : model.promptAttempt(text: "one of many \(n)", attachments: [])
+            model.promptHanded(attempt)
+            model.promptSettled(attempt)
+            if n < 50 {
+                try say(attempt.commandID, #""state":"queued","position":\#(n + 1),"text":"…","partial":true"#)
+            } else {
+                model.promptRefused(attempt)
+            }
+        }
+        model.cancelBegan(first.commandID)
+        try say(first.commandID, cancelled)
+        #expect(model.draft == "first of many")
+        // Discarded for another reason since: its row says why.
+        model.draft = ""
+        id = try queued("last")
+        model.cancelBegan(id)
+        try say(id, #""state":"discarded","reason":"stopped""#)
+        #expect(model.draft == "" && model.items.last?.id == "failed-\(id)")
+    }
+
     @Test func anInstructionDiscardedAfterItsAnswerWasLostCanBeSentAgain() throws {
         let model = SessionModel(summary: try summary(lastSeq: 0))
         let lost = model.promptAttempt(text: "go on", attachments: [])

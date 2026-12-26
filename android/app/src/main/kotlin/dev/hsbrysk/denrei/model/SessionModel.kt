@@ -150,7 +150,7 @@ class SessionModel(summary: SessionSummary, val host: HostConnection? = null) {
     private var resent: Pair<String, Int>? = null
     private val refused = Latest(32)
 
-    private class Handed(val id: String, val text: String, val attachments: List<String>)
+    private class Handed(val id: String, val text: String, val draft: String, val attachments: List<String>)
 
     /** What was handed over, for the composer to have back if the Mac drops it. */
     private val handed = ArrayDeque<Handed>()
@@ -301,9 +301,10 @@ class SessionModel(summary: SessionSummary, val host: HostConnection? = null) {
 
     /**
      * Handed to the channel. Until it is delivered, it shows at the end of the timeline; its text is
-     * kept a while, for the composer to have it back if the Mac drops it.
+     * kept a while, for the composer to have it back if the Mac drops it. [draft] is the composer's text,
+     * of which a slash command's is made.
      */
-    fun handedOver(attempt: PromptAttempt) {
+    fun handedOver(attempt: PromptAttempt, draft: String = attempt.text) {
         val id = attempt.commandId
         left = left.filter { it.commandId != id }
         if (pending.any { it.commandId == id }) {
@@ -312,17 +313,17 @@ class SessionModel(summary: SessionSummary, val host: HostConnection? = null) {
         } else if (id !in deliveries && items.none { it.commandId == id }) {
             val failed = resent?.takeIf { it.first == attempt.text }?.second ?: 0
             resent = null
-            // As many as a queue can hold.
+            // A queue holds 50, and more may be on their way.
             pending = (
                 pending + PendingPrompt(id, attempt.text, attempt.attachments.size, Delivery.Sending, attempt.command, failed)
-                ).takeLast(50)
+                ).takeLast(64)
         }
-        keep(Handed(id, attempt.text, attempt.attachments))
+        keep(Handed(id, attempt.text, draft, attempt.attachments))
     }
 
     /** The instruction a launch was sent with, which wasn't delivered: kept as those sent from the composer. */
     fun handedOver(commandId: String, text: String, attachments: List<String>) {
-        if (text.isEmpty() && attachments.isEmpty() || !keep(Handed(commandId, text, attachments))) return
+        if (text.isEmpty() && attachments.isEmpty() || !keep(Handed(commandId, text, text, attachments))) return
         if (pending.none { it.commandId == commandId }) {
             pending = pending + PendingPrompt(commandId, text, attachments.size, Delivery.Sending)
         }
@@ -331,7 +332,8 @@ class SessionModel(summary: SessionSummary, val host: HostConnection? = null) {
     private fun keep(one: Handed): Boolean {
         if (handed.any { it.id == one.id }) return false
         handed.addLast(one)
-        if (handed.size > 32) handed.removeFirst()
+        // Those still waiting stay longest: their words may be asked for.
+        if (handed.size > 64) handed.remove(handed.find { old -> pending.none { it.commandId == old.id } } ?: handed.first())
         return true
     }
 
@@ -355,6 +357,42 @@ class SessionModel(summary: SessionSummary, val host: HostConnection? = null) {
         left = left + Left(attempt.commandId, draft, images)
         deliver(attempt.commandId, Delivery.Unconfirmed) { it == Delivery.Sending }
         return true
+    }
+
+    /** The Mac can take an instruction out of its queue. */
+    var cancelsPrompts by mutableStateOf(false)
+
+    /** The instructions Cancel was tapped for, while the Mac hasn't answered. */
+    var cancelling by mutableStateOf(setOf<String>())
+        private set
+
+    /** Those cancelled from here, whose words come back. */
+    private val cancelledHere = mutableSetOf<String>()
+
+    fun cancelBegan(commandId: String) {
+        cancelling += commandId
+        cancelledHere += commandId
+    }
+
+    fun cancelAnswered(commandId: String) {
+        cancelling -= commandId
+    }
+
+    /**
+     * The Mac took it out of its queue. Cancelled from here, it is in the composer again, with its
+     * images, unless something else was written there meanwhile.
+     */
+    private fun cancelled(commandId: String) {
+        val sent = handed.find { it.id == commandId }
+        if (sent != null) handed.remove(sent)
+        val prompt = pending.find { it.commandId == commandId }
+        if (!cancelledHere.remove(commandId) || prompt == null || sent == null && prompt.partial) return
+        // Still there as it was sent, when this comes before the answer to its sending: it stays.
+        val left = sent != null && draft == sent.draft && images.uploadedIds == sent.attachments
+        if (!left && (draft.isNotBlank() || !images.isEmpty)) return
+        if (!left) draft = sent?.draft ?: prompt.text
+        dropped += commandId
+        if (sent != null && sent.attachments.isNotEmpty() && images.putBack(sent.attachments, host)) imagesBack += commandId
     }
 
     /** The Mac dropped it: its words went back into the composer. */
@@ -711,6 +749,8 @@ class SessionModel(summary: SessionSummary, val host: HostConnection? = null) {
         if (over) commandOver(command, "compact")?.let(::giveBack)
         // Not known any more, after the app was started again: a failed row has the words and says
         // how many images it had.
+        val cancelled = body.state == "discarded" && body.reason?.code == "cancelled"
+        if (cancelled) cancelled(command)
         val words = handed.find { it.id == command }
         val back = words != null && comesBack(command, body.state, body.reason)
         if (back) {
@@ -738,7 +778,7 @@ class SessionModel(summary: SessionSummary, val host: HostConnection? = null) {
             } else if (prompt != null) {
                 // Handed to the agent (its own row comes next), or dropped.
                 pending = pending - prompt
-                if (delivery == Delivery.NotDelivered && !back && command !in refused) {
+                if (delivery == Delivery.NotDelivered && !back && !cancelled && command !in refused) {
                     // Its row stays where it was sent, with why.
                     val failed = FailedPrompt(body.reason?.let(::why), prompt.failures + 1, prompt.images, prompt.partial)
                     failures.keep(failureOrder, command, failed)
@@ -751,7 +791,7 @@ class SessionModel(summary: SessionSummary, val host: HostConnection? = null) {
         seen(command, !back && (kept || !over))
         // `sent` and `delivered` come right before the instruction's own row.
         val quiet = kept || command in refused || body.state == "sent" || body.state == "delivered" ||
-            shown && (body.state == "queued" || body.state == "unknown") || back && body.state == "discarded"
+            shown && (body.state == "queued" || body.state == "unknown" || cancelled) || back && body.state == "discarded"
         if (!quiet) note(id, describe(body), if (body.state == "rejected") Level.WARN else Level.INFO, at)
     }
 

@@ -517,6 +517,27 @@ module lifecycle_test {
       .expect(ok and instrState(1) == Discarded and sess(st, "s1").queue == List(3)
               and st.launches.get(1).state == Cancelled and instrState(2) == Discarded)
 
+  // One queued instruction is cancelled, by another device than sent it: the next
+  // one is delivered in its place.
+  run cancelTest =
+    onAndWaitingTest
+      .then(send("d1", Prompt, false, V))       // 1
+      .then(send("d1", Prompt, false, V))       // 2
+      .then(receiveChannel("d1")).then(receiveChannel("d1"))
+      .then(cancelNamed("d2", "s1", 1))
+      .expect(ok and instrState(1) == Discarded and sess(st, "s1").queue == List(2))
+      .then(deliver("s1"))
+      .expect(ok and instrState(1) == Discarded and instrState(2) == Delivered)
+
+  // Delivered already: there is nothing to cancel.
+  run cancelDeliveredTest =
+    onAndWaitingTest
+      .then(send("d1", Prompt, false, V))       // 1
+      .then(receiveChannel("d1"))
+      .then(deliver("s1"))
+      .then(cancelNamed("d1", "s1", 1))
+      .fail()
+
   // What was delivered before its device was revoked stands.
   run revokeDeliveredTest =
     onAndWaitingTest

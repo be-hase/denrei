@@ -71,7 +71,9 @@ struct SessionView: View {
                     // This device's instructions on their way.
                     ForEach(session.pending) { prompt in
                         UserBubble(text: prompt.text, origin: .device, delivery: prompt.delivery, images: prompt.images,
-                                   command: prompt.command, agent: session.summary.agent)
+                                   command: prompt.command, agent: session.summary.agent,
+                                   canCancel: host.state == .online && !session.cancelling.contains(prompt.commandID),
+                                   cancel: session.cancelsPrompts && prompt.isQueued ? { cancel(prompt) } : nil)
                             .id(prompt.id)
                     }
                     Color.clear.frame(height: 0).id(Self.end)
@@ -585,6 +587,21 @@ struct SessionView: View {
         voice.cancel()
     }
 
+    /// Takes an instruction that waits out of the Mac's queue. Handed to the agent just before, it
+    /// stands, which its row shows.
+    private func cancel(_ prompt: PendingPrompt) {
+        session.cancelBegan(prompt.commandID)
+        Task {
+            defer { session.cancelAnswered(prompt.commandID) }
+            do {
+                try await host.send(.promptCancel(session: session.id, prompt: prompt.commandID))
+            } catch let failed as HostConnection.CommandFailed where failed.code == "not_found" {
+            } catch {
+                self.error = error.userText
+            }
+        }
+    }
+
     private func decide(_ approval: Event.ApprovalRequest, _ decision: Decision, _ reason: String?) async -> Bool {
         guard !lock.locked, await AppLock.confirmApproval(), !lock.locked else { return false }
         // Authentication takes a while: the connection may have dropped and come back, with
@@ -973,6 +990,9 @@ private struct UserBubble: View {
     var failure: FailedPrompt?
     var canResend = false
     var resend: () -> Void = {}
+    var canCancel = false
+    /// It waits in the queue, from which the Mac can take it.
+    var cancel: (() -> Void)?
     @State private var why = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -1021,24 +1041,37 @@ private struct UserBubble: View {
                 // and the app doesn't tell this device's from another's.
                 let fromMac = origin == .pc
                 let withImages = images > 0 || (failure?.images ?? 0) > 0
-                caption {
-                    if withImages {
-                        Label("With images", systemImage: "photo").labelStyle(.titleAndIcon)
-                        if !large, fromMac || mark != nil { Text(verbatim: "·").accessibilityHidden(true) }
+                // The button beside what it is about, apart from it for VoiceOver.
+                let row = large
+                    ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 0)) : AnyLayout(HStackLayout(spacing: 10))
+                row {
+                    caption {
+                        if withImages {
+                            Label("With images", systemImage: "photo").labelStyle(.titleAndIcon)
+                            if !large, fromMac || mark != nil { Text(verbatim: "·").accessibilityHidden(true) }
+                        }
+                        if fromMac { Text("Mac") }
+                        if let mark {
+                            if !large, fromMac { Text(verbatim: "·").accessibilityHidden(true) }
+                            Label(failure.map { $0.count > 1 ? String(localized: "Not delivered · \($0.count) times") : mark.text }
+                                      ?? mark.text,
+                                  systemImage: mark.symbol)
+                                .labelStyle(.titleAndIcon)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .foregroundStyle(mark.style)
+                        }
                     }
-                    if fromMac { Text("Mac") }
-                    if let mark {
-                        if !large, fromMac { Text(verbatim: "·").accessibilityHidden(true) }
-                        Label(failure.map { $0.count > 1 ? String(localized: "Not delivered · \($0.count) times") : mark.text }
-                                  ?? mark.text,
-                              systemImage: mark.symbol)
-                            .labelStyle(.titleAndIcon)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .foregroundStyle(mark.style)
+                    .font(.caption2).foregroundStyle(.secondary)
+                    .accessibilityElement(children: .combine)
+                    if let cancel {
+                        Button(action: cancel) { Text("Cancel").frame(minWidth: 44, minHeight: 44, alignment: .trailing) }
+                            .font(.caption.weight(.semibold))
+                            .buttonStyle(.borderless)
+                            .disabled(!canCancel)
+                            // Its touch area reaches past the line.
+                            .padding(.vertical, -14)
                     }
                 }
-                .font(.caption2).foregroundStyle(.secondary)
-                .accessibilityElement(children: .combine)
                 if let failure {
                     let buttons = large
                         ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 0)) : AnyLayout(HStackLayout(spacing: 12))

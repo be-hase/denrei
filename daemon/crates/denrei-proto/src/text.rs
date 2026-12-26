@@ -194,6 +194,7 @@ fixed! {
     task_of_mac = "it was started at the Mac, or may have been";
     task_unread = "its output can't be read now";
     schedule_gone = "it isn't scheduled any more";
+    not_queued = "this instruction isn't waiting any more";
     schedule_cancelling = "cancelling it";
     schedule_not_cancelled = "Claude Code didn't cancel what it scheduled";
     schedule_after_turn = "it is cancelled when this turn ends";

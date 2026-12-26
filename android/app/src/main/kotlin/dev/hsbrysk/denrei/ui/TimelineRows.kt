@@ -150,6 +150,9 @@ fun UserBubble(
     /** Only the latest instruction says that it was delivered. */
     latest: Boolean = true,
     failure: FailedPrompt? = null,
+    canCancel: Boolean = false,
+    /** It waits in the queue, from which the Mac can take it. */
+    cancel: (() -> Unit)? = null,
     canResend: Boolean = false,
     resend: () -> Unit = {},
 ) = Column(Modifier.fillMaxWidth().padding(start = 40.dp), Arrangement.spacedBy(4.dp), Alignment.End) {
@@ -173,24 +176,27 @@ fun UserBubble(
     val mark = delivery?.takeIf { latest || it != Delivery.Delivered && it != Delivery.Sent }
     val withImages = images > 0 || (failure?.images ?: 0) > 0
     if (withImages || !fromDevice || mark != null) {
-        Row(Modifier.semantics(true) {}, Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
-            if (withImages) {
-                Icon(Icons.Outlined.Image, null, Modifier.size(14.dp), MaterialTheme.colorScheme.onSurfaceVariant)
-                Caption(tr("With images"))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f, false).semantics(true) {}, Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+                if (withImages) {
+                    Icon(Icons.Outlined.Image, null, Modifier.size(14.dp), MaterialTheme.colorScheme.onSurfaceVariant)
+                    Caption(tr("With images"))
+                }
+                // Nearly all come from a device: only the others say where from.
+                if (!fromDevice) Caption("Mac")
+                if (mark != null) {
+                    val times = failure?.count ?: 1
+                    Caption(
+                        if (times > 1) tr("Not delivered · %lld times", times) else mark.text,
+                        when (mark) {
+                            Delivery.Unconfirmed -> signals.warning
+                            Delivery.NotDelivered -> signals.bad
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                }
             }
-            // Nearly all come from a device: only the others say where from.
-            if (!fromDevice) Caption("Mac")
-            if (mark != null) {
-                val times = failure?.count ?: 1
-                Caption(
-                    if (times > 1) tr("Not delivered · %lld times", times) else mark.text,
-                    when (mark) {
-                        Delivery.Unconfirmed -> signals.warning
-                        Delivery.NotDelivered -> signals.bad
-                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                )
-            }
+            if (cancel != null) SmallButton(tr("Cancel"), canCancel, onClick = cancel)
         }
     }
     if (failure != null) {

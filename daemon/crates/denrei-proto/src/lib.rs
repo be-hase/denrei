@@ -293,6 +293,10 @@ pub struct HostInfo {
     /// Absent: false.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub side_chat: Option<bool>,
+    /// True: an instruction that waits in the queue can be cancelled (`prompt.cancel`). Absent:
+    /// false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_cancel: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1170,6 +1174,13 @@ pub enum CommandOp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         command: Option<PromptCommand>,
     },
+    /// Takes instruction `prompt` out of the queue of session `s`, if it still waits there.
+    #[serde(rename = "prompt.cancel")]
+    PromptCancel {
+        s: String,
+        /// The `command_id` of its `prompt.send` (or `launch.start`).
+        prompt: String,
+    },
     #[serde(rename = "approval.decide")]
     ApprovalDecide {
         s: String,
@@ -1415,6 +1426,7 @@ impl CommandOp {
     /// answers it `unsupported` (docs/spec/05-protocol.md#versions-and-compatibility).
     pub const NAMES: &'static [&'static str] = &[
         "prompt.send",
+        "prompt.cancel",
         "approval.decide",
         "turn.stop",
         "session.rc_off",

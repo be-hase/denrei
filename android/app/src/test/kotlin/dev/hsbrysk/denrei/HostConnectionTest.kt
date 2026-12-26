@@ -198,6 +198,92 @@ class HostConnectionTest {
     }
 
     @Test
+    fun `an instruction cancelled in the queue comes back to an empty composer`() {
+        host.welcome(summary("a"))
+        val session = host.sessions.getValue("a")
+        fun say(id: String, state: String) = event("a", """"kind":"prompt.state","command_id":"$id",$state""")
+        fun queued(text: String) = session.attempt(text, emptyList()).also {
+            session.handedOver(it)
+            session.settled(it)
+            say(it.commandId, """"state":"queued","position":1""")
+        }.commandId
+        val cancelled = """"state":"discarded","reason":"cancelled","detail":{"code":"cancelled"}"""
+        // From here: its words are there again, and no row or notice is left.
+        var id = queued("go on")
+        session.cancelBegan(id)
+        assertEquals(setOf(id), session.cancelling)
+        say(id, cancelled)
+        session.cancelAnswered(id)
+        assertTrue(session.cancelling.isEmpty() && session.pending.isEmpty() && session.items.isEmpty())
+        assertEquals("go on", session.draft)
+        // Something is written there: it stays.
+        session.draft = "something else"
+        id = queued("and this")
+        session.cancelBegan(id)
+        say(id, cancelled)
+        assertEquals("something else", session.draft)
+        assertTrue(session.pending.isEmpty() && session.items.isEmpty())
+        // From another device: it goes.
+        session.draft = ""
+        say(queued("that too"), cancelled)
+        assertEquals("", session.draft)
+        assertTrue(session.pending.isEmpty() && session.items.isEmpty())
+        // Sent before the app was started again.
+        say("c9", """"state":"queued","position":1,"text":"look"""")
+        session.cancelBegan("c9")
+        say("c9", cancelled)
+        assertEquals("look", session.draft)
+        // Before the answer to its sending: the composer still has it, and keeps it.
+        session.draft = "right away"
+        val early = session.attempt("right away", emptyList())
+        session.handedOver(early)
+        say(early.commandId, """"state":"queued","position":1""")
+        session.cancelBegan(early.commandId)
+        say(early.commandId, cancelled)
+        assertEquals("right away", session.draft)
+        assertTrue(session.wasDropped(early.commandId))
+        // A slash command is sent with less space than was written.
+        session.draft = "/review  42"
+        val slash = session.attempt("/review 42", emptyList())
+        session.handedOver(slash, "/review  42")
+        say(slash.commandId, """"state":"queued","position":1""")
+        session.cancelBegan(slash.commandId)
+        say(slash.commandId, cancelled)
+        assertEquals("/review  42", session.draft)
+        assertTrue(session.wasDropped(slash.commandId))
+        // The Mac has it masked, and this device as it was written.
+        session.draft = ""
+        say("c10", """"state":"queued","position":1,"text":"the key is …","partial":true""")
+        session.handedOver("c10", "the key is k1", emptyList())
+        session.cancelBegan("c10")
+        say("c10", cancelled)
+        assertEquals("the key is k1", session.draft)
+        // The first of a full queue, after more were refused.
+        session.draft = ""
+        val first = session.attempt("first of many", emptyList())
+        repeat(120) { n ->
+            val attempt = if (n == 0) first else session.attempt("one of many $n", emptyList())
+            session.handedOver(attempt)
+            session.settled(attempt)
+            if (n < 50) {
+                say(attempt.commandId, """"state":"queued","position":${n + 1},"text":"…","partial":true""")
+            } else {
+                session.refused(attempt)
+            }
+        }
+        session.cancelBegan(first.commandId)
+        say(first.commandId, cancelled)
+        assertEquals("first of many", session.draft)
+        // Discarded for another reason since: its row says why.
+        session.draft = ""
+        id = queued("last")
+        session.cancelBegan(id)
+        say(id, """"state":"discarded","reason":"stopped"""")
+        assertEquals("", session.draft)
+        assertEquals("failed-$id", session.items.last().id)
+    }
+
+    @Test
     fun `what an earlier pairing's link says is not heard`() {
         host.earlierLinks = 4
         assertFalse(host.hears(4))

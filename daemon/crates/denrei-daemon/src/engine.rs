@@ -3143,41 +3143,66 @@ impl Engine {
     pub(super) fn discard_queued_from(&mut self, owner: &str, reason: Text) {
         let ids: Vec<String> = self.sessions.keys().cloned().collect();
         for sid in ids {
-            let s = self.sessions.get_mut(&sid).expect("listed");
-            if !s.queue.iter().any(|p| p.owner == owner) {
-                continue;
-            }
-            let (dropped, kept): (Vec<PromptRec>, Vec<PromptRec>) =
-                s.queue.drain(..).partition(|p| p.owner == owner);
-            s.queue = kept.into();
-            for p in &dropped {
-                s.bound.remove(&p.command_id);
-            }
-            if let Some(w) = s.waiter.as_mut()
-                && dropped
-                    .iter()
-                    .any(|p| w.delivering.as_deref() == Some(p.command_id.as_str()))
-            {
-                w.delivering = None;
-            }
-            self.dirty.insert(sid.clone());
-            for p in dropped {
-                self.ops.push(StoreOp::Prompt(PromptRec {
-                    state: PromptRowState::Discarded,
-                    ..p.clone()
-                }));
-                self.emit(
-                    &sid,
-                    EventBody::prompt_state(
-                        p.command_id,
-                        PromptState::Discarded,
-                        Some(reason.clone()),
-                        None,
-                    ),
-                );
-            }
-            self.positions_changed(&sid);
+            self.discard_queued(&sid, |p| p.owner == owner, &reason);
         }
+    }
+
+    /// `prompt.cancel`: takes instruction `prompt` out of the queue, whichever device sent it,
+    /// as a stop from any device discards them all. One being handed to a driver isn't
+    /// delivered, as with a revocation.
+    fn cancel_prompt(&mut self, id: &str, sid: &str, prompt: &str) -> CommandResult {
+        if !self.sessions.contains_key(sid) {
+            return CommandResult::err(id, "no_session", Text::unknown_session());
+        }
+        if !self.discard_queued(sid, |p| p.command_id == prompt, &Text::cancelled()) {
+            return CommandResult::err(id, "not_found", Text::not_queued());
+        }
+        CommandResult::ok(id, Some(Text::cancelled()))
+    }
+
+    /// Discards the queued instructions of the session that `which` names. False with none.
+    fn discard_queued(
+        &mut self,
+        sid: &str,
+        which: impl Fn(&PromptRec) -> bool,
+        reason: &Text,
+    ) -> bool {
+        let Some(s) = self.sessions.get_mut(sid) else {
+            return false;
+        };
+        if !s.queue.iter().any(&which) {
+            return false;
+        }
+        let (dropped, kept): (Vec<PromptRec>, Vec<PromptRec>) = s.queue.drain(..).partition(&which);
+        s.queue = kept.into();
+        for p in &dropped {
+            s.bound.remove(&p.command_id);
+        }
+        if let Some(w) = s.waiter.as_mut()
+            && dropped
+                .iter()
+                .any(|p| w.delivering.as_deref() == Some(p.command_id.as_str()))
+        {
+            w.delivering = None;
+        }
+        self.dirty.insert(sid.to_owned());
+        for p in dropped {
+            self.ops.push(StoreOp::Prompt(PromptRec {
+                state: PromptRowState::Discarded,
+                ..p.clone()
+            }));
+            self.emit(
+                sid,
+                EventBody::prompt_state(
+                    p.command_id,
+                    PromptState::Discarded,
+                    Some(reason.clone()),
+                    None,
+                ),
+            );
+        }
+        self.positions_changed(sid);
+        true
     }
 
     fn positions_changed(&mut self, sid: &str) {
@@ -3712,6 +3737,7 @@ impl Engine {
             CommandOp::SessionCommand { s: sid, name, args } => {
                 self.session_command(device, device_id, cmd, sid, name, args.as_deref())
             }
+            CommandOp::PromptCancel { s: sid, prompt } => self.cancel_prompt(id, sid, prompt),
             CommandOp::SideAsk { .. }
             | CommandOp::SideCancel { .. }
             | CommandOp::SideClear { .. } => self.side_command(cmd),
@@ -4271,6 +4297,7 @@ impl Engine {
                     .map(crate::local::lan::own_addresses)
                     .unwrap_or_default(),
                 side_chat: Some(true),
+                prompt_cancel: Some(true),
             },
             clock: now_ms(),
             sessions,

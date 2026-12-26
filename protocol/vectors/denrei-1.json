@@ -786,6 +786,15 @@
       "t": "event",
       "text": "Claude Code couldn't restart with the new settings (exit status 1). The session was stopped and rc is off; continue it at the Mac with claude attach b3372839."
     },
+    "prompt_cancel": {
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "id": "7",
+      "op": "prompt.cancel",
+      "prompt": "0193b2c4-0000-7000-8000-000000000005",
+      "s": "codex:019b2c4d-0000-7000-8000-000000000002",
+      "sent_at": 1765700000123,
+      "t": "cmd"
+    },
     "prompt_delivered": {
       "at": 1765700000500,
       "command_id": "0193b2c4-0000-7000-8000-000000000001",
@@ -1470,6 +1479,7 @@
       "clock": 1765700000456,
       "host": {
         "name": "my-mac",
+        "prompt_cancel": true,
         "side_chat": true,
         "version": "0.1.0"
       },
@@ -2625,6 +2635,12 @@
         "code": "schedule_gone"
       },
       "english": "it isn't scheduled any more"
+    },
+    {
+      "detail": {
+        "code": "not_queued"
+      },
+      "english": "this instruction isn't waiting any more"
     },
     {
       "detail": {

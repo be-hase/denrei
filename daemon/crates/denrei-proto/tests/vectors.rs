@@ -977,6 +977,7 @@ fn message_vectors() -> Value {
                 hub: None,
                 addrs: Vec::new(),
                 side_chat: Some(true),
+                prompt_cancel: Some(true),
             },
             clock: 1_765_700_000_456,
             sessions: vec![],
@@ -998,6 +999,7 @@ fn message_vectors() -> Value {
                 hub: None,
                 addrs: Vec::new(),
                 side_chat: None,
+                prompt_cancel: None,
             },
             clock: 1_765_700_000_456,
             sessions: vec![],
@@ -1620,6 +1622,10 @@ fn message_vectors() -> Value {
             }),
         }),
         // A Codex skill: its text, for a daemon that ignores `command`, is `$name args`.
+        "prompt_cancel": cmd(CommandOp::PromptCancel {
+            s: "codex:019b2c4d-0000-7000-8000-000000000002".into(),
+            prompt: "0193b2c4-0000-7000-8000-000000000005".into(),
+        }),
         "prompt_send_command_codex": cmd(CommandOp::PromptSend {
             s: "codex:019b2c4d-0000-7000-8000-000000000002".into(),
             text: PromptCommand {
