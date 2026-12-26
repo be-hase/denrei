@@ -7,6 +7,20 @@
     <language>en</language>
     <sparkle:bundleIdentifier>io.github.be-hase.denrei.mac</sparkle:bundleIdentifier>
     <item>
+      <title>denrei for Mac 0.2.9</title>
+      <pubDate>Sat, 26 Dec 2026 01:51:37 GMT</pubDate>
+      <sparkle:version>15</sparkle:version>
+      <sparkle:shortVersionString>0.2.9</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/be-hase/denrei/releases/tag/v0.2.9</sparkle:fullReleaseNotesLink>
+      <description sparkle:format="markdown"><![CDATA[
+## Changes
+
+- **The menu and windows say "devices", not "iPhone".** An Android phone can be paired with this Mac too, so the conversations in the menu are "Conversations from your devices", and the pairing window and the questions denrei for Mac asks speak of devices.
+]]></description>
+      <enclosure url="https://github.com/be-hase/denrei/releases/download/v0.2.9/denrei-mac-0.2.9.zip" length="18840255" type="application/octet-stream" sparkle:edSignature="rfVti4XJidwRwQe3HUcKvPuz+GHBIJ4SXDLEvJ8a69r9TC6S0RWLUjXcdFu94UcLgzzPlhNGRTsLxRpENd/ECg=="/>
+    </item>
+    <item>
       <title>denrei for Mac 0.2.8</title>
       <pubDate>Fri, 25 Dec 2026 17:11:09 GMT</pubDate>
       <sparkle:version>14</sparkle:version>
