@@ -46,6 +46,9 @@ final class Screens: XCTestCase {
         for _ in 0..<12 where !(edit.exists && edit.isHittable) { app.swipeDown(velocity: .slow) }
         edit.tap()
         sleep(1)
+        // From the turn's first tool to the diff, which opening them moved up.
+        for _ in 0..<12 where !fold.isHittable { app.swipeDown(velocity: .slow) }
+        sleep(1)
         try check(app, "05-session-tools-diff")
         let full = app.buttons[japanese ? "全画面" : "Full Screen"].firstMatch
         if full.waitForExistence(timeout: 3) {
