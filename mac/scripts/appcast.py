@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reads and writes the appcast of denrei for Mac (site/appcast.xml), the feed Sparkle checks
+"""Reads and writes the appcast of Denrei for Mac (site/appcast.xml), the feed Sparkle checks
 for updates. Run by mac/scripts/publish.sh and mac/scripts/release.sh.
 
   appcast.py newest <appcast>            the newest item's build number (nothing when none)
@@ -31,9 +31,9 @@ import xml.etree.ElementTree as ET
 SPARKLE = "http://www.andymatuschak.org/xml-namespaces/sparkle"
 MINIMUM_SYSTEM_VERSION = "26.0"
 CHANNEL = {
-    "title": "denrei for Mac",
+    "title": "Denrei for Mac",
     "link": "https://denrei.hsbrysk.dev/",
-    "description": "Updates of denrei for Mac",
+    "description": "Updates of Denrei for Mac",
     "language": "en",
 }
 ITEM_FIELDS = ["title", "pubDate", "version", "shortVersionString", "minimumSystemVersion",
@@ -166,7 +166,7 @@ def add(args):
         raise Failure(f"the build number {args.build!r} isn't a whole number")
     notes = open(args.notes, encoding="utf-8").read().strip()
     item = {
-        "title": f"denrei for Mac {args.version}",
+        "title": f"Denrei for Mac {args.version}",
         "pubDate": email.utils.formatdate(usegmt=True),
         "version": args.build,
         "shortVersionString": args.version,

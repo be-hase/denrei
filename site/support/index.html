@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Support · denrei</title>
-<meta name="description" content="Get help with denrei: reporting a problem, common questions and troubleshooting, going back and forth between the Mac and the iPhone, and reporting a security issue privately.">
+<title>Support · Denrei</title>
+<meta name="description" content="Get help with Denrei: reporting a problem, common questions and troubleshooting, going back and forth between the Mac and the iPhone, and reporting a security issue privately.">
 <link rel="canonical" href="https://denrei.hsbrysk.dev/support/">
 <link rel="alternate" hreflang="en" href="https://denrei.hsbrysk.dev/support/">
 <link rel="alternate" hreflang="ja" href="https://denrei.hsbrysk.dev/ja/support/">
@@ -18,7 +18,7 @@
 <a class="skip" href="#main">Skip to content</a>
 <header class="site-header">
   <div class="wrap">
-    <a class="brand" href="../"><img src="../assets/icon.svg" alt="" width="28" height="28">denrei</a>
+    <a class="brand" href="../"><img src="../assets/icon.svg" alt="" width="28" height="28">Denrei</a>
     <nav class="site-nav" aria-label="Site">
       <a href="../privacy/">Privacy</a>
       <a href="./" aria-current="page">Support</a>
@@ -30,20 +30,20 @@
 
 <main id="main" class="wrap">
   <h1>Support</h1>
-  <p class="lead">Help with the denrei app and denrei for Mac.</p>
+  <p class="lead">Help with the Denrei app and Denrei for Mac.</p>
 
   <ol class="toc">
     <li><a href="#help">Getting help</a></li>
     <li><a href="#faq">Questions and troubleshooting</a></li>
     <li><a href="#mac-and-iphone">Between your Mac and your iPhone</a></li>
-    <li><a href="#from-0-1-4">Coming from denrei for Mac 0.1.4</a></li>
+    <li><a href="#from-0-1-4">Coming from Denrei for Mac 0.1.4</a></li>
     <li><a href="#security">Reporting a security issue</a></li>
   </ol>
 
   <h2 id="help">Getting help</h2>
   <p>Questions, problems and ideas go to <a href="https://github.com/be-hase/denrei/issues">GitHub Issues</a>. Search there first: someone may have asked already. You can write in English or Japanese. A good report says:</p>
   <ul>
-    <li>The versions: the iOS app (in its Settings), denrei for Mac, iOS or iPadOS, macOS, and Claude Code or Codex.</li>
+    <li>The versions: the iOS app (in its Settings), Denrei for Mac, iOS or iPadOS, macOS, and Claude Code or Codex.</li>
     <li>The output of <code>denrei doctor</code> in a terminal on the Mac, and what the menu bar says.</li>
     <li>How the iPhone and the Mac were connected: on the same network, over the internet, or through a hub.</li>
     <li>What you did, what you expected, and what happened instead, with the exact text of any error.</li>
@@ -58,7 +58,7 @@
   <dl class="faq">
     <dt>The app can't reach my Mac.</dt>
     <dd>
-      <p>The Mac must be awake, with denrei for Mac running. On the same network (your iPhone's Personal Hotspot, or a shared Wi-Fi), the app usually connects within a second, if the network doesn't isolate its clients. Otherwise the app asks the Mac to connect over the internet, which usually takes a few seconds.</p>
+      <p>The Mac must be awake, with Denrei for Mac running. On the same network (your iPhone's Personal Hotspot, or a shared Wi-Fi), the app usually connects within a second, if the network doesn't isolate its clients. Otherwise the app asks the Mac to connect over the internet, which usually takes a few seconds.</p>
       <p>Over the internet, a connection fails when both networks block direct connections (some office and public networks, and some mobile carriers), or when the Mac isn't reachable (asleep, offline, or its app not running). A Mac set to the local network only is reached from away only through another of your Macs on its network that you made a hub. The app tells you which. The gateway relays only a few sealed requests, such as the ones that set a connection up, never the conversation: when direct connections are blocked, join the Mac to your iPhone's Personal Hotspot instead.</p>
     </dd>
 
@@ -68,39 +68,39 @@
     </dd>
 
     <dt>The app says that Claude Code or Codex is too old.</dt>
-    <dd><p>denrei needs Claude Code 2.1.354 or later, and Codex 0.179.0 or later. Update the agent on the Mac, then try again.</p></dd>
+    <dd><p>Denrei needs Claude Code 2.1.354 or later, and Codex 0.179.0 or later. Update the agent on the Mac, then try again.</p></dd>
 
     <dt>The app says that too many sessions are running.</dt>
-    <dd><p>Up to 20 sessions started or resumed from your devices can be open at once, unless you set another limit in denrei's configuration file. End one in the app: its conversation stays, and you can resume it later.</p></dd>
+    <dd><p>Up to 20 sessions started or resumed from your devices can be open at once, unless you set another limit in Denrei's configuration file. End one in the app: its conversation stays, and you can resume it later.</p></dd>
 
-    <dt>A command says “no answer from the denrei daemon”.</dt>
-    <dd><p>The daemon isn't running, or didn't answer. Open denrei for Mac, which runs the daemon. If it keeps happening, run <code>denrei doctor</code>.</p></dd>
+    <dt>A command says “no answer from the Denrei daemon”.</dt>
+    <dd><p>The daemon isn't running, or didn't answer. Open Denrei for Mac, which runs the daemon. If it keeps happening, run <code>denrei doctor</code>.</p></dd>
 
     <dt>Pairing ended with “Cancelled” or “The pairing timed out”.</dt>
     <dd><p>The other side cancelled, or the six words weren't confirmed on both the iPhone and the Mac within 5 minutes. Nothing was stored on either side: start pairing again from the Mac's menu (<strong>Pair a New Device…</strong>).</p></dd>
 
     <dt>The daemon doesn't start, and says it “cannot read the host keys in the login keychain”.</dt>
-    <dd><p>The login keychain is locked, or denrei was denied access to its items. Unlock it, or allow access, then quit and reopen denrei for Mac. denrei never makes new keys in that case.</p></dd>
+    <dd><p>The login keychain is locked, or Denrei was denied access to its items. Unlock it, or allow access, then quit and reopen Denrei for Mac. Denrei never makes new keys in that case.</p></dd>
 
-    <dt>Does denrei send notifications?</dt>
-    <dd><p>Not to your iPhone. Open the app to see what waits for you; the widget shows the last known number of sessions that need you, and the app usually connects to your Macs again within seconds when you open it. An approval asked while you are away waits until you answer it, for up to 7 days unless you set another limit. On the Mac, denrei for Mac shows a notification when a conversation that was open in a terminal continues on your iPhone.</p></dd>
+    <dt>Does Denrei send notifications?</dt>
+    <dd><p>Not to your iPhone. Open the app to see what waits for you; the widget shows the last known number of sessions that need you, and the app usually connects to your Macs again within seconds when you open it. An approval asked while you are away waits until you answer it, for up to 7 days unless you set another limit. On the Mac, Denrei for Mac shows a notification when a conversation that was open in a terminal continues on your iPhone.</p></dd>
 
     <dt>Over the internet, the app can't reach a Mac I haven't used for months.</dt>
     <dd><p>The Mac's permission for your iPhone to reach it through the gateway lasts 90 days, and every connection renews it. After 90 days without one, connect once on the same network, or pair again.</p></dd>
 
     <dt>I forgot a Mac in the app, but the Mac still lists my iPhone.</dt>
-    <dd><p>The app tells the Mac at once when they are connected, or else through the gateway, and on the local network when it finds the Mac there. If the Mac never hears of it, remove the device in denrei for Mac (<strong>Paired Devices…</strong>).</p></dd>
+    <dd><p>The app tells the Mac at once when they are connected, or else through the gateway, and on the local network when it finds the Mac there. If the Mac never hears of it, remove the device in Denrei for Mac (<strong>Paired Devices…</strong>).</p></dd>
 
     <dt>I lost my iPhone.</dt>
-    <dd><p>Remove it in denrei for Mac (<strong>Paired Devices…</strong>), or with <code>denrei devices revoke &lt;device&gt;</code>. A removed device is disconnected at once, and can't connect again unless it is paired again.</p></dd>
+    <dd><p>Remove it in Denrei for Mac (<strong>Paired Devices…</strong>), or with <code>denrei devices revoke &lt;device&gt;</code>. A removed device is disconnected at once, and can't connect again unless it is paired again.</p></dd>
 
     <dt>I moved to a new Mac.</dt>
-    <dd><p>Install denrei for Mac on the new Mac and pair your devices again. Then forget the old Mac in the app.</p></dd>
+    <dd><p>Install Denrei for Mac on the new Mac and pair your devices again. Then forget the old Mac in the app.</p></dd>
 
     <dt>Is there an Android app?</dt>
     <dd><p>Yes, for Android 10 or later, but it isn't on Google Play: you <a href="https://github.com/be-hase/denrei/blob/main/android/README.md">build it yourself</a>. It has been tried only in an emulator so far, not on a real phone.</p></dd>
 
-    <dt>Does denrei work with Linux or Windows?</dt>
+    <dt>Does Denrei work with Linux or Windows?</dt>
     <dd><p>Not today. The host is a Mac with macOS 26 or later. The app runs on iPhone and iPad with iOS or iPadOS 26 or later, and on Android.</p></dd>
   </dl>
 
@@ -109,7 +109,7 @@
   <dl class="faq">
     <dt>How do I continue at the Mac?</dt>
     <dd>
-      <p>Run <code>denrei resume</code> in a terminal and pick the conversation, or choose it under <strong>Conversations from your devices</strong> in the menu of denrei for Mac. With more than one terminal app installed, <strong>Settings &gt; Open Conversations In</strong> in the menu chooses which one opens. If Claude Code is in the middle of a turn, denrei asks before it stops the turn.</p>
+      <p>Run <code>denrei resume</code> in a terminal and pick the conversation, or choose it under <strong>Conversations from your devices</strong> in the menu of Denrei for Mac. With more than one terminal app installed, <strong>Settings &gt; Open Conversations In</strong> in the menu chooses which one opens. If Claude Code is in the middle of a turn, Denrei asks before it stops the turn.</p>
     </dd>
 
     <dt>How do I continue on the iPhone?</dt>
@@ -131,46 +131,46 @@
 
     <dt>The ChatGPT app says that a conversation is open in another app.</dt>
     <dd>
-      <p>denrei has it open for your iPhone. Choose <strong>Try Again</strong> in the ChatGPT app after a few seconds: denrei notices that you want it there and lets go of it. While Codex works on it for your iPhone, or something it started still runs, wait until that is over or stop it in the app.</p>
+      <p>Denrei has it open for your iPhone. Choose <strong>Try Again</strong> in the ChatGPT app after a few seconds: Denrei notices that you want it there and lets go of it. While Codex works on it for your iPhone, or something it started still runs, wait until that is over or stop it in the app.</p>
     </dd>
 
     <dt id="shared-codex">Can the ChatGPT app and my iPhone have the same Codex conversation open?</dt>
     <dd>
-      <p>Not as the app starts by itself: it runs a Codex of its own, and only one Codex at a time can have a conversation open. Terminals and denrei already share one. The ChatGPT app can be told to use that one too, and then the same conversations are open everywhere at once, with nothing to close, copy or try again.</p>
-      <p>Choose <strong>Settings &gt; Same Codex Conversations in the ChatGPT App…</strong> in the menu of denrei for Mac. It opens the ChatGPT app again that way.</p>
+      <p>Not as the app starts by itself: it runs a Codex of its own, and only one Codex at a time can have a conversation open. Terminals and Denrei already share one. The ChatGPT app can be told to use that one too, and then the same conversations are open everywhere at once, with nothing to close, copy or try again.</p>
+      <p>Choose <strong>Settings &gt; Same Codex Conversations in the ChatGPT App…</strong> in the menu of Denrei for Mac. It opens the ChatGPT app again that way.</p>
       <p>By hand, quit the ChatGPT app, then run this in a terminal:</p>
       <pre><code>codex app-server daemon start
 open --env "CODEX_APP_SERVER_WS_URL=ws+unix://localhost$HOME/.codex/app-server-control/app-server-control.sock:/rpc" -a ChatGPT</code></pre>
       <p>The setting tells the app to connect to the Codex that already runs, through a file on your Mac. It opens no port and installs nothing. It holds for that one start: quit the app and open it as usual to go back.</p>
-      <p>This isn’t an official setting of the ChatGPT app. It worked with version 26.1218 in December 2026, and an update may end it. Things only the app has, such as controlling its browser, may not work this way. When the shared Codex restarts, for an update say, the app, your terminals and denrei all lose their connection to it. denrei doesn’t need it. <a href="https://github.com/be-hase/denrei/blob/main/docs/spec/08-setup-and-operations.md#one-codex-for-the-chatgpt-app-too">How it works</a></p>
+      <p>This isn’t an official setting of the ChatGPT app. It worked with version 26.1218 in December 2026, and an update may end it. Things only the app has, such as controlling its browser, may not work this way. When the shared Codex restarts, for an update say, the app, your terminals and Denrei all lose their connection to it. Denrei doesn’t need it. <a href="https://github.com/be-hase/denrei/blob/main/docs/spec/08-setup-and-operations.md#one-codex-for-the-chatgpt-app-too">How it works</a></p>
     </dd>
 
     <dt>A Codex conversation says “Archived”.</dt>
     <dd><p>It was archived in the ChatGPT app or with <code>codex archive</code>. Tap <strong>Unarchive</strong> to go on. It is then back in the list at the Mac too.</p></dd>
   </dl>
 
-  <h2 id="from-0-1-4">Coming from denrei for Mac 0.1.4</h2>
-  <p>From 0.2.0 on, denrei runs the sessions itself, and you start or resume them in the app. There is no <code>/denrei:on</code> or <code>$denrei:on</code>, and denrei needs no plugin in Claude Code or Codex.</p>
+  <h2 id="from-0-1-4">Coming from Denrei for Mac 0.1.4</h2>
+  <p>From 0.2.0 on, Denrei runs the sessions itself, and you start or resume them in the app. There is no <code>/denrei:on</code> or <code>$denrei:on</code>, and Denrei needs no plugin in Claude Code or Codex.</p>
   <ul>
     <li><strong>Remove the plugins.</strong> One that is still installed does nothing. To remove them, run the line for each agent you installed it in:
 <pre><code>claude plugin uninstall denrei@denrei
 codex plugin remove denrei@denrei</code></pre>
-      Then restart the Claude Code and Codex sessions that are open. While a plugin is installed, the menu of denrei for Mac shows the command too.</li>
+      Then restart the Claude Code and Codex sessions that are open. While a plugin is installed, the menu of Denrei for Mac shows the command too.</li>
     <li><strong>Connected sessions end at the update.</strong> A session connected with <code>/denrei:on</code> or <code>$denrei:on</code> shows as ended in the app; at the Mac, its agent isn't touched. To take it with you, resume it in the app. A session you had started from the app ends too, but its agent may still run in the background on the Mac. <code>claude agents</code> lists Claude Code's, and <code>claude stop &lt;id&gt;</code> stops one.</li>
     <li><strong>Update the iPhone app too.</strong> An older one doesn't have what is described here.</li>
     <li><strong><code>denrei off</code> needs a session.</strong> It is another name of <code>denrei end</code>: <code>denrei end &lt;session&gt;</code> ends one, and <code>denrei end --all</code> ends all of them.</li>
-    <li><strong>You can't go back to 0.1.4.</strong> The update changes denrei's database, and 0.1.4 doesn't start with it.</li>
+    <li><strong>You can't go back to 0.1.4.</strong> The update changes Denrei's database, and 0.1.4 doesn't start with it.</li>
   </ul>
 
   <h2 id="security">Reporting a security issue</h2>
   <p>Please don't report security vulnerabilities in public issues. Report them privately through GitHub's private vulnerability reporting:</p>
   <p><a href="https://github.com/be-hase/denrei/security/advisories/new">Report a vulnerability</a></p>
-  <p>Include what is affected (the iOS app, denrei for Mac, the daemon, the gateway or the protocol), the version or commit, the steps to reproduce it, and what an attacker could do. You'll get an answer there, and a fix is coordinated with you before details are published.</p>
+  <p>Include what is affected (the iOS app, Denrei for Mac, the daemon, the gateway or the protocol), the version or commit, the steps to reproduce it, and what an attacker could do. You'll get an answer there, and a fix is coordinated with you before details are published.</p>
 </main>
 
 <footer class="site-footer">
   <div class="wrap">
-    <span>denrei, by be-hase</span>
+    <span>Denrei, by be-hase</span>
     <nav aria-label="Footer">
       <a href="../privacy/">Privacy Policy</a>
       <a href="./">Support</a>
