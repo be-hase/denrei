@@ -6,7 +6,7 @@ import SwiftUI
 /// Debug builds only: draws the windows and the menu's items with made-up data into PNG
 /// files, and quits (with status 1 if one can't be drawn). `DENREI_DEMO_SCREENS` in the launch environment names the directory:
 ///
-///   DENREI_DEMO_SCREENS=<directory> "denrei for Mac.app/Contents/MacOS/denrei for Mac" -AppleLanguages '(ja)'
+///   DENREI_DEMO_SCREENS=<directory> "denrei.app/Contents/MacOS/denrei" -AppleLanguages '(ja)'
 ///
 /// Nothing is put on the screen, no daemon is started or asked, and no setting is read or
 /// written. The menu's items are drawn as a list, as the system draws the real menu.

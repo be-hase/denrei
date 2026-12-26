@@ -50,7 +50,7 @@ enum CommandLineTool {
         alert.messageText = String(localized: "Install the denrei command-line tool?")
         alert.informativeText = String(
             localized:
-                "denrei for Mac links denrei into \(display(defaultDirectory)), so that you can use it in a terminal.")
+                "This makes a link to denrei in \(display(defaultDirectory)), so that you can use it in a terminal.")
         alert.addButton(withTitle: String(localized: "Install"))
         alert.addButton(withTitle: String(localized: "Cancel"))
         alert.addButton(withTitle: String(localized: "Choose Another Folder…"))
@@ -66,7 +66,7 @@ enum CommandLineTool {
                 String(localized: "denrei couldn't be installed"),
                 String(
                     localized:
-                        "There is already \(ToolLink.noun(kind)) named denrei in \(display(directory)), and it isn't a link. denrei for Mac leaves it alone: move or rename it, then try again, or choose another folder."))
+                        "There is already \(ToolLink.noun(kind)) named denrei in \(display(directory)), and it isn't a link. denrei leaves it alone: move or rename it, then try again, or choose another folder."))
             return
         } catch {
             Alerts.show(String(localized: "denrei couldn't be installed"), error.localizedDescription)
@@ -75,6 +75,22 @@ enum CommandLineTool {
         Task {
             let path = await loginShell()?.path
             report(directory: directory, onPath: path.map { onPath(directory, $0) })
+        }
+    }
+
+    /// Repairs the link of an app that was named denrei for Mac.app and that Homebrew replaced
+    /// with this one, in `~/.local/bin` and the folders on the user's PATH.
+    static func followRename(helper: URL, path: String?) {
+        let onPath = (path ?? "").split(separator: ":").map {
+            URL(filePath: (String($0) as NSString).expandingTildeInPath, directoryHint: .isDirectory)
+        }
+        let links = ([defaultDirectory] + onPath).map { $0.appending(path: "denrei") }
+        // Off the main thread: a folder on the PATH may be on a slow network volume.
+        Task.detached(priority: .utility) {
+            for link in links {
+                // One that can't be changed stays as it is: the menu item can install it again.
+                _ = try? ToolLink.follow(formerName: "denrei for Mac.app", target: helper, at: link)
+            }
         }
     }
 

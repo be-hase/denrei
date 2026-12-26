@@ -24,7 +24,7 @@ struct MenuContent: View {
         }
         AttentionItems()
         if let version = model.updater.waitingVersion {
-            Button("Update to denrei for Mac \(version)…") { model.updater.checkNow() }
+            Button("Update to denrei \(version)…") { model.updater.checkNow() }
         }
         // Nothing to hurry for: they do no harm.
         if !model.installedPlugins.isEmpty {
@@ -47,14 +47,14 @@ struct MenuContent: View {
             .disabled(!model.supervisor.isReachable)
         Divider()
         Menu("Settings") { SettingsItems() }
-        Menu("About denrei for Mac") { AboutItems(open: open) }
+        Menu("About denrei") { AboutItems(open: open) }
         // Only in a build that updates itself (Updater).
         if model.updater.isAvailable {
             Button("Check for Updates…") { model.updater.checkNow() }
                 .disabled(!model.updater.canCheck)
         }
         Divider()
-        Button("Quit denrei for Mac") { model.quit() }
+        Button("Quit denrei") { model.quit() }
             .keyboardShortcut("q")
     }
 
@@ -75,7 +75,7 @@ struct AttentionItems: View {
         }
         if model.needsLocalNetwork {
             // System Settings has no link to the Local Network pane itself: the item names it.
-            Button("Turn On denrei for Mac in Privacy & Security > Local Network…") {
+            Button("Turn On denrei in Privacy & Security > Local Network…") {
                 model.openLocalNetworkSettings()
             }
         }

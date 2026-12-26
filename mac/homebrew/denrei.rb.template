@@ -6,7 +6,7 @@ cask "denrei" do
   sha256 "@SHA256@"
 
   url "https://github.com/be-hase/denrei/releases/download/v#{version.csv.first}/denrei-mac-#{version.csv.first}.zip"
-  name "denrei for Mac"
+  name "denrei"
   desc "Remote control for Claude Code and Codex sessions from your phone"
   homepage "https://denrei.hsbrysk.dev/"
 
@@ -24,7 +24,7 @@ cask "denrei" do
   # macOS 26 (Tahoe) or later.
   depends_on macos: :tahoe
 
-  app "denrei for Mac.app"
+  app "denrei.app"
 
   # Quitting the app stops the daemon it runs.
   uninstall quit: "io.github.be-hase.denrei.mac"

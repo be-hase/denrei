@@ -137,12 +137,12 @@
         }
       }
     },
-    "The daemon's database is from a newer denrei for Mac. Update denrei for Mac." : {
+    "The daemon's database is from a newer denrei. Update denrei." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "デーモンのデータベースは新しいdenrei for Macのものです。denrei for Macをアップデートしてください。"
+            "value" : "デーモンのデータベースは新しいdenreiのものです。denreiをアップデートしてください。"
           }
         }
       }
@@ -357,12 +357,12 @@
         }
       }
     },
-    "denrei for Mac on this Mac is too old for the device. Update denrei for Mac." : {
+    "denrei on this Mac is too old for the device. Update denrei." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "このMacのdenrei for Macがデバイスには古すぎます。denrei for Macをアップデートしてください。"
+            "value" : "このMacのdenreiがデバイスには古すぎます。denreiをアップデートしてください。"
           }
         }
       }

@@ -111,7 +111,7 @@ public enum DaemonText {
         case "app_too_old":
             return String(localized: "denrei on the device is too old for this Mac. Update it on the device.", bundle: .module)
         case "mac_too_old":
-            return String(localized: "denrei for Mac on this Mac is too old for the device. Update denrei for Mac.", bundle: .module)
+            return String(localized: "denrei on this Mac is too old for the device. Update denrei.", bundle: .module)
         case "local_path_down":
             return String(
                 localized: "The daemon's local network service isn't running. Check [transport] in its config, and its log.", bundle: .module)
@@ -143,7 +143,7 @@ public enum DaemonText {
         }
         // The daemon's start, over a database a newer version wrote.
         if message.hasPrefix("the database is from a newer denrei for Mac (") {
-            return String(localized: "The daemon's database is from a newer denrei for Mac. Update denrei for Mac.", bundle: .module)
+            return String(localized: "The daemon's database is from a newer denrei. Update denrei.", bundle: .module)
         }
         if let name = message.dropping(suffix: " is being paired right now; try again in a moment") {
             return String(localized: "\(name) is being paired right now. Try again in a moment.", bundle: .module)

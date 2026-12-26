@@ -43,7 +43,7 @@ set -euo pipefail
 mac=$(cd "$(dirname "$0")/.." && pwd)
 root=$(cd "$mac/.." && pwd)
 placeholder_team=ABCDE12345
-app_name="denrei for Mac"
+app_name="denrei"
 
 fail() { echo "error: $*" >&2; exit 1; }
 plist() { /usr/libexec/PlistBuddy -c "Print :$2" "$1" 2>/dev/null; }

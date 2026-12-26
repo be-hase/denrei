@@ -447,7 +447,7 @@ Other rules:
 - **The appcast isn't signed.** Whoever can change it can offer an old release or none, and change the text the update window shows (the version and the release notes), but can't make the app install a zip that fails both checks.
 - **Transport.** The appcast URL must be `https`, which `release.sh` checks, and GitHub Releases serves the zips over `https`. What the app installs rests on the checks above, not on the transport.
 - **Gatekeeper.** A first install, from Homebrew or the zip, is checked by Gatekeeper: the app is notarized, with its ticket stapled, and signed with Developer ID. Sparkle takes an update out of quarantine, so Gatekeeper doesn't check it again; the checks above are what an update must pass. `publish.sh` publishes only a zip that passes `release.sh`'s checks and Gatekeeper's, whose signature verifies with the app's own key, and that the previous release's apps accept.
-- **What the app sends.** The update check is a plain `GET` with Sparkle's `User-Agent` (`denrei for Mac/<version> Sparkle/<version>`), `Accept`, `Accept-Encoding` and the user's preferred languages (`Accept-Language`). The app turns the system profile off before its first check, whatever its preferences say.
+- **What the app sends.** The update check is a plain `GET` with Sparkle's `User-Agent` (`denrei/<version> Sparkle/<version>`), `Accept`, `Accept-Encoding` and the user's preferred languages (`Accept-Language`). The app turns the system profile off before its first check, whatever its preferences say.
 
 What each party can do:
 

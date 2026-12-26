@@ -107,6 +107,34 @@ func eventually(timeout: Duration = .seconds(5), _ condition: () async -> Bool) 
         #expect(destination(link) == "/new/denrei")
     }
 
+    @Test func followsAnAppThatWasRenamed() throws {
+        let dir = try scratch()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let link = dir.appending(path: "denrei")
+        let old = dir.appending(path: "Old.app/Contents/Helpers/denrei")
+        let new = dir.appending(path: "New.app/Contents/Helpers/denrei")
+        func follow() throws -> Bool { try ToolLink.follow(formerName: "Old.app", target: new, at: link) }
+        // No link: none is made.
+        #expect(try !follow())
+        #expect(destination(link) == nil)
+        // The old app is still there: the link is its own.
+        try FileManager.default.createDirectory(
+            at: old.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: old)
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: old.path)
+        #expect(try !follow())
+        #expect(destination(link) == old.path)
+        try FileManager.default.removeItem(at: dir.appending(path: "Old.app"))
+        #expect(try follow())
+        #expect(destination(link) == new.path)
+        // A link to somewhere else, even a dangling one, isn't touched.
+        try FileManager.default.removeItem(at: link)
+        try FileManager.default.createSymbolicLink(
+            atPath: link.path, withDestinationPath: "/elsewhere/Old.app/Contents/Helpers/denrei")
+        #expect(try !follow())
+        #expect(destination(link) == "/elsewhere/Old.app/Contents/Helpers/denrei")
+    }
+
     @Test func refusesAFileAndLeavesIt() throws {
         let dir = try scratch()
         defer { try? FileManager.default.removeItem(at: dir) }

@@ -415,7 +415,7 @@ import os
     /// The menu's Quit.
     func quit() {
         Task {
-            if await mayStop(String(localized: "Quit denrei for Mac?"), go: String(localized: "Quit")) { AppDelegate.quit() }
+            if await mayStop(String(localized: "Quit denrei?"), go: String(localized: "Quit")) { AppDelegate.quit() }
         }
     }
 

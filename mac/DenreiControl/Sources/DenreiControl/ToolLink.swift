@@ -60,6 +60,23 @@ public enum ToolLink {
         throw .occupied(kind: swapped ?? "item")
     }
 
+    /// Points a link at `target`, the tool in this app, when it leads into the app beside this
+    /// one that had the name `formerName`, and that app is gone: Homebrew puts a renamed app
+    /// in the place of the old one, and leaves the link. Any other link stays as it is.
+    /// Returns whether the link was changed.
+    @discardableResult
+    public static func follow(formerName: String, target: URL, at link: URL) throws(Failure) -> Bool {
+        // <folder>/<app>/Contents/Helpers/denrei
+        let app = target.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let former = app.deletingLastPathComponent()
+            .appending(path: "\(formerName)/Contents/Helpers/\(target.lastPathComponent)").path
+        guard (try? FileManager.default.destinationOfSymbolicLink(atPath: link.path)) == former,
+            try kind(at: former) == nil
+        else { return false }
+        try install(target: target, at: link)
+        return true
+    }
+
     private static func create(_ target: String, at path: String) throws(Failure) {
         if symlink(target, path) != 0 {
             let e = errno

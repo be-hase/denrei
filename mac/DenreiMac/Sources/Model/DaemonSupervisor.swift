@@ -181,6 +181,7 @@ import os
         async let shell = CommandLineTool.loginShell()
         let initFailure = await runInit()
         let said = await shell
+        CommandLineTool.followRename(helper: helper, path: said?.path)
         guard gen == generation, !stopping else { return }
         if let initFailure {
             setState(.failed(reason: initFailure))

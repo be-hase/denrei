@@ -8,7 +8,7 @@
 # It refuses, before publishing anything:
 #   - a checkout with changes, or whose commit isn't on main at GitHub (the release's tag points
 #     at it), or whose site/appcast.xml isn't the one on main;
-#   - a zip that isn't one app, "denrei for Mac.app", with the name its version and build give and
+#   - a zip that isn't one app, "denrei.app", with the name its version and build give and
 #     a whole-number build; an app that fails release.sh's checks of a Developer ID release (its
 #     code, signatures, team, Sparkle and update settings, the official appcast and an EdDSA key),
 #     that Gatekeeper doesn't accept as notarized Developer ID, or whose stapled ticket doesn't
@@ -48,7 +48,7 @@ mac=$(cd "$(dirname "$0")/.." && pwd)
 root=$(cd "$mac/.." && pwd)
 repo=be-hase/denrei
 gh_repo=github.com/$repo
-app_name="denrei for Mac"
+app_name="denrei"
 official_bundle_id=io.github.be-hase.denrei.mac
 appcast="$root/site/appcast.xml"
 template="$mac/homebrew/denrei.rb.template"
@@ -196,7 +196,9 @@ if [[ -n "$previous" ]]; then
   [[ "$(stat -f %z "$work/previous.zip")" == "$previous_length" ]] ||
     fail "the previous release's zip isn't the length the appcast gives ($previous_url)"
   ditto -x -k "$work/previous.zip" "$work/previous"
-  previous_app="$work/previous/$app_name.app"
+  # Whatever its file name: up to 0.2.9 it was "denrei for Mac.app".
+  previous_app="$work/previous/$(ls -A "$work/previous")"
+  [[ "$previous_app" == *.app && -d "$previous_app" ]] || fail "the previous release's zip ($previous_url) doesn't hold one app alone"
   previous_key=$(plist "$previous_app/Contents/Info.plist" SUPublicEDKey) || previous_key=
   # The previous zip is the one the appcast names: its signature there verifies with its own key.
   check_signature "$previous_key" "$work/previous.zip" "$previous_signature" &&
@@ -229,7 +231,7 @@ sed -n '/^cask /,$p' "$template" |
   sed -e "s/@VERSION@/$version/g" -e "s/@BUILD@/$build/g" -e "s/@SHA256@/$sha/g" >"$work/denrei.rb"
 
 case "$upload" in
-  create) release_command=(gh release create "$tag" "$zip" -R "$gh_repo" --target "$commit" --title "$app_name $version" --notes-file "$notes") ;;
+  create) release_command=(gh release create "$tag" "$zip" -R "$gh_repo" --target "$commit" --title "denrei for Mac $version" --notes-file "$notes") ;;
   add) release_command=(gh release upload "$tag" "$zip" -R "$gh_repo") ;;
   none) release_command=() ;;
 esac

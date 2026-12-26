@@ -119,12 +119,12 @@
         }
       }
     },
-    "About denrei for Mac" : {
+    "About denrei" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denrei for Macについて"
+            "value" : "denreiについて"
           }
         }
       }
@@ -170,12 +170,12 @@
         }
       }
     },
-    "Allow denrei for Mac in System Settings" : {
+    "Allow denrei in System Settings" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "システム設定でdenrei for Macを許可してください"
+            "value" : "システム設定でdenreiを許可してください"
           }
         }
       }
@@ -541,13 +541,13 @@
         }
       }
     },
-    "In Privacy & Security > Local Network, turn on denrei for Mac" : {
+    "In Privacy & Security > Local Network, turn on denrei" : {
       "extractionState" : "stale",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "「プライバシーとセキュリティ」>「ローカルネットワーク」でdenrei for Macをオンにしてください"
+            "value" : "「プライバシーとセキュリティ」>「ローカルネットワーク」でdenreiをオンにしてください"
           }
         }
       }
@@ -1074,12 +1074,12 @@
         }
       }
     },
-    "Open denrei for Mac at login?" : {
+    "Open denrei at login?" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ログイン時にdenrei for Macを開きますか？"
+            "value" : "ログイン時にdenreiを開きますか？"
           }
         }
       }
@@ -1229,22 +1229,22 @@
         }
       }
     },
-    "Quit denrei for Mac" : {
+    "Quit denrei" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denrei for Macを終了"
+            "value" : "denreiを終了"
           }
         }
       }
     },
-    "Quit denrei for Mac?" : {
+    "Quit denrei?" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denrei for Macを終了しますか？"
+            "value" : "denreiを終了しますか？"
           }
         }
       }
@@ -1533,12 +1533,12 @@
         }
       }
     },
-    "There is already %@ named denrei in %@, and it isn't a link. denrei for Mac leaves it alone: move or rename it, then try again, or choose another folder." : {
+    "There is already %@ named denrei in %@, and it isn't a link. denrei leaves it alone: move or rename it, then try again, or choose another folder." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "There is already %1$@ named denrei in %2$@, and it isn't a link. denrei for Mac leaves it alone: move or rename it, then try again, or choose another folder."
+            "value" : "There is already %1$@ named denrei in %2$@, and it isn't a link. denrei leaves it alone: move or rename it, then try again, or choose another folder."
           }
         },
         "ja" : {
@@ -1609,12 +1609,12 @@
         }
       }
     },
-    "Turn On denrei for Mac in Privacy & Security > Local Network…" : {
+    "Turn On denrei in Privacy & Security > Local Network…" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "「プライバシーとセキュリティ」>「ローカルネットワーク」でdenrei for Macをオンにする…"
+            "value" : "「プライバシーとセキュリティ」>「ローカルネットワーク」でdenreiをオンにする…"
           }
         }
       }
@@ -1629,12 +1629,12 @@
         }
       }
     },
-    "Update to denrei for Mac %@…" : {
+    "Update to denrei %@…" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denrei for Mac %@にアップデート…"
+            "value" : "denrei %@にアップデート…"
           }
         }
       }
@@ -1767,10 +1767,10 @@
         }
       }
     },
-    "denrei for Mac" : {
+    "denrei" : {
       "shouldTranslate" : false
     },
-    "denrei for Mac links denrei into %@, so that you can use it in a terminal." : {
+    "This makes a link to denrei in %@, so that you can use it in a terminal." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -1871,12 +1871,12 @@
         }
       }
     },
-    "macOS asks you to allow denrei for Mac to open at login, in General > Login Items & Extensions." : {
+    "macOS asks you to allow denrei to open at login, in General > Login Items & Extensions." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ログイン時に開くには、「一般」＞「ログイン項目と機能拡張」でdenrei for Macを許可する必要があります。"
+            "value" : "ログイン時に開くには、「一般」＞「ログイン項目と機能拡張」でdenreiを許可する必要があります。"
           }
         }
       }
@@ -2121,12 +2121,12 @@
         }
       }
     },
-    "denrei for Mac runs the denrei daemon. Your devices can reach this Mac only while it runs. You can change this later in its menu, under Settings." : {
+    "denrei runs a daemon on this Mac. Your devices can reach this Mac only while it runs. You can change this later in its menu, under Settings." : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "denrei for Macはdenreiのデーモンを実行します。デバイスからこのMacに接続できるのは、実行中の間だけです。この設定は、あとからメニューの「設定」で変更できます。"
+            "value" : "denreiはこのMacでデーモンを実行します。デバイスからこのMacに接続できるのは、実行中の間だけです。この設定は、あとからメニューの「設定」で変更できます。"
           }
         }
       }
