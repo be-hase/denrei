@@ -615,7 +615,7 @@ checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
 [[package]]
 name = "denrei"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "anyhow",
  "clap",
@@ -640,7 +640,7 @@ dependencies = [
 
 [[package]]
 name = "denrei-daemon"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "anyhow",
  "core-foundation",
@@ -678,7 +678,7 @@ dependencies = [
 
 [[package]]
 name = "denrei-device"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "denrei-proto",
  "denrei-rtc",
@@ -697,7 +697,7 @@ dependencies = [
 
 [[package]]
 name = "denrei-proto"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "aes-gcm 0.10.3",
  "data-encoding",
@@ -715,7 +715,7 @@ dependencies = [
 
 [[package]]
 name = "denrei-rtc"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "denrei-proto",
  "getrandom 0.3.4",

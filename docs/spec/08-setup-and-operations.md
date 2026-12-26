@@ -691,7 +691,7 @@ DENREI_SPARKLE_FEED_URL=https://denrei.hsbrysk.dev/appcast.xml DENREI_SPARKLE_PU
 
 ```sh
 DENREI_TAP_DIR=~/src/homebrew-tap mac/scripts/publish.sh --notes notes.md mac/build/release/denrei-mac-<version>.zip
-git add site/appcast.xml && git commit -m "Denrei for Mac <version>" && git push    # the website workflow deploys the appcast
+git add site/appcast.xml && git commit -m "Offer Denrei for Mac <version> as an update" && git push    # the website workflow deploys the appcast
 (cd ~/src/homebrew-tap && git add Casks/denrei.rb && git commit -m "denrei <version>" && git push)
 ```
 
@@ -736,7 +736,7 @@ Sparkle compares build numbers (`CFBundleVersion`), not versions: the app offers
 
 `brew install --cask be-hase/tap/denrei` installs the release's zip, after checking its SHA-256. The cask:
 
-- names the app `denrei` and needs macOS 26 (`depends_on macos: :tahoe`);
+- names the app `Denrei` and needs macOS 26 (`depends_on macos: :tahoe`);
 - declares `auto_updates true`, since the app updates itself;
 - has a `livecheck` on the appcast (`strategy :sparkle`);
 - quits the app before uninstalling, which stops its daemon;
