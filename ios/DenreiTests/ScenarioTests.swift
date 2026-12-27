@@ -19,10 +19,10 @@ struct ScenarioTests {
 
     @Test func thereAreScenarios() { #expect(!Self.names.isEmpty) }
 
-    @Test(arguments: names) func shows(_ name: String) throws {
+    @Test(arguments: names) func shows(_ name: String) async throws {
         let text = try String(contentsOf: Self.directory.appending(path: name + ".json"), encoding: .utf8)
         let run = try ScenarioRun(text)
-        let came = try run.run()
+        let came = try await run.run()
         if let out = Self.environment["DENREI_SCENARIOS_OUT"] {
             try "\(run.taken / .milliseconds(1))".write(
                 to: URL(fileURLWithPath: out).appending(path: name + ".ms"), atomically: true, encoding: .utf8)
@@ -65,6 +65,13 @@ final class ScenarioRun {
     /// The ids the scenario itself has: they stay as they are.
     private let written: Set<String>
     private var shown: [String: JSONValue] = [:]
+    /// What was sent, in order, as the Mac gets it: its `id`s are `{{q1}}`, `{{q2}}` and so on.
+    private var sent: [JSONValue] = []
+    /// What came of what the app asked, by the name its step gave it.
+    private var answers: [String: JSONValue] = [:]
+    private var tasks: [String: BackgroundTasks] = [:]
+    /// Something was asked: what comes of a step comes a little later.
+    private var asks = false
     /// How long the steps took, without reading what is shown.
     private(set) var taken = Duration.zero
 
@@ -74,15 +81,20 @@ final class ScenarioRun {
         self.steps = steps
         every = if case .integer(let n)? = o["every"] { Int(n) } else { 1 }
         written = Set(text.matches(of: Self.uuid).map { String($0.output) })
+        host.demoChannel = { [weak self] in self?.goes($0) }
     }
 
-    func run() throws -> [JSONValue] {
+    func run() async throws -> [JSONValue] {
         var out: [JSONValue] = []
         for (n, step) in steps.enumerated() {
             taken += try ContinuousClock().measure { try take(step) }
+            await settle()
             guard (n + 1) % every == 0 || n == steps.count - 1 else { continue }
             out.append(.object(changes()))
         }
+        // Nothing waits for an answer any more.
+        host.demoDisconnected()
+        await settle()
         return out
     }
 
@@ -91,7 +103,57 @@ final class ScenarioRun {
         for (n, step) in steps.enumerated() {
             let filled = filled(step)
             try take(step)
+            await settle()
             if case .object(let o) = filled { try await then(n + 1, o) }
+        }
+    }
+
+    // MARK: What is sent
+
+    private func goes(_ data: Data) {
+        guard case .object(var o)? = try? JSONDecoder().decode(JSONValue.self, from: data) else { return }
+        let n = "q\(sent.count + 1)"
+        if case .string(let id)? = o["id"] { name(id, n) }
+        if case .string(let id)? = o["command_id"] {
+            name(id, n + ".command")
+            o["command_id"] = .string(said(id))
+        }
+        if case .integer(let at)? = o["sent_at"] { o["sent_at"] = said(Date(timeIntervalSince1970: Double(at) / 1000)) }
+        o["id"] = nil
+        sent.append(.object(o.mapValues(said)))
+    }
+
+    /// `value` with ids as a scenario names them.
+    private func said(_ value: JSONValue) -> JSONValue {
+        switch value {
+        case .string(let s): .string(said(s))
+        case .array(let list): .array(list.map(said))
+        case .object(let o): .object(o.mapValues(said))
+        default: value
+        }
+    }
+
+    /// Does what waits its turn on the main actor, which is where all of the app's own is.
+    private func settle() async {
+        guard asks else { return }
+        // Until nothing more came of it for a while: each turn lets everything else have one.
+        var quiet = 0, seen = (sent.count, answers.count)
+        while quiet < 50 {
+            await Task.yield()
+            quiet += 1
+            if seen != (sent.count, answers.count) { (quiet, seen) = (0, (sent.count, answers.count)) }
+        }
+    }
+
+    /// Runs `ask`, and keeps what came of it as `name`.
+    private func ask(_ name: String, _ ask: @escaping @MainActor () async throws -> JSONValue?) {
+        asks = true
+        Task {
+            do {
+                answers[name] = try await ask() ?? .string("done")
+            } catch {
+                answers[name] = .object(["failed": .string(error.userText)])
+            }
         }
     }
 
@@ -215,7 +277,145 @@ final class ScenarioRun {
         case "dismiss":
             guard case .integer(let n)? = o["notice"] else { throw Failed(description: "no notice in \(o)") }
             host.dismissNotice(n)
+        case "disconnect":
+            asks = true
+            host.demoDisconnected()
+        case "tell":
+            // Something a tap sends, as it is.
+            guard let op = try op(o) else { answers[try need("as")] = Self.notThere; break }
+            ask(try need("as")) { [host] in try await host.send(op).message.map { .string($0.userText) } }
+        case "load_commands":
+            let model = try session()
+            ask(try need("as")) { [host] in await host.loadCommands(model); return nil }
+        case "load_models":
+            let agent = Agent(rawValue: try need("agent"))
+            ask(try need("as")) { [host, self] in
+                await host.loadModels(agent)
+                return self.object([
+                    "models": self.list((host.models[agent] ?? []).map { m in
+                        self.object([
+                            "model": .string(m.model), "name": .string(m.name), "efforts": self.list(m.efforts.map(JSONValue.string)),
+                            "effort": self.text(m.defaultEffort), "default": self.flag(m.isDefault), "older": self.flag(m.isOlder),
+                        ])
+                    }),
+                    "modes": self.list((host.permissionModes[agent] ?? []).map(JSONValue.string)), "resumes": self.flag(host.resumeAgents.contains(agent)),
+                    "cannot_resume": self.flag(host.cannotResume(agent)),
+                ])
+            }
+        case "side_send":
+            let model = try session(), text = try need("text")
+            asks = true
+            host.ask(text, beside: model)
+        case "side_stop":
+            let model = try session()
+            ask(try need("as")) { [host] in try await host.stopAsking(beside: model); return nil }
+        case "side_end":
+            let model = try session()
+            ask(try need("as")) { [host] in try await host.clearSideChat(of: model); return nil }
+        case "launch":
+            let request = try launchRequest(o)
+            ask(try need("as")) { [host] in .string(try await host.launch(request)) }
+        case "tasks":
+            let tasks = tasks(of: try session())
+            ask(try need("as")) { await tasks.load(); return nil }
+        case "task_output":
+            let tasks = tasks(of: try session())
+            guard let task = task(try need("id"), in: tasks) else { answers[try need("as")] = Self.notThere; break }
+            ask(try need("as")) { [self] in
+                switch await tasks.read(task) {
+                case .output(let o):
+                    self.object(["text": .string(o.text), "truncated": self.flag(o.truncated), "binary": self.flag(o.binary), "state": .string(o.state.rawValue)])
+                case .notKept: .string("none")
+                case .failed: .string("failed")
+                }
+            }
+        case "task_log":
+            let tasks = tasks(of: try session())
+            guard let task = task(try need("id"), in: tasks) else { answers[try need("as")] = Self.notThere; break }
+            ask(try need("as")) {
+                switch await tasks.readLog(task, on ? .earlier : .new) {
+                case .read(let state): .string("read, " + state.rawValue)
+                case .none: .string("none")
+                case .failed: .string("failed")
+                }
+            }
+        case "tasks_stop":
+            let tasks = tasks(of: try session())
+            // Those named, or what Stop All ends.
+            let some = o["ids"] == nil ? tasks.stoppable : Fields(o: o).texts("ids").compactMap { task($0, in: tasks) }
+            ask(try need("as")) { await tasks.stop(some).map(JSONValue.string) }
+        case "task_cancel":
+            let tasks = tasks(of: try session())
+            guard let task = task(try need("id"), in: tasks) else { answers[try need("as")] = Self.notThere; break }
+            ask(try need("as")) { [self] in
+                let (said, problem) = await tasks.cancel(task)
+                return self.object(["said": self.text(said?.userText), "problem": self.text(problem)])
+            }
         case let other: throw Failed(description: "unknown step \(other)")
+        }
+    }
+
+    private func tasks(of model: SessionModel) -> BackgroundTasks {
+        if let known = tasks[model.id] { return known }
+        let new = BackgroundTasks(host: host, session: model)
+        tasks[model.id] = new
+        return new
+    }
+
+    private func task(_ id: String, in tasks: BackgroundTasks) -> SessionTask? { tasks.tasks.first { $0.id == id } }
+
+    /// What comes of a tap on what isn't shown.
+    private static let notThere = JSONValue.string("not there")
+
+    private struct Fields {
+        let o: [String: JSONValue]
+        func text(_ key: String) -> String? { if case .string(let s)? = o[key] { s } else { nil } }
+        func on(_ key: String) -> Bool { o[key] == .bool(true) }
+        func texts(_ key: String) -> [String] {
+            if case .array(let list)? = o[key] { list.compactMap { if case .string(let s) = $0 { s } else { nil } } } else { [] }
+        }
+        func need(_ key: String) throws -> String {
+            guard let s = text(key) else { throw Failed(description: "no \(key) in \(o)") }
+            return s
+        }
+        var settings: LaunchSettings { LaunchSettings(model: text("model"), effort: text("effort"), mode: text("mode")) }
+        var takeOver: TakeOver? { text("hold").map { TakeOver(hold: $0, interrupt: on("interrupt"), whenIdle: on("when_idle")) } }
+    }
+
+    private func launchRequest(_ o: [String: JSONValue]) throws -> LaunchRequest {
+        let f = Fields(o: o), path = try f.need("path")
+        return LaunchRequest(
+            agent: Agent(rawValue: try f.need("agent")),
+            candidate: LaunchCandidate(name: URL(fileURLWithPath: path).lastPathComponent, path: path, lastUsed: 0, git: true),
+            worktree: f.on("worktree"), prompt: f.text("text") ?? "", attachments: f.texts("attachments"), settings: f.settings,
+            resume: f.text("resume"), takeOver: f.takeOver, copy: f.on("copy"), read: f.on("read"), draft: f.text("draft"))
+    }
+
+    /// What a tap in session `s` sends, by the name of its command.
+    private func op(_ o: [String: JSONValue]) throws -> Command.Op? {
+        let f = Fields(o: o), s = try f.need("s")
+        guard let model = host.sessions[s] else { throw Failed(description: "no session in \(o)") }
+        switch try f.need("op") {
+        case "prompt.send":
+            return .promptSend(session: s, text: try f.need("text"), attachments: f.texts("attachments"),
+                               command: f.text("command").map { PromptCommand(name: $0, args: f.text("args") ?? "") })
+        case "prompt.cancel": return .promptCancel(session: s, prompt: try f.need("id"))
+        case "approval.decide":
+            guard let approval = model.approval else { return nil }
+            return .approvalDecide(session: s, n: approval.n, decision: Decision(rawValue: try f.need("decision")), reason: f.text("reason"),
+                                   digest: approval.digest)
+        case "turn.stop": return model.stop
+        case "session.rename": return .sessionRename(session: s, label: try f.need("text"))
+        case "session.rc_off": return .sessionRcOff(session: s)
+        case "session.end": return host.endCommand(session: s)
+        case "session.unarchive": return .sessionUnarchive(session: s)
+        case "session.command": return .sessionCommand(session: s, name: try f.need("name"), args: f.text("args"))
+        case "session.take_over":
+            guard let how = f.takeOver else { throw Failed(description: "no hold in \(o)") }
+            return .sessionTakeOver(session: s, how, cancel: f.on("cancel"))
+        case "launch.settings":
+            return .launchSettings(session: s, settings: f.settings, keep: Set(f.texts("keep").compactMap(LaunchSettings.Name.init)))
+        case let other: throw Failed(description: "no tap sends \(other)")
         }
     }
 
@@ -240,6 +440,9 @@ final class ScenarioRun {
     private func seen() -> [String: JSONValue] {
         var out: [String: JSONValue] = [:]
         out["mac"] = .string(host.hostName)
+        out["offline"] = flag(host.state != .online)
+        out["sent"] = list(sent)
+        for (name, answer) in answers { out["answer " + name] = said(answer) }
         for (section, key) in [(SessionSection.needsYou, "needs_you"), (.running, "running"), (.idle, "idle"), (.ended, "ended")] {
             let list = host.sessions(in: section)
             if !list.isEmpty { out["list." + key] = .array(list.map { .string($0.id) }) }
@@ -345,6 +548,22 @@ final class ScenarioRun {
             }
             return object(out)
         })
+        if let tasks = tasks[m.id] {
+            o["tasks"] = list(tasks.tasks.map { t in task(t, tasks) })
+            o["tasks_unsupported"] = flag(tasks.unsupported)
+            o["tasks_ending"] = list(tasks.ending.sorted().map(JSONValue.string))
+            o["logs_unsupported"] = flag(tasks.logsUnsupported)
+            for (id, log) in tasks.logs {
+                o["log " + id] = list(log.parts.map { part in
+                    switch part {
+                    case .prompt(let id, let text): object(["id": .string(id), "told": .string(text)])
+                    case .entry(let e): entry(e)
+                    }
+                })
+                o["log_rows " + id] = list(SubagentLog.rows(log.items[...], last: log.items.last?.id).map { row($0, m) })
+                o["log_earlier " + id] = flag(log.earlier)
+            }
+        }
         o["side_offered"] = flag(m.side.offered)
         o["side_unread"] = flag(m.side.unread)
         o["side_draft"] = m.side.draft.isEmpty ? nil : .string(m.side.draft)
@@ -352,6 +571,17 @@ final class ScenarioRun {
         o["rows"] = list(m.items.map { row($0, m) })
         o["layout"] = list(TimelineEntry.layout(m.items, running: m.turnRuns).map(entry))
         return o.compactMapValues { $0 }
+    }
+
+    /// Where it says when, the time itself: how a time is written is up to the phone.
+    private func task(_ t: SessionTask, _ tasks: BackgroundTasks) -> JSONValue {
+        object([
+            "id": .string(t.id), "name": .string(t.name), "kind": .string(t.kindText), "state": .string(t.stateText), "command": text(t.command),
+            "by": text(t.byText), "ran": t.state == .running ? nil : text(t.elapsed(at: .now)), "work": text(t.workText), "can_stop": flag(t.canStop),
+            "ended": t.endedAt.map(said), "next": t.nextAt.map(said), "recurring": flag(t.recurring), "goes_with": count(tasks.together(with: t)),
+            "in": .string(tasks.running.contains(t) ? "running" : tasks.scheduled.contains(t) ? "scheduled" : "finished"),
+            "stop_all": flag(tasks.stoppable.contains(t)), "agent_asked": flag(t.cancel == .ask),
+        ])
     }
 
     private func row(_ item: TimelineItem, _ m: SessionModel) -> JSONValue {

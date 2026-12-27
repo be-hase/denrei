@@ -1,6 +1,6 @@
 # Scenarios
 
-What a Mac says and what the user does, step by step, and what an app has to show after each step. The iPhone's app and Android's play the same ones in their tests (`ScenarioTests.swift`, `ScenarioTest.kt`), without a connection: the messages go in as they would come from the channel, and what is read is what the screens are made of (names, the list, the timeline's rows and how they fold, deliveries, the approval, the composer, the side chat, launches, what a session's menu offers and says).
+What a Mac says and what the user does, step by step, and what an app has to show after each step. The iPhone's app and Android's play the same ones in their tests (`ScenarioTests.swift`, `ScenarioTest.kt`), without a connection: the messages go in as they would come from the channel, and what is read is what the screens are made of (names, the list, the timeline's rows and how they fold, deliveries, the approval, the composer, the side chat, launches, background tasks, what a session's menu offers and says), and what goes out to the Mac.
 
 `<name>.json` has the steps, and `<name>.expected.json` what the iPhone's app shows: one line for each step, with what changed.
 
@@ -22,6 +22,19 @@ A step with `do` is something the user, or the app for them, does in session `s`
 | `side_…` | The side chat: its sheet shown (`on`) or not, a question asked `as` a name, and so on |
 | `launch_taken`, `failure_seen`, `dismiss` | The Mac took a launch (`on`: one sent again), its failure was seen, a notice dismissed |
 
+Some steps ask the Mac something, as the app does. What came of it is `answer` and the name in `as`: what the app has then, `done`, or what the user is told when it `failed`.
+
+| `do` | What |
+| --- | --- |
+| `tell` | What a tap in session `s` sends: the command `op`, with what it takes |
+| `load_commands`, `load_models`, `launch` | The slash commands of `s`, what `agent` takes, and a launch in `path` |
+| `side_send`, `side_stop`, `side_end` | A question in the side chat, given up, and the side chat ended |
+| `tasks`, `task_output`, `task_log` | The background tasks of `s`, what task `id` wrote, and a subagent's log (`on`: what comes before) |
+| `tasks_stop`, `task_cancel` | Those in `ids` stopped (without it, what Stop All ends), and schedule `id` cancelled |
+| `disconnect` | The connection is lost, with the answers still to come; a `welcome` begins the next |
+
+What goes out is listed in `sent`, and the Mac's answer is a `mac` step, `{"t": "result", "id": "{{q1}}", …}`: `q1` is the first command sent, `q2` the second, and so on, and `{{q1.command}}` its `command_id`.
+
 An id the app makes gets the name in `as`, and is written `{{name}}` in later steps and in what is expected; one without a name gets a number. `"{{now}}"` is the time of the test, and a time within ten minutes of it reads as `now`.
 
 ## What is expected
@@ -34,4 +47,4 @@ What the iPhone's app does is what is expected, so `scripts/scenarios.py record`
 
 ## What they don't cover
 
-How it looks on the screen (`scripts/screens.py` draws that, from the same scenarios), images being uploaded, a connection that is made and lost, New Session's form, background tasks, and voice.
+How it looks on the screen (`scripts/screens.py` draws that, from the same scenarios), images being uploaded, how a connection is made, New Session's form, and voice.

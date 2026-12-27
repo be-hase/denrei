@@ -156,13 +156,16 @@ class Random:
     REASONS = [None, {"code": "attachment_gone"}, {"code": "cancelled"}, {"code": "codex_open_in_app"}, {"code": "codex_archived"},
                {"code": "session_ended"}, {"code": "rc_turned_off", "reason": {"code": "turned_off_at_pc"}}, {"code": "later"}]
 
-    def __init__(self, seed):
+    def __init__(self, seed, asks=True):
+        """`asks`: with what the app asks of the Mac, and the Mac's answers."""
         self.r = random.Random(seed)
         self.steps = []
         self.seq = {}
         self.sent = {}
         self.commands = {}
         self.asked = {}
+        self.asks = asks
+        self.sends = 0
 
     def pick(self, *of):
         return self.r.choice(of)
@@ -204,6 +207,9 @@ class Random:
         return out
 
     def welcome(self):
+        if self.asks:
+            # The last channel is gone by then, with the answers still to come on it.
+            self.do("disconnect")
         listed = [s for s in ("claude:a", "codex:b") if self.maybe(0.9)] or ["claude:a"]
         message = {"t": "welcome", "host": {"name": "Desk", "side_chat": True, "prompt_cancel": self.maybe()},
                    "sessions": [self.summary(s) for s in listed]}
@@ -333,7 +339,7 @@ class Random:
             if of:
                 self.do(self.pick("command_taken", "command_failed"), s=s, id="{{" + self.r.choice(of) + "}}", on=self.maybe())
         elif what == "side":
-            name = f"q{len(self.asked) + 1}"
+            name = f"asked{len(self.asked) + 1}"
             self.asked[name] = s
             self.do("side_ask", s=s, text="Why?", **{"as": name})
         elif what == "side_end":
@@ -349,6 +355,61 @@ class Random:
         elif what == "launch":
             self.do("launch_taken", launch=self.pick("l-1", "l-2"), agent="claude", path="/src/shop", on=self.maybe())
 
+    def ask(self):
+        """Something is asked of the Mac: about as many commands go out as this counts."""
+        s = self.pick("claude:a", "claude:a", "codex:b")
+        self.sends += 1
+        how = {"s": s, "as": f"r{self.sends}"}
+        task = {"id": self.pick("b", "b1", "a1", "m1"), **how}
+        what = self.r.choices(["tasks", "task_output", "task_log", "tasks_stop", "task_cancel", "tell", "load_commands", "load_models", "side_send",
+                               "side_stop", "side_end", "launch", "disconnect"], [6, 2, 6, 3, 2, 8, 2, 2, 3, 2, 2, 3, 0.5])[0]
+        if what in ("task_output", "task_cancel"):
+            self.do(what, **task)
+        elif what == "task_log":
+            self.do(what, **task, on=self.maybe(0.3))
+        elif what == "tasks_stop":
+            self.do(what, **how, **({"ids": [task["id"]]} if self.maybe() else {}))
+        elif what == "tell":
+            op, fields = self.pick(
+                ("turn.stop", {}), ("approval.decide", {"decision": self.pick("allow", "allow_session", "deny"), "reason": self.pick("No", "")}),
+                ("prompt.send", {"text": self.pick(*self.TEXTS)}), ("session.end", {}), ("session.rename", {"text": self.pick(*self.TEXTS)}),
+                ("launch.settings", {"mode": "plan", "keep": ["model"]}), ("session.take_over", {"hold": "h", "cancel": self.maybe()}))
+            self.do(what, op=op, **how, **fields)
+        elif what == "load_models":
+            self.do(what, agent=self.pick("claude", "codex"), **{"as": how["as"]})
+        elif what == "side_send":
+            self.do(what, s=s, text="Why?")
+        elif what == "launch":
+            fields = self.pick({"worktree": True}, {"text": "go"}, {"resume": "c1"}, {"resume": "c1", "copy": True}, {"resume": "c1", "read": True, "draft": "later"})
+            self.do(what, agent=self.pick("claude", "codex"), path="/src/shop", **{"as": how["as"]}, **fields)
+        elif what == "disconnect":
+            self.do(what)
+            if self.maybe():
+                self.welcome()
+        else:
+            self.do(what, **how)
+
+    def answer(self):
+        """To one of the last commands, or to none. It has all that any of them is answered with."""
+        q = "{{q%d}}" % self.r.randint(max(1, self.sends - 3), self.sends + 3)
+        if self.maybe(0.25):
+            self.mac(t="result", id=q, ok=False, code=self.pick("unsupported", "not_found", "unavailable", "busy", "queue_full", "limit"),
+                     **self.pick({}, {"message": "Said the Mac."}))
+            return
+        items = [self.pick({"id": f"i{n}", "at": T + n, "kind": "text", "text": f"Said {n}"}, {"id": f"i{n}", "at": T + n, "kind": "prompt", "text": "Do it"},
+                           {"id": f"i{n}", "at": T + n, "kind": "tool", "name": "Grep", "summary": "Grep: x", "ok": True},
+                           {"id": f"i{n}", "at": T + n, "kind": "tool", "name": "Grep", "summary": "Grep: x", "open": True})
+                 for n in range(self.r.randint(1, 5), self.r.randint(4, 9))]
+        tasks = [{"id": i, "kind": k, "state": self.pick("running", "running", "done", "failed"), "title": self.pick("", "Look"), "started_at": T,
+                  "ended_at": T + 5000, "can_stop": self.maybe(0.8), **self.pick({}, {}, {"by": "mac"})} for i, k in (("b1", "shell"), ("a1", "subagent")) if self.maybe(0.8)]
+        if self.maybe():
+            tasks.append({"id": "m1", "kind": "schedule", "state": "scheduled", "title": "Later", "next_at": T, "cancel": self.pick("together", "ask")})
+        data = {"tasks": tasks, "items": items, "state": self.pick("running", "done"), "earlier": self.maybe(), "gap": self.maybe(0.2), "text": "out",
+                "launch": "l-" + self.pick("a", "b", "1"), "resume": self.maybe(0.8), "copy": self.maybe(),
+                "models": [{"model": "large", "name": "Large", "efforts": ["low"], "default_effort": "low", "default": self.maybe(), "older": self.maybe(0.2)}], "permission_modes": ["manual", "plan"],
+                "commands": [{"name": "review", "run": "agent"}, {"name": "compact", "kind": "builtin", "run": "daemon"}]}
+        self.mac(t="result", id=q, ok=True, **self.pick({}, {}, {"message": "Done, said the Mac."}), **({"data": data} if self.maybe(0.95) else {}))
+
     def scenario(self, length):
         # Both sessions are there from the start: a step needs the one it is of.
         self.mac(t="welcome", host={"name": "Desk", "side_chat": True, "prompt_cancel": True}, sessions=[self.summary("claude:a"), self.summary("codex:b")])
@@ -357,6 +418,8 @@ class Random:
                 self.welcome()
             elif self.maybe(0.08):
                 self.mac(t="caught_up")
+            elif self.asks and self.maybe(0.3):
+                (self.answer if self.maybe(0.6) else self.ask)()
             elif self.maybe(0.7):
                 self.said()
             else:
@@ -466,7 +529,7 @@ def speed(args):
             directory.mkdir()
         # The same one several times: the first is slower, and the fastest says most.
         for length in args.lengths:
-            text = json.dumps({"every": length, "steps": Random(1).scenario(length)["steps"][:length]})
+            text = json.dumps({"every": length, "steps": Random(1, asks=False).scenario(length)["steps"][:length]})
             for n in range(args.times):
                 (source / f"long-{length}-{n}.json").write_text(text)
         # One after the other, so that neither slows the other down.

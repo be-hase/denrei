@@ -1,20 +1,30 @@
 package dev.hsbrysk.denrei
 
 import dev.hsbrysk.denrei.model.AtMac
+import dev.hsbrysk.denrei.model.BackgroundTasks
 import dev.hsbrysk.denrei.model.CommandsState
+import dev.hsbrysk.denrei.model.Core
 import dev.hsbrysk.denrei.model.Delivery
 import dev.hsbrysk.denrei.model.HostConnection
 import dev.hsbrysk.denrei.model.Launch
+import dev.hsbrysk.denrei.model.LaunchCandidate
+import dev.hsbrysk.denrei.model.LaunchRequest
+import dev.hsbrysk.denrei.model.LaunchSettings
 import dev.hsbrysk.denrei.model.MacText
+import dev.hsbrysk.denrei.model.Op
 import dev.hsbrysk.denrei.model.PromptAttempt
 import dev.hsbrysk.denrei.model.PromptCommand
 import dev.hsbrysk.denrei.model.Section
 import dev.hsbrysk.denrei.model.ServerMessage
 import dev.hsbrysk.denrei.model.SessionModel
+import dev.hsbrysk.denrei.model.SessionTask
 import dev.hsbrysk.denrei.model.SideChat
 import dev.hsbrysk.denrei.model.SlashCommand
+import dev.hsbrysk.denrei.model.SubagentLog
+import dev.hsbrysk.denrei.model.TakeOver
 import dev.hsbrysk.denrei.model.TimelineEntry
 import dev.hsbrysk.denrei.model.TimelineItem
+import dev.hsbrysk.denrei.model.Trouble
 import dev.hsbrysk.denrei.model.archived
 import dev.hsbrysk.denrei.model.atMac
 import dev.hsbrysk.denrei.model.atMacLabel
@@ -26,12 +36,14 @@ import dev.hsbrysk.denrei.model.endAsks
 import dev.hsbrysk.denrei.model.endMessage
 import dev.hsbrysk.denrei.model.endable
 import dev.hsbrysk.denrei.model.endedText
+import dev.hsbrysk.denrei.model.fileName
 import dev.hsbrysk.denrei.model.fresh
 import dev.hsbrysk.denrei.model.hasSettings
 import dev.hsbrysk.denrei.model.int
 import dev.hsbrysk.denrei.model.isOn
 import dev.hsbrysk.denrei.model.list
 import dev.hsbrysk.denrei.model.long
+import dev.hsbrysk.denrei.model.main
 import dev.hsbrysk.denrei.model.obj
 import dev.hsbrysk.denrei.model.openAtMac
 import dev.hsbrysk.denrei.model.parseObject
@@ -41,8 +53,11 @@ import dev.hsbrysk.denrei.model.staysAtMac
 import dev.hsbrysk.denrei.model.str
 import dev.hsbrysk.denrei.model.strings
 import dev.hsbrysk.denrei.model.text
+import dev.hsbrysk.denrei.model.userText
 import java.io.File
 import kotlin.math.abs
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -111,7 +126,16 @@ private fun plain(e: JsonElement): JsonElement = when (e) {
 }
 
 /** One scenario, played on a Mac's connection that has no channel. */
-class ScenarioRun(text: String, val host: HostConnection = host()) {
+class ScenarioRun(text: String, given: HostConnection? = null) {
+    val host = given ?: host(
+        core = object : Core {
+            override fun call(what: String, vararg fields: Pair<String, Any?>): JsonElement {
+                val o = fields.toMap()
+                if (what == "send") goes(o.getValue("json") as String, o.getValue("id") as String)
+                return JsonNull
+            }
+        },
+    )
     private val scenario = parseObject(text) ?: error("not JSON")
 
     /** What is shown is read after every step, or after every so many of a long one. */
@@ -130,6 +154,42 @@ class ScenarioRun(text: String, val host: HostConnection = host()) {
         val filled = filled(step) as JsonObject
         take(filled)
         then(n, filled)
+    }
+
+    /** What was sent, in order, as the Mac gets it: its `id`s are `{{q1}}`, `{{q2}}` and so on. */
+    private val sent = mutableListOf<JsonElement>()
+
+    /** What came of what the app asked, by the name its step gave it. */
+    private val answers = mutableMapOf<String, JsonElement>()
+    private val tasks = mutableMapOf<String, BackgroundTasks>()
+
+    private fun goes(json: String, id: String) {
+        val o = parseObject(json)!!
+        val n = "q${sent.size + 1}"
+        name(o.str("id")!!, n)
+        name(o.str("command_id")!!, "$n.command")
+        sent += said(JsonObject(o - "id" + ("sent_at" to time(o.long("sent_at")!!)))) as JsonObject
+        // The channel took it.
+        host.event("sent", """{"id":"$id"}""")
+    }
+
+    /** [value] with ids as a scenario names them. */
+    private fun said(value: JsonElement): JsonElement = when {
+        value is JsonObject -> JsonObject(value.mapValues { said(it.value) })
+        value is JsonArray -> JsonArray(value.map(::said))
+        value is JsonPrimitive && value.isString -> JsonPrimitive(said(value.content))
+        else -> value
+    }
+
+    /** Runs [ask], and keeps what came of it as [name]. */
+    private fun ask(name: String, ask: suspend () -> JsonElement?) {
+        main.launch(start = CoroutineStart.UNDISPATCHED) {
+            answers[name] = try {
+                ask() ?: JsonPrimitive("done")
+            } catch (e: Trouble) {
+                of("failed" to e.userText)
+            }
+        }
     }
 
     /** How long the steps took, in nanoseconds, without reading what is shown. */
@@ -175,12 +235,17 @@ class ScenarioRun(text: String, val host: HostConnection = host()) {
     private fun take(o: JsonObject) {
         o["mac"]?.let { message ->
             // One given as text goes as it is written. One the app can't read is passed over, as on a channel.
-            ServerMessage.of(message.text ?: message.toString())?.let(host::message)
+            val said = ServerMessage.of(message.text ?: message.toString()) ?: return
+            // The first message of a channel.
+            if (said is ServerMessage.Welcomed && !host.online) host.event("state", """{"state":"online"}""")
+            host.message(said)
             return
         }
         fun need(key: String) = o.str(key) ?: error("no $key in $o")
         fun session() = host.sessions[need("s")] ?: error("no session in $o")
         fun attempt() = attempts[need("as")]?.let { host.sessions.getValue(it.first) to it.second } ?: error("nothing sent as $o")
+        /** A tap on what isn't shown comes to nothing. */
+        fun <T : Any> there(what: T?, then: (T) -> Unit) = if (what != null) then(what) else answers[need("as")] = JsonPrimitive("not there")
         when (val step = need("do")) {
             "write" -> session().draft = need("text")
             // Send was tapped, and the channel took it.
@@ -230,8 +295,121 @@ class ScenarioRun(text: String, val host: HostConnection = host()) {
                 host.launching.accepted(Launch(need("launch"), need("agent"), need("path"), state = Launch.STARTING), o.isOn("on"))
             "failure_seen" -> host.launching.sawFailure(need("launch"))
             "dismiss" -> host.launching.dismiss(o.long("notice") ?: error("no notice in $o"))
+            "disconnect" -> host.event("state", """{"state":"offline"}""")
+            // Something a tap sends, as it is.
+            "tell" -> there(op(o, session())) { op -> ask(need("as")) { host.send(op).message?.let { JsonPrimitive(it.userText) } } }
+            "load_commands" -> session().let { session ->
+                ask(need("as")) {
+                    host.loadCommands(session)
+                    null
+                }
+            }
+            "load_models" -> need("agent").let { agent ->
+                ask(need("as")) {
+                    host.loadModels(agent)
+                    of(
+                        "models" to items(
+                            host.models[agent].orEmpty().map {
+                                of(
+                                    "model" to it.model, "name" to it.name, "efforts" to texts(it.efforts), "effort" to it.defaultEffort,
+                                    "default" to it.isDefault, "older" to it.isOlder,
+                                )
+                            },
+                        ),
+                        "modes" to texts(host.modes[agent].orEmpty()), "resumes" to (agent in host.resumes),
+                        "cannot_resume" to host.cannotResume(agent),
+                    )
+                }
+            }
+            "side_send" -> host.ask(need("text"), session())
+            "side_stop" -> session().let { session ->
+                ask(need("as")) {
+                    host.stopAsking(session)
+                    null
+                }
+            }
+            "side_end" -> session().let { session ->
+                ask(need("as")) {
+                    host.clearSideChat(session)
+                    null
+                }
+            }
+            "launch" -> request(o).let { request -> ask(need("as")) { JsonPrimitive(host.launch(request)) } }
+            "tasks" -> tasks(session()).let { tasks ->
+                ask(need("as")) {
+                    tasks.load()
+                    null
+                }
+            }
+            "task_output" -> tasks(session()).let { tasks ->
+                there(tasks.named(need("id"))) { task ->
+                    ask(need("as")) {
+                        when (val read = tasks.read(task)) {
+                            is BackgroundTasks.Read.Output -> with(read.output) {
+                                of("text" to text, "truncated" to truncated, "binary" to binary, "state" to state)
+                            }
+                            BackgroundTasks.Read.None -> JsonPrimitive("none")
+                            else -> JsonPrimitive("failed")
+                        }
+                    }
+                }
+            }
+            "task_log" -> tasks(session()).let { tasks ->
+                there(tasks.named(need("id"))) { task ->
+                    ask(need("as")) {
+                        when (val read = tasks.readLog(task, o.isOn("on"))) {
+                            is BackgroundTasks.Read.Logged -> JsonPrimitive("read, " + read.state)
+                            BackgroundTasks.Read.None -> JsonPrimitive("none")
+                            else -> JsonPrimitive("failed")
+                        }
+                    }
+                }
+            }
+            // Those named, or what Stop All ends.
+            "tasks_stop" -> tasks(session()).let { tasks ->
+                val some = if ("ids" in o) o.strings("ids").mapNotNull { tasks.named(it) } else tasks.stoppable
+                ask(need("as")) { tasks.stop(some)?.let(::JsonPrimitive) }
+            }
+            "task_cancel" -> tasks(session()).let { tasks ->
+                there(tasks.named(need("id"))) { task ->
+                    ask(need("as")) { tasks.cancel(task).let { (said, problem) -> of("said" to said?.userText, "problem" to problem) } }
+                }
+            }
             else -> error("unknown step $step")
         }
+    }
+
+    private fun tasks(session: SessionModel) = tasks.getOrPut(session.id) { BackgroundTasks(host, session) }
+
+    private fun BackgroundTasks.named(id: String) = tasks.find { it.id == id }
+
+    private fun settings(o: JsonObject) = LaunchSettings(o.str("model"), o.str("effort"), o.str("mode"))
+
+    private fun takeOver(o: JsonObject) = o.str("hold")?.let { TakeOver(it, o.isOn("interrupt"), o.isOn("when_idle")) }
+
+    private fun request(o: JsonObject): LaunchRequest {
+        val path = o.str("path")!!
+        return LaunchRequest(
+            o.str("agent")!!, LaunchCandidate(fileName(path), path, 0, true), o.isOn("worktree"), o.str("text").orEmpty(), o.strings("attachments"),
+            settings(o), o.str("resume"), takeOver(o), o.isOn("copy"), o.isOn("read"), draft = o.str("draft"),
+        )
+    }
+
+    /** What a tap in session [m] sends, by the name of its command. */
+    private fun op(o: JsonObject, m: SessionModel): Op? = when (val name = o.str("op")) {
+        "prompt.send" ->
+            Op.promptSend(m.id, o.str("text")!!, o.strings("attachments"), o.str("command")?.let { PromptCommand(it, o.str("args").orEmpty()) })
+        "prompt.cancel" -> Op.promptCancel(m.id, o.str("id")!!)
+        "approval.decide" -> m.approval?.let { Op.approvalDecide(m.id, it.n, o.str("decision")!!, o.str("reason"), it.digest) }
+        "turn.stop" -> m.stop
+        "session.rename" -> Op.sessionRename(m.id, o.str("text")!!)
+        "session.rc_off" -> Op.sessionRcOff(m.id)
+        "session.end" -> host.endCommand(m)
+        "session.unarchive" -> Op.sessionUnarchive(m.id)
+        "session.command" -> Op.sessionCommand(m.id, o.str("name")!!, o.str("args").orEmpty())
+        "session.take_over" -> Op.sessionTakeOver(m.id, takeOver(o)!!, o.isOn("cancel"))
+        "launch.settings" -> Op.launchSettings(m.id, settings(o), o.strings("keep").toSet())
+        else -> error("no tap sends $name")
     }
 
     // What is shown
@@ -255,6 +433,9 @@ class ScenarioRun(text: String, val host: HostConnection = host()) {
 
     private fun seen(): Map<String, JsonElement> {
         val out = mutableMapOf<String, JsonElement>("mac" to JsonPrimitive(host.name))
+        if (!host.online) out["offline"] = JsonPrimitive(true)
+        items(sent.toList())?.let { out["sent"] = it }
+        for ((name, answer) in answers) out["answer $name"] = said(answer)
         for (section in Section.entries) {
             texts(host.sessions(section).map { it.id })?.let { out["list." + section.name.lowercase()] = it }
         }
@@ -351,8 +532,50 @@ class ScenarioRun(text: String, val host: HostConnection = host()) {
             "side_clearing" to m.side.clearing?.let(::said),
             "rows" to items(m.items.map { row(it, m) }),
             "layout" to texts(TimelineEntry.layout(m.items, m.turnRuns).map(::entry)),
+        ).let { JsonObject(it + (tasks[m.id]?.let { t -> background(t, m) } ?: emptyMap())) }
+    }
+
+    private fun background(tasks: BackgroundTasks, m: SessionModel): JsonObject {
+        val logs = tasks.logs.flatMap { (id, log) ->
+            val rows = log.parts.filterIsInstance<SubagentLog.Part.Entry>().flatMap { rows(it.entry) }
+            listOf(
+                "log $id" to items(
+                    log.parts.map {
+                        when (it) {
+                            is SubagentLog.Part.Told -> of("id" to it.id, "told" to it.text)
+                            is SubagentLog.Part.Entry -> JsonPrimitive(entry(it.entry))
+                        }
+                    },
+                ),
+                "log_rows $id" to items(rows.map { row(it, m) }),
+                "log_earlier $id" to log.earlier,
+            )
+        }
+        return of(
+            "tasks" to items(tasks.tasks.map { task(it, tasks) }),
+            "tasks_unsupported" to tasks.unsupported,
+            "tasks_ending" to texts(tasks.ending.sorted()),
+            "logs_unsupported" to tasks.logsUnsupported,
+            *logs.toTypedArray(),
         )
     }
+
+    private fun rows(entry: TimelineEntry) = when (entry) {
+        is TimelineEntry.Item -> listOf(entry.item)
+        // One row stands for the times it was said, which a subagent's log has none of.
+        is TimelineEntry.Notice -> listOf(entry.item)
+        is TimelineEntry.Tools -> entry.items
+        is TimelineEntry.Folded -> entry.fold.items
+    }
+
+    /** Where it says when, the time itself: how a time is written is up to the phone. */
+    private fun task(t: SessionTask, tasks: BackgroundTasks) = of(
+        "id" to t.id, "name" to t.name, "kind" to t.kindText, "state" to t.stateText, "command" to t.command, "by" to t.byText,
+        "ran" to if (t.running) null else t.elapsed(System.currentTimeMillis()), "work" to t.workText, "can_stop" to t.canStop,
+        "ended" to t.endedAt?.let(::time), "next" to t.nextAt?.let(::time), "recurring" to t.recurring, "goes_with" to count(tasks.together(t)),
+        "in" to if (t in tasks.running) "running" else if (t in tasks.scheduled) "scheduled" else "finished",
+        "stop_all" to (t in tasks.stoppable), "agent_asked" to (t.cancel == "ask"),
+    )
 
     private fun exchange(e: SideChat.Exchange): JsonObject {
         val (state, text) = when (val s = e.state) {

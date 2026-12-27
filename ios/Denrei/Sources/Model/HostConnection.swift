@@ -276,6 +276,8 @@ final class HostConnection: Identifiable {
     #if DEBUG
     /// Answers commands in place of a Mac (Demo.swift).
     var demoAnswer: ((Command.Op) -> CommandResult?)?
+    /// Takes what goes out in place of a channel, as JSON: a result comes as any message (tests).
+    var demoChannel: ((Data) -> Void)?
     #endif
 
     init(host: PairedHost, keys: DeviceKeys) {
@@ -1661,6 +1663,17 @@ final class HostConnection: Identifiable {
         json: @escaping @MainActor () -> Data?, id: String, claim: @escaping @MainActor () -> Bool = { true },
         written: @escaping @MainActor () -> Void = {}
     ) async throws -> CommandResult {
+        #if DEBUG
+        if let demoChannel, state == .online {
+            return try await withCheckedThrowingContinuation { (c: CheckedContinuation<CommandResult, any Error>) in
+                guard let data = json(), claim() else { return c.resume(throwing: Skipped()) }
+                attempts += 1
+                pending[id] = (attempts, c)
+                written()
+                demoChannel(data)
+            }
+        }
+        #endif
         guard let session, state == .online else { throw ConnectionError.notConnected }
         return try await withCheckedThrowingContinuation { (c: CheckedContinuation<CommandResult, any Error>) in
             attempts += 1
@@ -1748,6 +1761,13 @@ extension HostConnection {
     func demo(throughHub hub: String) {
         path = .internet("relay")
         throughHub = hub
+    }
+
+    /// The channel is gone, and with it the answers still to come (tests).
+    func demoDisconnected() {
+        state = .offline
+        path = nil
+        failPending(ConnectionError.closed)
     }
 
     /// Shows the Mac not connected, with what its `welcome`s said kept (Demo.swift).

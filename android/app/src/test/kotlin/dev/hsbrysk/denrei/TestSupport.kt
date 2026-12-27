@@ -48,8 +48,8 @@ val silentCore = object : Core {
     override fun call(what: String, vararg fields: Pair<String, Any?>) = JsonNull
 }
 
-fun host(id: String = "h1") = HostConnection(
-    jsonOf("id" to id, "name" to "Mac $id"), silentCore, KeptInMemory(), ImageCache(File(System.getProperty("java.io.tmpdir"), "denrei-test")),
+fun host(id: String = "h1", core: Core = silentCore) = HostConnection(
+    jsonOf("id" to id, "name" to "Mac $id"), core, KeptInMemory(), ImageCache(File(System.getProperty("java.io.tmpdir"), "denrei-test")),
 ).also { it.event("state", """{"state":"online"}""") }
 
 fun HostConnection.says(json: String) = message(ServerMessage.of(json) ?: error("not a message: $json"))
