@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
-# Builds denrei-rtc as a static library for iOS devices, the simulator and macOS (arm64), and wraps
-# them in an xcframework with its C header (docs/adr/0012-webrtc-with-str0m.md). DenreiKit links it
-# as the binary target DenreiRtc (ios/DenreiKit/Package.swift): the app takes the iOS slices, and
-# `swift test` and denrei-swift-dev on the Mac take the macOS one.
+# Builds the Rust code of the iPhone's app, denrei-rtc and denrei-app in one static library
+# (daemon/crates/denrei-ios), for iOS devices, the simulator and macOS (arm64), and wraps them in an
+# xcframework with their C headers (docs/adr/0012-webrtc-with-str0m.md,
+# docs/adr/0033-one-app-core-in-rust.md). DenreiKit links it as the binary target DenreiRtc
+# (ios/DenreiKit/Package.swift): the app takes the iOS slices, and `swift test` and
+# denrei-swift-dev on the Mac take the macOS one.
 #
 #   scripts/build-rtc-xcframework.sh [output.xcframework]
 #
 # The default output is ios/build/DenreiRtc.xcframework, where DenreiKit looks for it; build it before
-# `swift build`, `swift test`, xcodegen or xcodebuild, and again after denrei-rtc changes. The
+# `swift build`, `swift test`, xcodegen or xcodebuild, and again after either crate changes. The
 # library is built with `cargo rustc --crate-type staticlib`, so it gets full LTO; it is
-# optimized for size and keeps panic = "unwind", because denrei-rtc catches panics at its ABI.
+# optimized for size and keeps panic = "unwind", because panics are caught at the ABI.
 # DENREI_RTC_OPT_LEVEL=s trades about 0.4 MB for speed. DENREI_RTC_FEATURES passes Cargo features to
 # every slice, for test builds only (scripts/internet-e2e.py says which): it needs an output of
 # its own, so the default output, the one the app links, never has them. Cargo builds into
@@ -41,7 +43,7 @@ export CARGO_PROFILE_RELEASE_LTO=true
 export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
 export CARGO_PROFILE_RELEASE_PANIC=unwind
 
-archive() { printf '%s/%s/release/libdenrei_rtc.a' "$target_dir" "$1"; }
+archive() { printf '%s/%s/release/libdenrei_ios.a' "$target_dir" "$1"; }
 
 # Taken before the build, so a manifest that changes meanwhile makes the stamp stale.
 rm -f "$stamp"
@@ -50,7 +52,7 @@ for t in "${targets[@]}"; do
   # A stale archive must not survive a failed or redirected build.
   rm -f "$(archive "$t")"
   cargo rustc --manifest-path "$root/daemon/Cargo.toml" --target-dir "$target_dir" --locked \
-    -p denrei-rtc --release --lib --crate-type staticlib --target "$t" ${features[@]+"${features[@]}"}
+    -p denrei-ios --release --lib --crate-type staticlib --target "$t" ${features[@]+"${features[@]}"}
   if [[ ! -s "$(archive "$t")" ]]; then
     echo "error: cargo didn't produce $(archive "$t")" >&2
     exit 1
@@ -59,10 +61,12 @@ done
 
 rm -rf "$work" "$out"
 mkdir -p "$work/include"
-cp "$root/daemon/crates/denrei-rtc/include/denrei_rtc.h" "$work/include/"
+cp "$root/daemon/crates/denrei-rtc/include/denrei_rtc.h" "$root/daemon/crates/denrei-ios/include/denrei_app.h" \
+  "$work/include/"
 cat > "$work/include/module.modulemap" <<'MAP'
 module DenreiRtc {
     header "denrei_rtc.h"
+    header "denrei_app.h"
     export *
 }
 MAP

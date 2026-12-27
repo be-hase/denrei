@@ -1,0 +1,19 @@
+[package]
+name = "denrei-ios"
+description = "The Rust code of the iPhone's app, in one library: denrei-rtc with its C ABI, and denrei-app behind one here"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[features]
+# denrei-rtc's own feature, for end-to-end tests on one machine. Never in a release build.
+e2e-unsignaled-classes = ["denrei-rtc/e2e-unsignaled-classes"]
+
+[dependencies]
+denrei-app.workspace = true
+denrei-rtc.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

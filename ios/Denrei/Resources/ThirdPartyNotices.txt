@@ -18,7 +18,7 @@ HighlightSwift 1.2.0 (MIT AND BSD-3-Clause)
     Copyright (c) 2006, Ivan Sagalaev.
   NOTICE of highlight.js: license text [4]
 
-This app and its extensions are built from Denrei's own code and, for the connection over the internet, the Rust crates below.
+The core of this app, which also connects to the Macs over the internet, is built from Denrei's own code and the Rust crates below.
 
 Rust crates
 -----------
@@ -788,6 +788,12 @@ universal-hash 0.6.1 (MIT OR Apache-2.0)
   LICENSE-APACHE: license text [9]
   LICENSE-MIT: license text [10]
     Copyright (c) 2019-2025 RustCrypto Developers
+
+uuid 1.29.3 (Apache-2.0 OR MIT)
+  LICENSE-APACHE: license text [9]
+  LICENSE-MIT: license text [10]
+    Copyright (c) 2014 The Rust Project Developers
+    Copyright (c) 2018 Ashley Mannix, Christopher Armstrong, Dylan DPC, Hunar Roop Kahlon
 
 wnaf 0.14.1 (Apache-2.0 OR MIT)
   LICENSE-APACHE: license text [9]

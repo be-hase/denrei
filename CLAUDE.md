@@ -8,7 +8,7 @@ Remote control for Claude Code and Codex from an iPhone or an Android phone: the
 
 | Path | What | Language |
 | --- | --- | --- |
-| `daemon/` | Cargo workspace: `denrei` (binary: daemon, CLI), `denrei-daemon`, `denrei-proto` (wire protocol), `denrei-rtc` (internet path, also linked by the iOS app), `denrei-device` (the device side, for the Android app), `denrei-app` (what an app makes of the Mac's messages; the Android app is on it, the iOS app has its own in Swift). `vendor/` holds changed copies of str0m crates | Rust |
+| `daemon/` | Cargo workspace: `denrei` (binary: daemon, CLI), `denrei-daemon`, `denrei-proto` (wire protocol), `denrei-rtc` (internet path), `denrei-device` (the device side, for the Android app), `denrei-app` (what an app makes of the Mac's messages; the Android app is on it, the iOS app has its own in Swift), `denrei-ios` (`denrei-rtc` and `denrei-app` as the one library the iOS app links). `vendor/` holds changed copies of str0m crates | Rust |
 | `.claude-plugin/`, `.agents/plugins/` | Marketplaces with no plugin in them, for Macs that still have them configured. Keep both ([ADR-0025](docs/adr/0025-no-agent-plugins.md)) | JSON |
 | `mac/` | Denrei for Mac, the menu bar app that bundles and runs the daemon; `DenreiControl/` is its control socket package | Swift |
 | `ios/` | The iOS app and its extensions; `DenreiKit/` is the protocol package shared with them | Swift |
@@ -16,7 +16,7 @@ Remote control for Claude Code and Codex from an iPhone or an Android phone: the
 | `gateway/` | The gateway and its relay, a Cloudflare Worker | TypeScript |
 | `protocol/` | Test vectors (`vectors/denrei-1.json`, used by Rust, Swift and TypeScript), the scenarios both apps play in their tests ([README](protocol/scenarios/README.md)) and the fingerprint word list (Rust and Swift) | JSON, text |
 | `docs/spec/`, `docs/adr/`, `docs/model/` | Specification, decision records, formal models (Quint and ProVerif; the Kani proofs are in the crates) | Markdown, Quint, ProVerif |
-| `scripts/` | End-to-end checks, the `denrei-rtc` xcframework build, the release build check, third-party notices | Python, shell |
+| `scripts/` | End-to-end checks, the build of the iOS app's Rust library (an xcframework), the release build check, third-party notices | Python, shell |
 | `site/` | The website on GitHub Pages, with the Mac app's Sparkle appcast | HTML |
 
 Toolchains are pinned in `mise.toml` (Rust, Node, XcodeGen, Java); `mise install` provides them. Xcode 26 builds the apps. The iOS library also needs the Rust targets `aarch64-apple-ios`, `aarch64-apple-ios-sim` and `aarch64-apple-darwin` (`rustup target add`), and the Android app `aarch64-linux-android` and `x86_64-linux-android`, the Android SDK and its NDK.
@@ -36,7 +36,7 @@ cargo build --manifest-path daemon/Cargo.toml --release               # the bina
 # Gateway
 (cd gateway && npm ci && npm run typecheck && npm test)
 
-# Swift: build denrei-rtc first, and again after it changes
+# Swift: build the Rust library first, and again after denrei-rtc, denrei-app or denrei-ios changes
 scripts/build-rtc-xcframework.sh
 (cd ios/DenreiKit && swift test)
 (cd mac/DenreiControl && swift test)

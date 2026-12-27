@@ -17,7 +17,7 @@
 #                        an App Store Connect API key, for signing without an account in Xcode
 # The bundle IDs, App Groups and gateways come from ios/Config/Local.xcconfig, as in any build.
 #
-# Before archiving it refuses the example values (team, bundle IDs, gateway), a denrei-rtc built
+# Before archiving it refuses the example values (team, bundle IDs, gateway), a Rust library built
 # for tests or from other dependencies, Release settings meant for Debug, a missing app icon,
 # and third-party notices out of date (scripts/third-party-notices.py --check). The archive is
 # signed for development; the export signs it for distribution. Both are checked: every bundle
@@ -128,7 +128,7 @@ verify_app() {
     LC_ALL=C file -b "$code" | grep '^Mach-O' >/dev/null || continue
     found=$((found + 1))
     [[ -s "$code" && -r "$code" ]] || fail "$code can't be read"
-    # denrei-rtc is linked into every executable: none may have the end-to-end switch.
+    # The Rust library is linked into every executable: none may have the end-to-end switch.
     "$root/scripts/check-release-build.sh" "$code" >/dev/null || fail "$code: built with an end-to-end test feature"
     # Debug-only hooks read these from the launch environment. Each name is longer than 15
     # bytes: a shorter one may be in the code's instructions only, where this doesn't see it.
@@ -228,13 +228,13 @@ out=${1:-"$ios/build/release"}
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 
-# The denrei-rtc the app links: the default one, without test features.
+# The Rust library the app links: the default one, without test features.
 [[ -z "${DENREI_RTC_XCFRAMEWORK+set}" ]] || fail "DENREI_RTC_XCFRAMEWORK is set: release builds link ios/build/DenreiRtc.xcframework"
-rtc="$ios/build/DenreiRtc.xcframework/ios-arm64/libdenrei_rtc.a"
+rtc="$ios/build/DenreiRtc.xcframework/ios-arm64/libdenrei_ios.a"
 [[ -s "$rtc" ]] || fail "no $rtc: run scripts/build-rtc-xcframework.sh"
 "$root/scripts/check-release-build.sh" "$rtc" >/dev/null || fail "$rtc was built with an end-to-end test feature"
 
-# The licenses the app shows (Settings, Acknowledgements) match the crates of denrei-rtc: the
+# The licenses the app shows (Settings, Acknowledgements) match the crates of the library: the
 # notices are up to date, and the library was built from the same Cargo.lock and manifests.
 "$root/scripts/third-party-notices.py" --check --app ios || fail "the third-party notices are out of date"
 stamp="$ios/build/DenreiRtc.inputs.sha256"

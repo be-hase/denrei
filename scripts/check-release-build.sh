@@ -70,7 +70,7 @@ if [[ -n "${DENREI_CHECK_E2E_BINARY:-}" ]]; then
   fi
 fi
 
-# The release build scripts build plain `-p denrei` and denrei-rtc, with no test features.
+# The release build scripts build plain `-p denrei` and denrei-ios, with no test features.
 scripts=("$root"/mac/scripts/*.sh "$root"/ios/scripts/*.sh "$root"/scripts/build-rtc-xcframework.sh)
 for script in "${scripts[@]}"; do
   [[ -f "$script" && -r "$script" ]] || fail "$script: missing"

@@ -101,13 +101,13 @@ Then restart the sessions that run ([08-setup-and-operations](docs/spec/08-setup
 | [docs/spec/](docs/spec/00-overview.md) | Design specification |
 | [docs/adr/](docs/adr/README.md) | Architecture decision records |
 | [docs/model/](docs/model/README.md) | Formal models: the session lifecycle and the record layer (Quint), the cryptographic protocol (ProVerif), and bounded proofs of the parsers (Kani) |
-| [daemon/](daemon/) | Rust workspace: the `denrei` binary (daemon and CLI), the daemon library `denrei-daemon`, the protocol crate `denrei-proto`, `denrei-rtc`, the internet path that the iOS app links too, and `denrei-device` and `denrei-app`, the device side and the sessions for the Android app |
+| [daemon/](daemon/) | Rust workspace: the `denrei` binary (daemon and CLI), the daemon library `denrei-daemon`, the protocol crate `denrei-proto`, `denrei-rtc`, the internet path, `denrei-device` and `denrei-app`, the device side and the sessions for the Android app, and `denrei-ios`, the library the iOS app links |
 | [mac/](mac/README.md) | Denrei for Mac: the menu bar app that bundles and runs the daemon |
 | [ios/](ios/) | iOS app (`Denrei`) with its extensions, the protocol package [`DenreiKit`](ios/DenreiKit/README.md), and the [App Store record](ios/AppStore/README.md) |
 | [android/](android/README.md) | The Android app |
 | [gateway/](gateway/README.md) | The gateway and its relay (Cloudflare Worker, deployed with the `cf` CLI) |
 | [protocol/](protocol/) | Cross-language test vectors, the scenarios both apps play in their tests, and the fingerprint word list |
-| [scripts/](scripts/) | End-to-end checks, the build of `denrei-rtc` for the iOS app, and the release build check |
+| [scripts/](scripts/) | End-to-end checks, the build of the iOS app's Rust library, and the release build check |
 | [site/](site/) | The website (GitHub Pages), with the Mac app's appcast |
 
 ## License

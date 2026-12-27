@@ -405,7 +405,7 @@ It then starts as in [1](#1-install-the-mac-app), from step 2.
 ### Build and install the iOS app
 
 ```sh
-scripts/build-rtc-xcframework.sh           # denrei-rtc for the app, in ios/build/DenreiRtc.xcframework
+scripts/build-rtc-xcframework.sh           # the app's Rust library, in ios/build/DenreiRtc.xcframework
 cd ios
 xcodegen generate
 xcodebuild -project Denrei.xcodeproj -scheme Denrei -configuration Debug \
@@ -417,9 +417,9 @@ cd ..
 
 The device must be connected (by cable, or on the same network after the first connection) and unlocked. `xcrun devicectl list devices` lists the devices and their names. Instead of the last two commands, you can run the `Denrei` scheme on the device from Xcode.
 
-DenreiKit links the internet path's library, `denrei-rtc`, as the binary target `DenreiRtc`: an xcframework with a slice for iOS devices, one for the simulator and one for macOS (arm64), which `swift test` and `denrei-swift-dev` use.
+DenreiKit links the app's Rust library, `denrei-ios`, as the binary target `DenreiRtc`. It has the internet path (`denrei-rtc`) and what an app makes of the Mac's messages (`denrei-app`) in one, since two Rust static libraries in an app clash. It is an xcframework with a slice for iOS devices, one for the simulator and one for macOS (arm64), which `swift test` and `denrei-swift-dev` use.
 
-- **When to build it.** Before `swift build`, `swift test`, `xcodegen` or `xcodebuild`, and again after `denrei-rtc` changes.
+- **When to build it.** Before `swift build`, `swift test`, `xcodegen` or `xcodebuild`, and again after `denrei-rtc`, `denrei-app` or `denrei-ios` changes.
 - **Size.** The library is built for size with full LTO, and adds about 1.8 MB to the app's executable as installed (stripped, as an archive build does; a plain `xcodebuild build` keeps the symbols, which about doubles the difference).
 - **Another build.** `DENREI_RTC_XCFRAMEWORK` points DenreiKit at another xcframework, relative to `ios/DenreiKit` (the end-to-end test build below uses it).
 
@@ -572,7 +572,7 @@ The official builds ([ADR-0011](../adr/0011-official-builds-and-push-gateway.md)
 ### The iOS app
 
 ```sh
-scripts/build-rtc-xcframework.sh          # denrei-rtc, without test features
+scripts/build-rtc-xcframework.sh          # the app's Rust library, without test features
 DEVELOPMENT_TEAM=<team ID> DENREI_EXPORT_OPTIONS=<path>/ExportOptions.plist DENREI_BUILD_NUMBER=<n> \
   ios/scripts/archive.sh                  # ios/build/release/Denrei.xcarchive and export/
 ```
@@ -587,8 +587,8 @@ DEVELOPMENT_TEAM=<team ID> DENREI_EXPORT_OPTIONS=<path>/ExportOptions.plist DENR
 Before archiving, the script refuses:
 
 - a `DENREI_RTC_XCFRAMEWORK`, even an empty one (release builds link `ios/build/DenreiRtc.xcframework`);
-- a denrei-rtc with the end-to-end switch;
-- a denrei-rtc built from another `daemon/Cargo.lock` or other manifests than the checkout's: `scripts/build-rtc-xcframework.sh` writes their digest, with the Rust toolchain's version, next to the XCFramework (`ios/build/DenreiRtc.inputs.sha256`), so the library has the crates the [third-party notices](#third-party-notices) list;
+- a Rust library with the end-to-end switch;
+- a Rust library built from another `daemon/Cargo.lock` or other manifests than the checkout's: `scripts/build-rtc-xcframework.sh` writes their digest, with the Rust toolchain's version, next to the XCFramework (`ios/build/DenreiRtc.inputs.sha256`), so the library has the crates the [third-party notices](#third-party-notices) list;
 - a Release configuration with `DEBUG` or testability;
 - a missing app icon;
 - [third-party notices](#third-party-notices) out of date.
@@ -613,7 +613,7 @@ Each bundle (the app, the widgets and the share extension) has a `PrivacyInfo.xc
   - file timestamps, `C617.1`: the sizes and modification dates of files in the app's container and its App Groups (caches, queues and lock files), read to age and bound them;
   - user defaults, `CA92.1` (the app's own settings) and `1C8F.1` (the App Group suites the app shares with its own extensions).
 
-  Every target links DenreiKit and denrei-rtc, so each one declares the same. In denrei-rtc, `fstat` comes from Rust's standard library: denrei-rtc reads no file's metadata, and the standard library's backtrace printer, which reads the loaded images, runs only on a panic while another panic unwinds, or with `RUST_BACKTRACE` set, which the apps never set.
+  Every target links DenreiKit and the Rust library in it, so each one declares the same. In the Rust library, `fstat` comes from Rust's standard library: Denrei's own code reads no file's metadata, and the standard library's backtrace printer, which reads the loaded images, runs only on a panic while another panic unwinds, or with `RUST_BACKTRACE` set, which the apps never set.
 - The automatic recognition language follows the keyboard last used in the app (the notification iOS posts when it changes). It doesn't read the list of active keyboards, an API that needs a reason.
 
 The App Privacy answer in App Store Connect, and the manifests' `NSPrivacyCollectedDataTypes`, must match each other and what the gateway keeps. The facts:
@@ -781,7 +781,7 @@ Each app carries the licenses of the code it is built from, in a text file it sh
 | File | What it covers |
 | --- | --- |
 | `mac/DenreiMac/Resources/ThirdPartyNotices.txt` | The Mac app's Swift package, Sparkle, and the `denrei` binary it bundles, for `aarch64-apple-darwin` and `x86_64-apple-darwin` |
-| `ios/Denrei/Resources/ThirdPartyNotices.txt` | denrei-rtc, which the iOS app and its extensions link, for `aarch64-apple-ios` |
+| `ios/Denrei/Resources/ThirdPartyNotices.txt` | denrei-ios, the Rust library that the iOS app and its extensions link, for `aarch64-apple-ios` |
 | `android/app/src/main/assets/ThirdPartyNotices.txt` | The Android app's libraries, and denrei-device, for `aarch64-linux-android` and `x86_64-linux-android` |
 
 `scripts/third-party-notices.py` writes them from `daemon/Cargo.lock`. Each file has, in this order:
@@ -811,7 +811,7 @@ After a change to the Rust dependencies, run `scripts/third-party-notices.py` an
 
 - **`--check`.** `scripts/third-party-notices.py --check` changes nothing and fails when a file is out of date (`--app mac` or `--app ios` checks one app's file, which needs only that app's Rust targets).
 - **Release scripts.** `ios/scripts/archive.sh` and `mac/scripts/release.sh` (also with `--local-check`) run `scripts/third-party-notices.py --check` for their app first, and check that the app they build carries the checkout's file.
-- **Inputs.** The iOS script also checks that the denrei-rtc it links was built from the checkout's `Cargo.lock` and manifests (above). A Mac release builds its daemon itself, and `--local-check` uses `mac/build/daemon/denrei` only if `mac/scripts/build-universal-daemon.sh` built it from them (it writes their digest to `mac/build/daemon/denrei.inputs.sha256`).
+- **Inputs.** The iOS script also checks that the Rust library it links was built from the checkout's `Cargo.lock` and manifests (above). A Mac release builds its daemon itself, and `--local-check` uses `mac/build/daemon/denrei` only if `mac/scripts/build-universal-daemon.sh` built it from them (it writes their digest to `mac/build/daemon/denrei.inputs.sha256`).
 - **Lockfile.** The build scripts run Cargo with `--locked`, so a build never changes `Cargo.lock` after the check.
 - `ios/scripts/archive.sh --verify` also runs `--check` first.
 

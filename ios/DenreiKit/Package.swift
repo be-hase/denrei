@@ -2,7 +2,7 @@
 import Foundation
 import PackageDescription
 
-/// denrei-rtc, the internet path, as a static library: built by scripts/build-rtc-xcframework.sh.
+/// denrei-ios, the internet path and the app's core in one static library: built by scripts/build-rtc-xcframework.sh.
 /// DENREI_RTC_XCFRAMEWORK (relative to this directory) points to a test build of it instead.
 let rtc = ProcessInfo.processInfo.environment["DENREI_RTC_XCFRAMEWORK"] ?? "../build/DenreiRtc.xcframework"
 

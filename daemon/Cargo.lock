@@ -708,6 +708,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "denrei-ios"
+version = "0.2.10"
+dependencies = [
+ "denrei-app",
+ "denrei-rtc",
+ "serde_json",
+]
+
+[[package]]
 name = "denrei-proto"
 version = "0.2.10"
 dependencies = [

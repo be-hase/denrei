@@ -2,7 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
   The privacy manifest (docs/spec/08-setup-and-operations.md#privacy). Every target has the same
-  one: they all link DenreiKit and denrei-rtc, whose file and settings APIs need a reason.
+  one: they all link DenreiKit and the Rust library in it, whose file and settings APIs need a reason.
   - No tracking. Two collected data types, neither linked to the user, both for App
     Functionality: Device ID and Other Data Types. The gateway's relay counts requests for about
     a minute under the device's public key (Device ID) and under an HMAC of the client's IP

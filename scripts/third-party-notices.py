@@ -10,7 +10,7 @@ built from, with the crate's own license files.
 Three files, each for what one app ships:
   mac/DenreiMac/Resources/ThirdPartyNotices.txt  the `denrei` binary the Mac app bundles
                                                  (aarch64-apple-darwin and x86_64-apple-darwin)
-  ios/Denrei/Resources/ThirdPartyNotices.txt     the denrei-rtc library the iOS app links
+  ios/Denrei/Resources/ThirdPartyNotices.txt     the denrei-ios library the iOS app links
                                                  (aarch64-apple-ios)
   android/app/src/main/assets/ThirdPartyNotices.txt
                                                  the denrei-device library in the Android app
@@ -91,13 +91,13 @@ OUTPUTS = [
     {
         "app": "ios",
         "path": "ios/Denrei/Resources/ThirdPartyNotices.txt",
-        "package": "denrei-rtc",
+        "package": "denrei-ios",
         "targets": ["aarch64-apple-ios"],
         "title": "Denrei",
         "swift_intro": "The app is built from Denrei's own code and, for the colors of code in "
                        "replies, the Swift package below.",
-        "intro": "This app and its extensions are built from Denrei's own code and, for the "
-                 "connection over the internet, the Rust crates below.",
+        "intro": "The core of this app, which also connects to the Macs over the internet, is built "
+                 "from Denrei's own code and the Rust crates below.",
     },
     {
         "app": "android",

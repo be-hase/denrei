@@ -22,7 +22,7 @@ ipad=${DENREI_SCREENSHOT_IPAD-iPad Pro 13-inch (M4)}
 failed=0
 dd=$root/ios/build/dd-screens
 
-[[ -d $root/ios/build/DenreiRtc.xcframework ]] || { echo "build denrei-rtc first: scripts/build-rtc-xcframework.sh" >&2; exit 1; }
+[[ -d $root/ios/build/DenreiRtc.xcframework ]] || { echo "build the Rust library first: scripts/build-rtc-xcframework.sh" >&2; exit 1; }
 
 udid() {
   xcrun simctl list devices available -j | python3 -c '

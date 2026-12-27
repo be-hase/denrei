@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/denrei-proto", "crates/denrei-rtc", "crates/denrei-app", "crates/denrei-device", "crates/denrei-daemon", "crates/denrei"]
+members = ["crates/denrei-proto", "crates/denrei-rtc", "crates/denrei-app", "crates/denrei-device", "crates/denrei-ios", "crates/denrei-daemon", "crates/denrei"]
 
 [workspace.package]
 version = "0.2.10"

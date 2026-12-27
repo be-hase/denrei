@@ -422,9 +422,10 @@ The daemon runs its maintenance hourly:
 daemon/                  Rust workspace
   crates/denrei-proto/   wire types, framing, crypto (shared by daemon and tests; test vectors)
   crates/denrei-daemon/  daemon library: store, state machines, adapters, transport
-  crates/denrei-rtc/     the internet path's WebRTC data channels, on str0m (also linked by the iOS app)
+  crates/denrei-rtc/     the internet path's WebRTC data channels, on str0m
   crates/denrei-device/  the device side: pairing, finding a Mac and the channel to it, for the Android app
   crates/denrei-app/     what an app makes of the Mac's messages: sessions, their timelines and launches, for the Android app
+  crates/denrei-ios/     denrei-rtc and denrei-app as the one static library the iOS app links, with their C interfaces
   crates/denrei/         the denrei binary (daemon, CLI)
   vendor/                vendored str0m crates
 gateway/                 the gateway: Cloudflare Worker (TypeScript, cf CLI; modes.ts names each mode's Worker)
