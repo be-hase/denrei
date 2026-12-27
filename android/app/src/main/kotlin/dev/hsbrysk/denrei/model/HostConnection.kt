@@ -116,13 +116,18 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
     // Sessions
 
     /** Most recent first, then by id, so that those of the same time keep their places. */
-    fun sessions(section: Section): List<SessionModel> = sessions.values.filter { it.summary.section == section }
+    fun sessions(section: Section): List<SessionModel> = sessions.values.filter { it.section == section }
         .sortedWith(compareByDescending<SessionModel> { it.lastActivity }.thenBy { it.id })
 
-    val needsAttention get() = sessions.values.count { it.summary.section == Section.NEEDS_YOU }
+    val needsAttention get() = sessions.values.count { it.section == Section.NEEDS_YOU }
 
     /** Has the core do [what] in [session], and shows what changed. Its answer. */
     fun did(session: String, what: String, vararg fields: Pair<String, Any?>): JsonElement? = take(sessionCore.did(session, what, *fields))
+
+    /** Tells the core what it goes by beside the Mac's messages. */
+    private fun knows() {
+        take(sessionCore.knows(online, resumes, models.keys))
+    }
 
     /** ...or do it about the Mac's launches. */
     fun launchesDid(what: String, vararg fields: Pair<String, Any?>): JsonElement? = take(tell(what, jsonOf(*fields)))
@@ -192,6 +197,7 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
             "failed" -> State.Failed(error?.let(::explain).orEmpty())
             else -> State.Offline
         }
+        knows()
         connectingSince = if (state != State.Connecting) null else connectingSince.takeIf { was == state } ?: System.currentTimeMillis()
         if (error != null) {
             // Not for one that says which side to update: forgetting the Mac wouldn't help.
@@ -290,10 +296,10 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
     private fun happened(e: Event, json: String) {
         // Before: a session new here that needs you changes that too.
         val before = sessions[e.s]
-        val needed = before?.let { it.summary.section == Section.NEEDS_YOU }
+        val needed = before?.let { it.section == Section.NEEDS_YOU }
         take(sessionCore.said(json, before?.images?.chips.orEmpty().map { it.id to it.uploadedId }))
         val session = sessions[e.s] ?: return
-        if (!replaying && (session.summary.section == Section.NEEDS_YOU) != needed) needsYouChanged()
+        if (!replaying && (session.section == Section.NEEDS_YOU) != needed) needsYouChanged()
     }
 
     // Commands
@@ -450,6 +456,7 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
 
     private fun note(agent: String, takesResume: Boolean) {
         resumes = if (takesResume) resumes + agent else resumes - agent
+        knows()
     }
 
     /** The Mac said what it takes for [agent], and doesn't resume its conversations. */
@@ -548,7 +555,7 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
      */
     fun continueInCopy(session: SessionModel) {
         val copy = session.copy
-        if (copy.starting || session.elsewhere == null) return
+        if (copy.starting || !session.may.copy) return
         copy.begin()
         main.launch(start = CoroutineStart.UNDISPATCHED) {
             try {

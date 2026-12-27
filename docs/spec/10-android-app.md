@@ -11,13 +11,13 @@ It runs on Android 10 (API 29) or later, on phones and tablets, and is built fro
 | Part | What |
 | --- | --- |
 | `daemon/crates/denrei-device` | The device core: pairing, finding a Mac, the channels and their resumption, relay requests, unpairing. A Rust library in the app |
-| `daemon/crates/denrei-app` | The sessions, in the same library: what a session is called, its timeline, what became of an instruction, the approval, the composer's text, the side chat and the launches, from the Mac's messages and what the user does |
+| `daemon/crates/denrei-app` | The sessions, in the same library: what a session is called, its timeline, what became of an instruction, the approval, the composer's text, the side chat, the launches, and what may be done with a session, from the Mac's messages and what the user does |
 | `core/` (Kotlin) | What the device core asks of the platform, and what the app asks of both: keys, the list of Macs, discovery, the network's state, speech |
 | `model/` | The Macs, what their sessions and launches show as `denrei-app` says it, New Session and images. Used on the main thread |
 | `ui/` | The screens, in Jetpack Compose |
 | `strings/Android.xcstrings` | Texts of this app alone ([Texts](#texts)) |
 
-The app and `denrei-app` talk through `open`, for the sessions of a Mac, and `tell`, with a message of the Mac's or something the user did. It answers with what changed: fields of a session, rows added, replaced or removed, launches, and what of them the app keeps across its restarts. The app makes the same changes in its copy, which the screens show. Texts of the app come as their keys in the string catalogs, and `text` gives that of a code of the Mac's ([05-protocol](05-protocol.md#text-codes)). All of it is JSON, on the main thread, and what can't be read changes nothing.
+The app and `denrei-app` talk through `open`, for the sessions of a Mac, and `tell`, with a message of the Mac's, something the user did, or what else the app knows of the Mac: whether it is connected, and what it said it takes for each agent. It answers with what changed: fields of a session, rows added, replaced or removed, launches, and what of them the app keeps across its restarts. The app makes the same changes in its copy, which the screens show. Texts of the app come as their keys in the string catalogs, and `text` gives that of a code of the Mac's ([05-protocol](05-protocol.md#text-codes)). All of it is JSON, on the main thread, and what can't be read changes nothing.
 
 The app and the device core talk through `create`, and `call` with a command as JSON. The device core calls back with its events, and for what the platform does:
 

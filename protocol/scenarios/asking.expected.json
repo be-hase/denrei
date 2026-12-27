@@ -9,7 +9,7 @@
 {"answer deny": {"failed": "The Mac refused (changed)."}},
 {"sent": {"keep": 2, "then": [{"command_id": "{{q3.command}}", "decision": "allow", "digest": "d3", "n": 3, "op": "approval.decide", "s": "claude:a", "sent_at": "now", "t": "cmd"}]}},
 {"answer allow": "no session-wide rule is available for this request; allowed once"},
-{"claude:a approval": null, "claude:a last_activity": 1765700003000, "claude:a layout": ["notice 3 x1"], "claude:a rows": [{"at": 1765700003000, "id": "3", "level": "info", "notice": "Allowed"}], "claude:a seq": 3, "claude:a unbegun": true},
+{"claude:a approval": null, "claude:a last_activity": 1765700003000, "claude:a layout": ["notice 3 x1"], "claude:a rows": [{"at": 1765700003000, "id": "3", "level": "info", "notice": "Allowed"}], "claude:a seq": 3},
 {"sent": {"keep": 3, "then": [{"command_id": "{{q4.command}}", "op": "prompt.send", "s": "claude:a", "sent_at": "now", "t": "cmd", "text": "go on"}]}},
 {"answer prompt": {"failed": "Too many instructions wait in this session already."}},
 {"sent": {"keep": 4, "then": [{"attachments": ["i1", "i2"], "command": {"args": "42", "name": "review"}, "command_id": "{{q5.command}}", "op": "prompt.send", "s": "claude:a", "sent_at": "now", "t": "cmd", "text": "/review 42"}]}},

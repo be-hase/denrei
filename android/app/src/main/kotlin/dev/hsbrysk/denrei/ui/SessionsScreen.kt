@@ -62,22 +62,12 @@ import dev.hsbrysk.denrei.model.Section
 import dev.hsbrysk.denrei.model.SessionModel
 import dev.hsbrysk.denrei.model.Trouble
 import dev.hsbrysk.denrei.model.Turn
-import dev.hsbrysk.denrei.model.archived
 import dev.hsbrysk.denrei.model.atMac
 import dev.hsbrysk.denrei.model.atMacLabel
-import dev.hsbrysk.denrei.model.conversationId
 import dev.hsbrysk.denrei.model.conversationStays
-import dev.hsbrysk.denrei.model.disconnectMessage
-import dev.hsbrysk.denrei.model.disconnectable
 import dev.hsbrysk.denrei.model.elsewhere
-import dev.hsbrysk.denrei.model.endAsks
-import dev.hsbrysk.denrei.model.endMessage
-import dev.hsbrysk.denrei.model.endable
 import dev.hsbrysk.denrei.model.fileName
 import dev.hsbrysk.denrei.model.main
-import dev.hsbrysk.denrei.model.openAtMac
-import dev.hsbrysk.denrei.model.resumable
-import dev.hsbrysk.denrei.model.section
 import dev.hsbrysk.denrei.model.userText
 import dev.hsbrysk.denrei.tr
 import kotlinx.coroutines.launch
@@ -127,13 +117,13 @@ fun SessionsScreen(host: HostConnection, screens: Screens) {
 
     fun end(session: SessionModel) {
         val op = host.endCommand(session)
-        if (session.endAsks(host)) asked = Asked.End(session, op) else run(op, true, LaunchRefusal.Kind.END)
+        if (session.may.endAsks) asked = Asked.End(session, op) else run(op, true, LaunchRefusal.Kind.END)
     }
 
     // The app connects to the Mac whose screens are open.
     OpensSession(host, screens)
-    val agents = ended.filter { it.conversationId != null }.map { it.summary.agent }.toSet() +
-        others.flatMap { it.second }.filter { it.conversationId != null }.map { it.summary.agent }
+    val agents = ended.filter { it.may.conversation != null }.map { it.summary.agent }.toSet() +
+        others.flatMap { it.second }.filter { it.may.conversation != null }.map { it.summary.agent }
     LaunchedEffect(host.online, agents) {
         // Whether the Mac resumes conversations says what Ended offers, and what End says.
         if (host.online) agents.sorted().filter(host::asksAgain).forEach { host.loadModels(it) }
@@ -267,7 +257,7 @@ fun SessionsScreen(host: HostConnection, screens: Screens) {
         is Asked.Rename -> AskText(tr("Rename"), tr("Label"), now.session.title, tr("Rename"), dismiss) {
             run(Op.sessionRename(now.session.id, it.trim()))
         }
-        is Asked.End -> Confirm(tr("End this session?"), now.session.endMessage(host), tr("End"), onDismiss = dismiss) {
+        is Asked.End -> Confirm(tr("End this session?"), now.session.may.endSays, tr("End"), onDismiss = dismiss) {
             run(now.op, true, LaunchRefusal.Kind.END)
         }
         is Asked.EndLaunch -> Confirm(tr("End this launch?"), endLaunchMessage(now.launch.agent, host), tr("End"), onDismiss = dismiss) {
@@ -275,7 +265,7 @@ fun SessionsScreen(host: HostConnection, screens: Screens) {
             run(Op.sessionEnd(launch = now.launch.id), kind = LaunchRefusal.Kind.END) { screens.launch(host, now.launch.id) }
         }
         is Asked.Disconnect -> Confirm(
-            tr("Disconnect this session?"), now.session.disconnectMessage(host), tr("Disconnect"), false, dismiss,
+            tr("Disconnect this session?"), now.session.may.disconnectSays, tr("Disconnect"), false, dismiss,
         ) { run(Op.sessionRcOff(now.session.id), true) }
         is Asked.Trouble -> Told(tr("Couldn't do that"), now.text, dismiss)
         is Asked.Info -> Told(null, now.text, dismiss)
@@ -382,10 +372,10 @@ private fun SessionRow(
                 Icon(Icons.Default.MoreVert, tr("More"), Modifier.size(20.dp), MaterialTheme.colorScheme.outline)
             }
             DropdownMenu(menu, { menu = false }) {
-                if (session.resumable(host)) Item(tr("Resume"), Icons.Default.PlayArrow, action = resume)
+                if (session.may.resume) Item(tr("Resume"), Icons.Default.PlayArrow, action = resume)
                 Item(tr("Rename"), Icons.Default.Edit, action = rename)
-                if (session.disconnectable) Item(tr("Disconnect"), Icons.Default.LinkOff, action = disconnect)
-                if (session.endable(host)) Item(tr("End"), Icons.Default.Cancel, true, end)
+                if (session.may.disconnect) Item(tr("Disconnect"), Icons.Default.LinkOff, action = disconnect)
+                if (session.may.end) Item(tr("End"), Icons.Default.Cancel, true, end)
             }
         }
     }
@@ -396,11 +386,11 @@ private fun describe(session: SessionModel): String {
     val s = session.summary
     val state = when {
         s.turn == Turn.STOPPING -> tr("Stopping…")
-        session.openAtMac -> atMacLabel(session.atMac)
+        session.may.openAtMac -> atMacLabel(session.atMac)
         session.elsewhere != null -> atMacLabel(session.elsewhere)
         // Codex: a turn started in a terminal there, which can be used here too.
         s.turn != Turn.IDLE && s.turnAtMac -> tr("Working at the Mac")
-        session.archived -> tr("Archived")
+        session.may.archived -> tr("Archived")
         else -> null
     }
     val worktree = tr("Worktree").takeIf { SessionModel.home(s.cwd).second }

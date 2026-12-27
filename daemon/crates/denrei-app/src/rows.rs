@@ -212,6 +212,16 @@ impl Rows {
         std::mem::take(&mut self.changes)
     }
 
+    /// Nothing was said yet, as far as these tell.
+    pub fn unbegun(&self) -> bool {
+        !self.is_empty()
+            && self.kept.iter().all(|row| match row.kind {
+                KeptKind::Assistant { .. } | KeptKind::Tool { .. } => false,
+                KeptKind::User => row.id.starts_with("failed-"),
+                _ => !row.id.starts_with("gap-"),
+            })
+    }
+
     pub fn is_empty(&self) -> bool {
         self.kept.is_empty()
     }

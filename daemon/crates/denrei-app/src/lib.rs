@@ -1,17 +1,18 @@
 //! What the apps make of the Mac's messages, the same on every platform: the sessions, their
-//! timelines, what waits to be sent, and the launches. No screen, no connection, no clock, no
-//! storage and no language of its own.
+//! timelines, what waits to be sent, the launches, and what may be done with a session. No screen,
+//! no connection, no clock, no storage and no language of its own.
 //!
 //! An app has a [`Host`] for each paired Mac. It hands over what the Mac says and what the user
 //! does, as JSON ([`Host::call`]), and gets back what changed, to be shown: the fields of a session
 //! that are others now, the changes of its rows, the launches, and what the app is to keep for the
-//! next [`Host`] of the same Mac. A text comes as its key in the apps' string
-//! catalogs ([`Text`]), for the app to translate.
+//! next [`Host`] of the same Mac. A text comes as its key in the apps' string catalogs ([`Text`]),
+//! for the app to translate.
 
 mod event;
 mod images;
 mod json;
 mod launches;
+mod may;
 mod rows;
 mod session;
 mod side;
@@ -26,6 +27,7 @@ use event::{AsSent, Body, Event, PromptCommand, Summary};
 use images::{ImageChanges, Images, Uploaded};
 use json::{Object, Read};
 use launches::{CopySent, HostDo, LaunchChanges, Launches, Request};
+use may::Mac;
 use rows::Change;
 use session::{Session, View};
 pub use text::{Hole, Text};
@@ -49,6 +51,8 @@ struct Call {
     what: Option<Do>,
     /// Something done about the Mac's launches.
     launches: Option<HostDo>,
+    /// What the app knows of the Mac, as it is now.
+    mac: Option<Mac>,
 }
 
 /// Something the user did in a session, or the app for them.
@@ -195,6 +199,7 @@ struct Shown {
 pub struct Host {
     sessions: BTreeMap<String, Shown>,
     launches: Launches,
+    mac: Mac,
     /// The Mac answers side questions, and can take an instruction out of its queue.
     side_chat: bool,
     prompt_cancel: bool,
@@ -224,18 +229,23 @@ impl Host {
             answer = self.does(&s, what, call.now)?;
         } else if let Some(what) = call.launches {
             answer = self.does_for_launches(what);
+        } else if let Some(mac) = call.mac
+            && mac != self.mac
+        {
+            self.mac = mac;
+            self.all().for_each(drop);
         }
         let launches = self.launches.changes()?;
         if launches.is_some() {
-            // Which launch started a session may be another now.
+            // Which launch started a session may be another now, and what may be done with it.
             self.all().for_each(drop);
         }
-        let known = &self.launches;
+        let (known, mac) = (&self.launches, &self.mac);
         let changes = self
             .sessions
             .iter_mut()
             .filter(|(_, shown)| shown.touched)
-            .map(|(s, shown)| shown.changed(s, known.of(s)))
+            .map(|(s, shown)| shown.changed(s, known, mac))
             .collect::<Result<_, _>>()?;
         serde_json::to_vec(&Answer {
             answer,
@@ -486,9 +496,15 @@ impl Host {
 }
 
 impl Shown {
-    fn changed<'a>(&mut self, s: &'a str, launched: Option<&str>) -> Result<Changed<'a>, Error> {
+    fn changed<'a>(
+        &mut self,
+        s: &'a str,
+        launches: &Launches,
+        mac: &Mac,
+    ) -> Result<Changed<'a>, Error> {
         self.touched = false;
-        let view = self.session.view(launched);
+        let may = may::may(s, &self.session, launches, mac);
+        let view = self.session.view(launches.of(s), may);
         let set = view.since(&self.view)?;
         self.view = view;
         Ok(Changed {

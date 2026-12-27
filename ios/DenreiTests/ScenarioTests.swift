@@ -675,7 +675,6 @@ final class ScenarioRun {
         o["seq"] = .integer(m.lastSeq)
         o["last_activity"] = m.lastActivity == .distantPast ? nil : said(m.lastActivity)
         o["images"] = list(m.imageIDs.map(JSONValue.string))
-        o["unbegun"] = flag(m.unbegun)
         o["palette"] = list(m.paletteCommands.map { .string($0.name + " " + $0.run.rawValue) })
         o["palette_state"] = switch m.commandsState {
         case .notLoaded: nil

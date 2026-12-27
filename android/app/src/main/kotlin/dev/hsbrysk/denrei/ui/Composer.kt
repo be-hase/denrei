@@ -65,13 +65,8 @@ import dev.hsbrysk.denrei.model.SlashPalette
 import dev.hsbrysk.denrei.model.Trouble
 import dev.hsbrysk.denrei.model.Turn
 import dev.hsbrysk.denrei.model.appending
-import dev.hsbrysk.denrei.model.archived
 import dev.hsbrysk.denrei.model.effortName
-import dev.hsbrysk.denrei.model.elsewhere
-import dev.hsbrysk.denrei.model.hasSettings
 import dev.hsbrysk.denrei.model.main
-import dev.hsbrysk.denrei.model.openAtMac
-import dev.hsbrysk.denrei.model.section
 import dev.hsbrysk.denrei.model.userText
 import dev.hsbrysk.denrei.tr
 import kotlinx.coroutines.launch
@@ -111,7 +106,7 @@ class ComposerState(
     lateinit var perform: (SlashCommand, String) -> Unit
 
     val agent get() = session.summary.agent
-    val online get() = host.online && session.summary.rc && session.summary.section != Section.ENDED
+    val online get() = host.online && session.summary.rc && session.section != Section.ENDED
     private val text get() = session.draft.trim()
     val pristine get() = text.isEmpty() && session.images.isEmpty
 
@@ -119,7 +114,7 @@ class ComposerState(
     private val runsNow get() = named?.first?.runsNow == true
 
     /** What is sent waits: for the turn to end, or for the conversation to be closed at the Mac. */
-    val queues get() = (session.summary.turn != Turn.IDLE || session.openAtMac) && !runsNow
+    val queues get() = (session.summary.turn != Turn.IDLE || session.may.openAtMac) && !runsNow
 
     /** The name being typed after `/`, while the palette is open. */
     val query get() = if (session.summary.closed || sending) null else SlashPalette.query(session.draft, agent)
@@ -131,14 +126,14 @@ class ComposerState(
     /** What is written while another Codex has the conversation goes with a copy of it. */
     val canSend
         get() = online && !sending && !session.copy.starting && !pristine && session.images.sendable &&
-            (session.elsewhere == null && !session.archived || runsNow)
+            (!session.may.copy && !session.may.archived || runsNow)
 
     val placeholder: String
         get() = when {
             !host.online -> tr("Not Connected")
-            session.summary.section == Section.ENDED -> tr("Ended")
+            session.section == Section.ENDED -> tr("Ended")
             !online -> tr("Not Connected")
-            session.elsewhere != null -> tr("Instruction for the copy")
+            session.may.copy -> tr("Instruction for the copy")
             queues -> tr("Instruction to queue")
             else -> tr("Type an instruction")
         }
@@ -282,7 +277,7 @@ fun Composer(state: ComposerState, room: Dp, openSettings: () -> Unit, openModes
         if (query != null && session.commandsStale) host.loadCommands(session)
     }
     LaunchedEffect(state.online) {
-        if (state.online && session.hasSettings && state.agent !in host.models) host.loadModels(state.agent)
+        if (state.online && session.may.settings && state.agent !in host.models) host.loadModels(state.agent)
     }
     LaunchedEffect(session.resendRequest) { state.resend() }
     LaunchedEffect(voice.active) { if (voice.active) state.dictating() }
@@ -324,7 +319,7 @@ fun Composer(state: ComposerState, room: Dp, openSettings: () -> Unit, openModes
                     }
                     AddImages(session.images, !state.sending, if (state.pristine) commands else null)
                     val s = session.summary
-                    if (session.hasSettings) {
+                    if (session.may.settings) {
                         if (Modes.offered(state.agent, host.modes[state.agent]).isNotEmpty()) {
                             ModeButton(state.agent, s.settings.mode ?: s.runs.mode, !s.restarting, openModes)
                         }

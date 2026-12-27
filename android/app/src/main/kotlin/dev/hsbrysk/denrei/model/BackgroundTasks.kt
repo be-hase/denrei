@@ -109,16 +109,16 @@ data class SessionTask(
         )
 
         /** What a session's summary names, until the Mac has answered, and on one too old to. */
-        fun named(summary: SessionSummary): List<SessionTask> {
-            if (summary.section == Section.ENDED) return emptyList()
-            return summary.background.map {
+        fun named(session: SessionModel): List<SessionTask> {
+            if (session.section == Section.ENDED) return emptyList()
+            return session.summary.background.map {
                 val kind = when (it.kind) {
                     "schedule" -> Kind.SCHEDULE
                     "subagent" -> Kind.SUBAGENT
                     else -> Kind.COMMAND
                 }
                 SessionTask(it.id, kind, if (kind == Kind.SCHEDULE) SCHEDULED else RUNNING, it.description, agentType = it.agentType)
-            } + summary.subagents.filter { a -> summary.background.none { it.id == a.id } }
+            } + session.summary.subagents.filter { a -> session.summary.background.none { it.id == a.id } }
                 .map { SessionTask(it.id, Kind.SUBAGENT, RUNNING, agentType = it.agentType) }
         }
 
@@ -254,7 +254,7 @@ class BackgroundTasks(private val host: HostConnection, private val session: Ses
     var ending by mutableStateOf(setOf<String>())
         private set
 
-    val tasks get() = listed ?: SessionTask.named(session.summary)
+    val tasks get() = listed ?: SessionTask.named(session)
     val running get() = tasks.filter { it.running }
     val scheduled get() = tasks.filter { it.state == SessionTask.SCHEDULED }
     val finished get() = tasks.filter { !it.running && it.state != SessionTask.SCHEDULED }

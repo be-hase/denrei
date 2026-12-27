@@ -94,6 +94,44 @@ impl Summary {
         self.0.str("status") == Some("closed")
     }
 
+    /// How it began: `launched` from a device, or something open at the Mac.
+    pub fn surface(&self) -> &str {
+        self.0.str("surface").unwrap_or_default()
+    }
+
+    /// Where a launched conversation is, of the places this version knows.
+    pub fn held(&self) -> Option<&str> {
+        let places = ["daemon", "releasing", "released", "mac", "leftover"];
+        let held = self.0.obj("launch")?.str("held")?;
+        places.contains(&held).then_some(held)
+    }
+
+    pub fn archived(&self) -> bool {
+        self.0.obj("launch").is_some_and(|l| l.on("archived"))
+    }
+
+    /// It restarts to take new settings.
+    pub fn restarting(&self) -> bool {
+        self.0.obj("launch").is_some_and(|l| l.on("restarting"))
+    }
+
+    /// What runs in it in the background: its kind, and whether the Mac started it.
+    pub fn background(&self) -> impl Iterator<Item = (&str, bool)> {
+        self.0
+            .objects("background")
+            .filter(|t| t.str("id").is_some())
+            .map(|t| {
+                (
+                    t.str("kind").unwrap_or_default(),
+                    t.str("by") == Some("mac"),
+                )
+            })
+    }
+
+    pub fn has_subagents(&self) -> bool {
+        self.0.objects("subagents").any(|a| a.str("id").is_some())
+    }
+
     /// The launch it runs in.
     pub fn launch_id(&self) -> Option<&str> {
         self.0.obj("launch")?.str("id")
@@ -114,6 +152,11 @@ impl Summary {
             "waiting" => Some(AtMac::Waiting),
             _ => None,
         }
+    }
+
+    /// A device can go on in a copy of what has it at the Mac.
+    pub fn mac_copies(&self) -> bool {
+        self.mac().is_some_and(|mac| mac.on("copy"))
     }
 
     pub fn at_mac_since(&self) -> Option<i64> {

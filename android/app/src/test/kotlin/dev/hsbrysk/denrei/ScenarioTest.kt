@@ -28,32 +28,18 @@ import dev.hsbrysk.denrei.model.TakeOver
 import dev.hsbrysk.denrei.model.TimelineEntry
 import dev.hsbrysk.denrei.model.TimelineItem
 import dev.hsbrysk.denrei.model.Trouble
-import dev.hsbrysk.denrei.model.archived
 import dev.hsbrysk.denrei.model.atMac
 import dev.hsbrysk.denrei.model.atMacLabel
-import dev.hsbrysk.denrei.model.commandAtMac
-import dev.hsbrysk.denrei.model.disconnectMessage
-import dev.hsbrysk.denrei.model.disconnectable
 import dev.hsbrysk.denrei.model.elsewhere
-import dev.hsbrysk.denrei.model.endAsks
-import dev.hsbrysk.denrei.model.endMessage
-import dev.hsbrysk.denrei.model.endable
-import dev.hsbrysk.denrei.model.endedText
 import dev.hsbrysk.denrei.model.fileName
-import dev.hsbrysk.denrei.model.fresh
-import dev.hsbrysk.denrei.model.hasSettings
 import dev.hsbrysk.denrei.model.int
 import dev.hsbrysk.denrei.model.isOn
 import dev.hsbrysk.denrei.model.list
 import dev.hsbrysk.denrei.model.long
 import dev.hsbrysk.denrei.model.main
 import dev.hsbrysk.denrei.model.obj
-import dev.hsbrysk.denrei.model.openAtMac
 import dev.hsbrysk.denrei.model.parseObject
-import dev.hsbrysk.denrei.model.resumable
 import dev.hsbrysk.denrei.model.resumeSettings
-import dev.hsbrysk.denrei.model.settingsBlocked
-import dev.hsbrysk.denrei.model.staysAtMac
 import dev.hsbrysk.denrei.model.str
 import dev.hsbrysk.denrei.model.strings
 import dev.hsbrysk.denrei.model.text
@@ -622,11 +608,11 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
             "status" to m.summary.status,
             "turn" to m.summary.turn,
             "rc" to m.summary.rc,
-            "chip" to m.summary.takeIf { m.hasSettings }?.let { s ->
+            "chip" to m.summary.takeIf { m.may.settings }?.let { s ->
                 val (name, effort) = modelLabel(s.settings, s.model, s.runs.effort, s.held == "mac", s.agent, host.models[s.agent].orEmpty())
                 listOfNotNull(name, effort).joinToString(" ")
             },
-            "mode" to m.summary.takeIf { m.hasSettings }?.let { it.settings.mode ?: it.runs.mode },
+            "mode" to m.summary.takeIf { m.may.settings }?.let { it.settings.mode ?: it.runs.mode },
             "activity" to m.activity?.text,
             "activity_spoken" to m.activity?.spoken,
             "activity_since" to m.activitySince?.let(::time),
@@ -665,7 +651,6 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
             "seq" to m.lastSeq,
             "last_activity" to m.lastActivity.takeIf { it != 0L }?.let(::time),
             "images" to texts(m.imageIds),
-            "unbegun" to m.unbegun,
             "palette" to texts(m.paletteCommands.map { it.name + " " + it.run.text }),
             "palette_state" to when (val state = m.commandsState) {
                 CommandsState.NotLoaded -> null
@@ -676,21 +661,21 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
             },
             // What a device may do with it, and what it is told of that.
             "at_mac" to m.atMac?.let<AtMac, String>(::atMacLabel),
-            "open_at_mac" to m.openAtMac,
+            "open_at_mac" to m.may.openAtMac,
             "elsewhere" to m.elsewhere?.let<AtMac, String>(::atMacLabel),
-            "archived" to m.archived,
-            "endable" to m.endable(host),
-            "disconnectable" to m.disconnectable,
-            "resumable" to m.resumable(host),
-            "stays_at_mac" to m.staysAtMac(host),
-            "end_asks" to m.endAsks(host),
-            "end_says" to if (m.endable(host)) m.endMessage(host) else null,
-            "disconnect_says" to if (m.disconnectable) m.disconnectMessage(host) else null,
-            "ended_says" to if (m.summary.closed || !m.summary.rc) m.endedText(host) else null,
-            "settings_blocked" to if (m.hasSettings) m.settingsBlocked(host) else null,
-            "has_settings" to m.hasSettings,
-            "command_at_mac" to m.commandAtMac(host),
-            "fresh" to m.fresh(host).let { (path, worktree) -> path + if (worktree) " worktree" else "" },
+            "archived" to m.may.archived,
+            "endable" to m.may.end,
+            "disconnectable" to m.may.disconnect,
+            "resumable" to m.may.resume,
+            "stays_at_mac" to m.may.staysAtMac,
+            "end_asks" to m.may.endAsks,
+            "end_says" to if (m.may.end) m.may.endSays else null,
+            "disconnect_says" to if (m.may.disconnect) m.may.disconnectSays else null,
+            "ended_says" to if (m.summary.closed || !m.summary.rc) m.may.endedSays else null,
+            "settings_blocked" to if (m.may.settings) m.may.settingsBlocked else null,
+            "has_settings" to m.may.settings,
+            "command_at_mac" to m.may.command,
+            "fresh" to m.may.freshPath + if (m.may.freshWorktree) " worktree" else "",
             "side" to items(m.side.exchanges.map(::exchange)),
             "side_offered" to m.side.offered,
             "side_unread" to m.side.unread,

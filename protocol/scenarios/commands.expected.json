@@ -8,7 +8,7 @@
 {"codex:c archived": null, "codex:c elsewhere": "Open in the ChatGPT App", "codex:c end_asks": true, "codex:c end_says": "This session ends here, and its conversation stays open at the Mac.", "codex:c last_activity": 1765700002000, "codex:c seq": 2, "codex:c stays_at_mac": true},
 {"claude:a draft": "/context"},
 {"claude:a draft": null},
-{"claude:a command_at_mac": null, "claude:a layout": ["notice running-context-{{k1}} x1"], "claude:a rows": [{"at": "now", "id": "running-context-{{k1}}", "level": "info", "notice": "Running /context"}], "claude:a unbegun": true},
+{"claude:a command_at_mac": null, "claude:a layout": ["notice running-context-{{k1}} x1"], "claude:a rows": [{"at": "now", "id": "running-context-{{k1}}", "level": "info", "notice": "Running /context"}]},
 {},
 {"claude:a last_activity": 1765700001000, "claude:a layout": {"keep": 0, "then": ["row 1"]}, "claude:a rows": {"keep": 0, "then": [{"at": 1765700001000, "id": "1", "output": "context", "text": "**12%** used"}]}, "claude:a seq": 1},
 {"claude:a draft": "/btw why?"},

@@ -43,9 +43,6 @@ import dev.hsbrysk.denrei.model.Modes
 import dev.hsbrysk.denrei.model.SessionModel
 import dev.hsbrysk.denrei.model.Trouble
 import dev.hsbrysk.denrei.model.main
-import dev.hsbrysk.denrei.model.openAtMac
-import dev.hsbrysk.denrei.model.settingsBlocked
-import dev.hsbrysk.denrei.model.takesSettingsAnytime
 import dev.hsbrysk.denrei.tr
 import kotlinx.coroutines.launch
 
@@ -87,7 +84,7 @@ fun ModeSheet(host: HostConnection, session: SessionModel, onDismiss: () -> Unit
     val unsaid = current == null || host.defaults(agent)?.mode == null && !host.awaitsDefaults(agent)
     val modes = (if (unsaid && Modes.defaultOffered(agent, current, true)) listOf(null) else emptyList()) +
         if (current == null || current in offered) offered else offered + current
-    val blocked = session.settingsBlocked(host)
+    val blocked = session.may.settingsBlocked
     var applying by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(host.online) { if (host.online && agent !in host.models) host.loadModels(agent) }
@@ -124,8 +121,8 @@ fun ModeSheet(host: HostConnection, session: SessionModel, onDismiss: () -> Unit
             Footnote(
                 when {
                     agent == Agent.CODEX -> tr("Codex takes the new mode from its next turn.")
-                    session.openAtMac -> tr("The new mode applies once the conversation goes on here.")
-                    session.takesSettingsAnytime -> tr("Claude Code takes the new mode at once; the conversation goes on.")
+                    session.may.openAtMac -> tr("The new mode applies once the conversation goes on here.")
+                    session.may.settingsAnytime -> tr("Claude Code takes the new mode at once; the conversation goes on.")
                     else -> tr("Claude Code restarts to change its mode; the conversation goes on.")
                 },
             )

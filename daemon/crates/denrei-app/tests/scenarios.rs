@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 type Object = Map<String, Value>;
 
 /// The facts of a session that are the core's, by their names in a scenario.
-const FACTS: [&str; 25] = [
+const FACTS: [&str; 39] = [
     "title",
     "directory",
     "status",
@@ -39,6 +39,20 @@ const FACTS: [&str; 25] = [
     "side_unread",
     "side_clearing",
     "rows",
+    "open_at_mac",
+    "archived",
+    "endable",
+    "disconnectable",
+    "resumable",
+    "stays_at_mac",
+    "end_asks",
+    "end_says",
+    "disconnect_says",
+    "ended_says",
+    "settings_blocked",
+    "has_settings",
+    "command_at_mac",
+    "fresh",
 ];
 
 #[test]
@@ -61,6 +75,7 @@ fn every_scenario_shows_what_it_has_to() {
         let expected: Vec<Object> = serde_json::from_str(&expected).unwrap();
         assert_eq!(steps.len(), expected.len(), "{name}");
         let mut app = App::default();
+        app.call(r#"{"now":1,"mac":{"online":true,"resumes":[],"models":[]}}"#);
         let mut has = BTreeMap::new();
         for (n, (step, changed)) in steps.iter().zip(expected).enumerate() {
             app.take(step);
@@ -410,7 +425,34 @@ impl App {
         };
         let field = |name: &str| shown.fields.get(name).cloned().unwrap_or_default();
         let objects = |name: &str| field(name).as_array().cloned().unwrap_or_default();
+        let may = field("may");
+        let says = |text: &Value| -> Value {
+            match text {
+                Value::Null => Value::Null,
+                Value::Array(lines) => {
+                    let lines: Vec<_> = lines.iter().map(english).collect();
+                    lines.join("\n").into()
+                }
+                text => english(text).into(),
+            }
+        };
         let value = match fact {
+            "open_at_mac" | "archived" | "stays_at_mac" | "end_asks" => may[fact].clone(),
+            "endable" => may["end"].clone(),
+            "disconnectable" => may["disconnect"].clone(),
+            "resumable" => may["resume"].clone(),
+            "has_settings" => may["settings"].clone(),
+            "command_at_mac" => may["command"].clone(),
+            "end_says" if may["end"] == false => Value::Null,
+            "disconnect_says" if may["disconnect"] == false => Value::Null,
+            "settings_blocked" if may["settings"] == false => Value::Null,
+            "end_says" | "disconnect_says" | "ended_says" | "settings_blocked" => says(&may[fact]),
+            "fresh" => {
+                let worktree = may["fresh"]["worktree"] == true;
+                let path = may["fresh"]["path"].as_str().unwrap();
+                // Said even when it is empty.
+                return format!("{path}{}", if worktree { " worktree" } else { "" }).into();
+            }
             "title" => {
                 let title = field("title");
                 let text = title["text"].as_str().unwrap();

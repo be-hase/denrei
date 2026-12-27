@@ -30,7 +30,6 @@ import dev.hsbrysk.denrei.model.HostConnection
 import dev.hsbrysk.denrei.model.SessionModel
 import dev.hsbrysk.denrei.model.SlashCommand
 import dev.hsbrysk.denrei.model.SlashPalette
-import dev.hsbrysk.denrei.model.takesSettingsAnytime
 import dev.hsbrysk.denrei.tr
 
 /** Above the composer while a command's name is typed: those that match, by section. Choosing doesn't send. */
@@ -52,7 +51,7 @@ fun Palette(session: SessionModel, host: HostConnection, query: String, room: Dp
         LazyColumn(Modifier.heightIn(max = minOf(room, 290.dp)), contentPadding = PaddingValues(bottom = 8.dp)) {
             for ((title, commands) in sections) {
                 item(title) { SectionTitle(title, Modifier.padding(top = 0.dp)) }
-                items(commands, { it.name }) { Row(it, agent, query, session.takesSettingsAnytime, choose) }
+                items(commands, { it.name }) { Row(it, agent, query, session.may.settingsAnytime, choose) }
             }
             if (note != null || sections.isEmpty()) {
                 item("note") { Quiet(note ?: tr("No command matches"), Modifier.padding(16.dp)) }

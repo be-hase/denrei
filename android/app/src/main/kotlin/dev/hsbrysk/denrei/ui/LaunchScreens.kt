@@ -74,21 +74,11 @@ import dev.hsbrysk.denrei.model.Trouble
 import dev.hsbrysk.denrei.model.appending
 import dev.hsbrysk.denrei.model.atMac
 import dev.hsbrysk.denrei.model.atMacLabel
-import dev.hsbrysk.denrei.model.conversationId
 import dev.hsbrysk.denrei.model.effortName
-import dev.hsbrysk.denrei.model.endAsks
-import dev.hsbrysk.denrei.model.endable
 import dev.hsbrysk.denrei.model.fileName
 import dev.hsbrysk.denrei.model.main
-import dev.hsbrysk.denrei.model.maybeOpenAtMac
-import dev.hsbrysk.denrei.model.openAtMac
 import dev.hsbrysk.denrei.model.resumeRequest
 import dev.hsbrysk.denrei.model.resumeSettings
-import dev.hsbrysk.denrei.model.section
-import dev.hsbrysk.denrei.model.settingsBlocked
-import dev.hsbrysk.denrei.model.staysAtMac
-import dev.hsbrysk.denrei.model.stopFailed
-import dev.hsbrysk.denrei.model.takesSettingsAnytime
 import dev.hsbrysk.denrei.model.userText
 import dev.hsbrysk.denrei.tr
 import java.text.Collator
@@ -261,7 +251,7 @@ fun NewSessionSheet(host: HostConnection, launched: (String) -> Unit, open: (Str
             form.past, form.picked,
             open = { c ->
                 // It is in the list of sessions already: there, in place of this form.
-                "${form.agent}:${c.id}".takeIf { id -> host.sessions[id]?.let { it.summary.section != Section.ENDED } == true }?.let { id ->
+                "${form.agent}:${c.id}".takeIf { id -> host.sessions[id]?.let { it.section != Section.ENDED } == true }?.let { id ->
                     {
                         close()
                         open(id)
@@ -446,7 +436,7 @@ fun SessionSettingsSheet(host: HostConnection, session: SessionModel, onDismiss:
     var before by remember { mutableStateOf(current) }
     var sending by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    val blocked = session.settingsBlocked(host)
+    val blocked = session.may.settingsBlocked
     LaunchedEffect(host.online) { if (host.online) host.loadModels(agent) }
     // What it runs with when nothing is chosen.
     LaunchedEffect(host.online) { host.loadDefaults(agent, cwd) }
@@ -489,8 +479,8 @@ fun SessionSettingsSheet(host: HostConnection, session: SessionModel, onDismiss:
             Footnote(
                 when {
                     agent == Agent.CODEX -> tr("New settings apply from Codex's next turn.")
-                    session.openAtMac -> tr("New settings apply once the conversation goes on here.")
-                    session.takesSettingsAnytime -> tr("Claude Code takes new settings at once; the conversation goes on.")
+                    session.may.openAtMac -> tr("New settings apply once the conversation goes on here.")
+                    session.may.settingsAnytime -> tr("Claude Code takes new settings at once; the conversation goes on.")
                     else -> tr("Claude Code restarts to take new settings; the conversation goes on.")
                 },
             )
@@ -516,10 +506,10 @@ fun ResumeSheet(host: HostConnection, session: SessionModel, launched: (String) 
     val hold = remember { ResumeHold() }
     // Claude Code run in the background by an older Mac: it goes on as it last ran.
     val keepsSettings = s.agent == Agent.CLAUDE && s.surface == SessionSummary.LAUNCHED && s.held == null
-    val openAtMac = hold.atMac || s.held == "mac" && session.maybeOpenAtMac
+    val openAtMac = hold.atMac || s.held == "mac" && session.may.maybeOpenAtMac
     val mac = if (hold.atMac) hold.mac else session.atMac
     val opened = mac?.takeIf { openAtMac && it.opens }
-    val id = session.conversationId
+    val id = session.may.conversation
 
     LaunchedEffect(host.online, s.held) {
         if (!host.online) return@LaunchedEffect
@@ -588,7 +578,7 @@ fun ResumeSheet(host: HostConnection, session: SessionModel, launched: (String) 
                         else -> tr("This conversation is open at the Mac. Close it there to resume it here.")
                     },
                 )
-            } else if (session.maybeOpenAtMac && !hold.known) {
+            } else if (session.may.maybeOpenAtMac && !hold.known) {
                 Footnote(tr("If this session is still open at the Mac, close it there first."))
             }
             if (keepsSettings) {
@@ -753,22 +743,22 @@ fun endItems(host: HostConnection): List<EndItem> {
     val found = mutableListOf<Pair<EndItem, String?>>()
     fun add(key: String, op: Op, session: SessionModel?, agent: String, path: String, note: String?) {
         val s = session?.summary
-        val scheduled = s?.background?.any { it.kind == "schedule" } == true && !session.openAtMac
+        val scheduled = s?.background?.any { it.kind == "schedule" } == true && !session.may.openAtMac
         val title = session?.title ?: fileName(path)
-        val asks = session?.endAsks(host) ?: true
-        found += EndItem(key, op, title, agent, path, session?.staysAtMac(host) == true, (s?.queue ?: 0) > 0, scheduled, asks) to note
+        val asks = session?.may?.endAsks ?: true
+        found += EndItem(key, op, title, agent, path, session?.may?.staysAtMac == true, (s?.queue ?: 0) > 0, scheduled, asks) to note
     }
     for (launch in host.launches.values.filter { it.active }) {
         val session = launch.session?.let { host.sessions[it] }
         // Its session is another launch's by this time, or has ended.
-        if (session != null && ((session.summary.launchId ?: launch.id) != launch.id || !session.endable(host))) continue
-        val note = if (launch.state == Launch.STARTING) "starting" else if (session?.openAtMac == true) "mac" else null
+        if (session != null && ((session.summary.launchId ?: launch.id) != launch.id || !session.may.end)) continue
+        val note = if (launch.state == Launch.STARTING) "starting" else if (session?.may?.openAtMac == true) "mac" else null
         add("l:${launch.id}", Op.sessionEnd(launch = launch.id), session, launch.agent, session?.summary?.cwd ?: launch.path, note)
     }
-    for (session in host.sessions.values.filter { it.endable(host) }) {
+    for (session in host.sessions.values.filter { it.may.end }) {
         val launch = session.summary.launchId ?: host.launchOf(session.id)?.id
         if (launch != null && found.any { it.first.key == "l:$launch" }) continue
-        val note = if (session.stopFailed(host)) "failed" else if (session.openAtMac) "mac" else null
+        val note = if (session.may.stopFailed) "failed" else if (session.may.openAtMac) "mac" else null
         add("s:${session.id}", host.endCommand(session), session, session.summary.agent, session.summary.cwd, note)
     }
     val whats = whats(found.map { it.first })

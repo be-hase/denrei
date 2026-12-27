@@ -30,7 +30,7 @@
 {},
 {"notices": {"keep": 1, "then": []}},
 {"claude:q end_asks": null, "launch l9": {"agent": "claude", "device": "Phone", "path": "/src/shop", "session": "claude:q", "state": "bound"}, "notices": null},
-{"claude:q command_at_mac": null, "claude:q end_asks": true, "claude:q last_activity": 1765700002000, "claude:q layout": ["notice 2 x1"], "claude:q rows": [{"at": 1765700002000, "id": "2", "level": "error", "notice": "It couldn't be stopped"}], "claude:q seq": 2, "claude:q unbegun": true, "launch l9": {"agent": "claude", "device": "Phone", "path": "/src/shop", "session": "claude:q", "state": "bound", "stop_failed": true}},
+{"claude:q command_at_mac": null, "claude:q end_asks": true, "claude:q last_activity": 1765700002000, "claude:q layout": ["notice 2 x1"], "claude:q rows": [{"at": 1765700002000, "id": "2", "level": "error", "notice": "It couldn't be stopped"}], "claude:q seq": 2, "launch l9": {"agent": "claude", "device": "Phone", "path": "/src/shop", "session": "claude:q", "state": "bound", "stop_failed": true}},
 {"launch l9": {"agent": "claude", "device": "Phone", "path": "/src/shop", "session": "claude:q", "state": "ended", "stop_failed": true}},
 {"claude:q last_activity": 1765700003000, "claude:q seq": 3},
 {"claude:q chip": null, "claude:q ended_says": "Its agent may still be running on the Mac. End the session to stop it.", "claude:q has_settings": null, "claude:q last_activity": 1765700004000, "claude:q rc": null, "claude:q seq": 4, "list.ended": {"keep": 0, "then": ["claude:q", "codex:n", "claude:y"]}, "list.idle": null},

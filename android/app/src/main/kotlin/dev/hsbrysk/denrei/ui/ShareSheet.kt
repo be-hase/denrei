@@ -19,7 +19,6 @@ import dev.hsbrysk.denrei.model.Section
 import dev.hsbrysk.denrei.model.SessionModel
 import dev.hsbrysk.denrei.model.Shared
 import dev.hsbrysk.denrei.model.readImage
-import dev.hsbrysk.denrei.model.section
 import dev.hsbrysk.denrei.tr
 
 /** Which session something shared from another app is for. It goes in the composer there, to be sent. */
@@ -57,7 +56,7 @@ fun ShareSheet(shared: Shared, onDismiss: () -> Unit) {
             }
             for (host in model.hosts) {
                 item("host-${host.id}") { SectionTitle(host.name) }
-                val sessions = host.sessions.values.filter { it.summary.section != Section.ENDED }.sortedByDescending { it.lastActivity }
+                val sessions = host.sessions.values.filter { it.section != Section.ENDED }.sortedByDescending { it.lastActivity }
                 if (!host.online) {
                     item("away-${host.id}") {
                         Group {

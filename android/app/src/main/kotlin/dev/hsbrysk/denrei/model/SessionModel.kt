@@ -23,18 +23,6 @@ enum class Section {
         }
 }
 
-val SessionSummary.section: Section
-    get() = when {
-        // Closed, or not used from devices any more.
-        closed || !rc -> Section.ENDED
-        turn == Turn.AWAITING_APPROVAL -> Section.NEEDS_YOU
-        turn == Turn.RUNNING || turn == Turn.STOPPING -> Section.RUNNING
-        // A turn of what has it at the Mac, which isn't the session's.
-        mac?.state == AtMac.WAITING -> Section.NEEDS_YOU
-        mac?.state == AtMac.BUSY -> Section.RUNNING
-        else -> Section.IDLE
-    }
-
 /** An instruction as it goes to the Mac. Sent again unchanged, it keeps its command, so it runs once. */
 data class PromptAttempt(
     val text: String,
@@ -74,6 +62,12 @@ sealed interface CommandsState {
 class SessionModel(summary: SessionSummary, val host: HostConnection) {
     val id = summary.id
     var summary by mutableStateOf(summary)
+        private set
+    var section by mutableStateOf(Section.IDLE)
+        private set
+
+    /** What a device may do with it, and is told of that. */
+    var may by mutableStateOf(May())
         private set
     private val rows = mutableStateListOf<TimelineItem>()
     val items: List<TimelineItem> get() = rows
@@ -270,7 +264,7 @@ class SessionModel(summary: SessionSummary, val host: HostConnection) {
     val paletteCommands: List<SlashCommand>
         get() {
             // Nothing goes on in a Codex thread another Codex has, or an archived one.
-            val open = elsewhere == null && !archived
+            val open = !may.copy && !may.archived
             return SlashCommand.merged(if (open) commands else commands.filter { it.name != "compact" }, side.offered)
         }
 
@@ -323,13 +317,6 @@ class SessionModel(summary: SessionSummary, val host: HostConnection) {
         did("notice", "text" to text, "level" to level)
     }
 
-    /** Nothing was said in it yet, as far as its history tells. */
-    val unbegun: Boolean
-        get() = items.isNotEmpty() && items.none {
-            it.id.startsWith("gap-") || it.kind is TimelineItem.Assistant || it.kind is TimelineItem.Tool ||
-                it.kind is TimelineItem.User && !it.id.startsWith("failed-")
-        }
-
     /** The last final reply's Markdown, or the latest text of a turn that hasn't given one. */
     val lastReply: String?
         get() {
@@ -373,6 +360,8 @@ class SessionModel(summary: SessionSummary, val host: HostConnection) {
         fun texts() = list().mapNotNull { it.text }
         when (field) {
             "summary" -> SessionSummary.of(value as JsonObject)?.let { summary = it }
+            "section" -> section = Section.valueOf(value.text!!.uppercase())
+            "may" -> may = May.of(value as JsonObject)
             "title" -> title = (value as JsonObject).let { if (it.isOn("long")) cut(it.str("text").orEmpty()) else it.str("text").orEmpty() }
             "directory" -> directory = value.text.orEmpty()
             "activity" -> activity = Activity.of(value)

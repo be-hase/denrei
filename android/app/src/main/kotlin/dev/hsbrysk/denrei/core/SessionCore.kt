@@ -49,6 +49,10 @@ class SessionCore {
     fun did(what: String, fields: JsonObject): JsonObject? =
         tell(jsonOf("now" to System.currentTimeMillis(), "launches" to jsonOf(what to fields)).toString())
 
+    /** What the app knows of the Mac beside its messages: the agents whose conversations it resumes, and those it said its [models] for. */
+    fun knows(online: Boolean, resumes: Set<String>, models: Set<String>): JsonObject? =
+        tell(jsonOf("now" to System.currentTimeMillis(), "mac" to jsonOf("online" to online, "resumes" to resumes.toList(), "models" to models.toList())).toString())
+
     private fun tell(call: String): JsonObject? = try {
         parseObject(Native.tell(sessions, call.toByteArray()).decodeToString())
     } catch (e: RuntimeException) {

@@ -496,6 +496,21 @@ impl Launches {
         latest.map(|l| l.id.as_str())
     }
 
+    pub fn stop_failed(&self, id: &str) -> bool {
+        self.stop_failures.contains(id)
+    }
+
+    /// Whether launch `id` can still be ended. None for one this doesn't know.
+    pub fn active(&self, id: &str) -> Option<bool> {
+        self.all.get(id).map(Launch::active)
+    }
+
+    /// Where it was asked for, and whether in a new worktree.
+    pub fn place(&self, id: &str) -> Option<(&str, bool)> {
+        let launch = self.all.get(id)?;
+        Some((&launch.path, launch.worktree))
+    }
+
     /// What was asked for in the instruction of command `id`, with its images.
     pub fn sent_as(&self, id: &str) -> Option<(String, Vec<String>)> {
         let request = &self.sent.iter().find(|s| s.command == id)?.request;

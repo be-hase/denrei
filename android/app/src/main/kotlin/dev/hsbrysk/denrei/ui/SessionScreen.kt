@@ -95,24 +95,11 @@ import dev.hsbrysk.denrei.model.TimelineEntry
 import dev.hsbrysk.denrei.model.TimelineItem
 import dev.hsbrysk.denrei.model.Trouble
 import dev.hsbrysk.denrei.model.appending
-import dev.hsbrysk.denrei.model.archived
-import dev.hsbrysk.denrei.model.commandAtMac
-import dev.hsbrysk.denrei.model.conversationId
 import dev.hsbrysk.denrei.model.elsewhere
-import dev.hsbrysk.denrei.model.endAsks
-import dev.hsbrysk.denrei.model.endMessage
-import dev.hsbrysk.denrei.model.endable
-import dev.hsbrysk.denrei.model.endedText
 import dev.hsbrysk.denrei.model.fileName
-import dev.hsbrysk.denrei.model.fresh
 import dev.hsbrysk.denrei.model.main
-import dev.hsbrysk.denrei.model.openAtMac
-import dev.hsbrysk.denrei.model.resumable
-import dev.hsbrysk.denrei.model.section
-import dev.hsbrysk.denrei.model.settingsBlocked
 import dev.hsbrysk.denrei.model.str
 import dev.hsbrysk.denrei.model.strings
-import dev.hsbrysk.denrei.model.takesSettingsAnytime
 import dev.hsbrysk.denrei.model.userText
 import dev.hsbrysk.denrei.tr
 import java.io.File
@@ -166,7 +153,7 @@ private class SessionUi(val host: HostConnection, val session: SessionModel, val
 
     fun end() {
         val end = host.endCommand(session)
-        if (session.endAsks(host)) question = Question.End(end) else end(end)
+        if (session.may.endAsks) question = Question.End(end) else end(end)
     }
 
     fun end(op: Op) = send(op, LaunchRefusal.Kind.END, true)
@@ -177,7 +164,7 @@ private class SessionUi(val host: HostConnection, val session: SessionModel, val
         when (command.run) {
             SlashCommand.Run.SETTINGS -> {
                 session.draft = ""
-                val blocked = session.settingsBlocked(host)
+                val blocked = session.may.settingsBlocked
                 when {
                     command.name != "plan" -> over = Over.SETTINGS
                     session.summary.settings.mode == "plan" -> toast = tr("This session is already in Plan mode.")
@@ -194,7 +181,7 @@ private class SessionUi(val host: HostConnection, val session: SessionModel, val
             SlashCommand.Run.NEW_SESSION -> {
                 val end = host.endCommand(session)
                 // A new worktree doesn't have what wasn't committed in this one.
-                if (session.endAsks(host) || session.fresh(host).second) question = Question.Renew(end) else renew(end)
+                if (session.may.endAsks || session.may.freshWorktree) question = Question.Renew(end) else renew(end)
             }
             else -> {}
         }
@@ -295,7 +282,7 @@ private class SessionUi(val host: HostConnection, val session: SessionModel, val
      */
     fun renew(end: Op) {
         val s = session.summary
-        val (path, worktree) = session.fresh(host)
+        val (path, worktree) = session.may.run { freshPath to freshWorktree }
         val request = LaunchRequest(
             s.agent, LaunchCandidate(fileName(path), path, 0, worktree), worktree = worktree, settings = s.settings,
         )
@@ -371,7 +358,7 @@ fun SessionScreen(host: HostConnection, session: SessionModel, screens: Screens)
         ComposerState(host, session, voice, shell.activity, shell.lock).also { it.perform = ui::perform }
     }
     val reader = remember { ReplyReader(context.applicationContext) }
-    val live = session.summary.section != Section.ENDED
+    val live = session.section != Section.ENDED
 
     DisposableEffect(session) {
         composer.shown = true
@@ -392,7 +379,7 @@ fun SessionScreen(host: HostConnection, session: SessionModel, screens: Screens)
     LaunchedEffect(host.online, live) {
         // Whether the Mac resumes this agent's conversations, once it could be resumed.
         val agent = session.summary.agent
-        if (host.online && !live && session.conversationId != null && host.asksAgain(agent)) host.loadModels(agent)
+        if (host.online && !live && session.may.conversation != null && host.asksAgain(agent)) host.loadModels(agent)
     }
     LaunchedEffect(live, ui.over) {
         // Ended, nothing more is read or heard; and the side chat has a mic of its own.
@@ -469,16 +456,16 @@ private fun Overflow(ui: SessionUi) {
     Box {
         IconButton({ open = true }) { Icon(Icons.Default.MoreVert, tr("More")) }
         DropdownMenu(open, { open = false }) {
-            if (session.side.offered && session.summary.section != Section.ENDED) {
+            if (session.side.offered && session.section != Section.ENDED) {
                 Item(tr("Side Chat"), Icons.Default.Forum) { ui.over = Over.SIDE }
             }
-            val running = SessionTask.named(session.summary).count { it.running }
+            val running = SessionTask.named(session).count { it.running }
             Item(if (running > 0) tr("Background Tasks (%lld)", running) else tr("Background Tasks"), Icons.Default.Layers) { ui.over = Over.TASKS }
-            if (session.commandAtMac(host) != null) Item(tr("Open on Mac"), Icons.Default.Computer) { ui.over = Over.ON_MAC }
+            if (session.may.command != null) Item(tr("Open on Mac"), Icons.Default.Computer) { ui.over = Over.ON_MAC }
             Item(tr("Rename"), Icons.Default.Edit, enabled = host.online) { ui.question = Question.Rename }
             Item(tr("Copy Path"), Icons.Default.ContentCopy) { context.copyText(session.summary.cwd) }
-            if (session.resumable(host)) Item(tr("Resume"), Icons.Default.Refresh, enabled = host.online) { ui.over = Over.RESUME }
-            if (session.endable(host)) Item(tr("End Session"), Icons.Outlined.Cancel, true, host.online, ui::end)
+            if (session.may.resume) Item(tr("Resume"), Icons.Default.Refresh, enabled = host.online) { ui.over = Over.RESUME }
+            if (session.may.end) Item(tr("End Session"), Icons.Outlined.Cancel, true, host.online, ui::end)
         }
     }
 }
@@ -590,9 +577,9 @@ private fun Bottom(ui: SessionUi, composer: ComposerState, room: Dp) = Column(Mo
     }
     StatusLine(host, session) { ui.over = Over.TASKS }
     val mac = session.elsewhere
-    if (session.openAtMac && s.rc) AtMacBanner(host, session)
-    if (mac != null) ElsewhereBanner(host, session, mac, composer.voice.active) else if (session.archived) ArchivedBanner(host, session)
-    if (session.resumable(host)) {
+    if (session.may.openAtMac && s.rc) AtMacBanner(host, session)
+    if (mac != null) ElsewhereBanner(host, session, mac, composer.voice.active) else if (session.may.archived) ArchivedBanner(host, session)
+    if (session.may.resume) {
         BigButton(tr("Resume"), host.online) { ui.over = Over.RESUME }
     } else {
         Composer(composer, room - 180.dp, { ui.over = Over.SETTINGS }, { ui.over = Over.MODES }, ui::stop)
@@ -604,7 +591,7 @@ private fun Bottom(ui: SessionUi, composer: ComposerState, room: Dp) = Column(Mo
 private fun StatusLine(host: HostConnection, session: SessionModel, showTasks: () -> Unit) {
     val model = LocalShell.current.model
     val s = session.summary
-    val tasks = SessionTask.named(s)
+    val tasks = SessionTask.named(session)
     val running = tasks.count { it.running }
     val activity = session.activity
     val outdated = host.outdated
@@ -616,7 +603,7 @@ private fun StatusLine(host: HostConnection, session: SessionModel, showTasks: (
             ConnectionText.detail(host, model) ?: ConnectionText.title(host),
             { Box(Modifier.size(8.dp).background(stateColor(host.state), CircleShape)) },
         )
-        s.section == Section.ENDED -> Line(session.endedText(host))
+        session.section == Section.ENDED -> Line(session.may.endedSays.orEmpty())
         s.restarting -> Line(
             if (s.restartReason == "compact") tr("Compacting the conversation…") else tr("Restarting with the new settings…"), spin,
         )
@@ -702,7 +689,7 @@ private fun Overs(ui: SessionUi, vocabulary: List<String>) {
 private fun Questions(ui: SessionUi) {
     val (host, session) = ui.host to ui.session
     val codex = session.summary.agent == Agent.CODEX
-    val inPlace = session.takesSettingsAnytime
+    val inPlace = session.may.settingsAnytime
     val close = { ui.question = null }
     when (val asked = ui.question) {
         null -> {}
@@ -717,7 +704,7 @@ private fun Questions(ui: SessionUi) {
         ) { ui.run("compact", asked.args) }
         is Question.Renew -> Confirm(
             tr("End this session and start a new one here?"),
-            session.endMessage(host) + "\n" + if (session.fresh(host).second) {
+            session.may.endSays + "\n" + if (session.may.freshWorktree) {
                 tr("A new session starts in a new worktree of the same repository, with the same settings. Changes that aren't committed stay in the old one.")
             } else {
                 tr("A new session starts in the same directory with the same settings.")
@@ -728,14 +715,14 @@ private fun Questions(ui: SessionUi) {
             tr("Switch to Plan mode?"),
             when {
                 codex -> tr("Codex is in Plan mode from its next turn, with the same model and effort. It proposes a plan before it changes anything.")
-                session.openAtMac -> tr("Claude Code is in Plan mode once the conversation goes on here, with the same model and effort. It plans, and asks before it changes anything.")
+                session.may.openAtMac -> tr("Claude Code is in Plan mode once the conversation goes on here, with the same model and effort. It plans, and asks before it changes anything.")
                 inPlace -> tr("Claude Code switches to Plan mode at once, with the same model and effort. It plans, and asks before it changes anything.")
                 else -> tr("Claude Code restarts in Plan mode, with the same model and effort. It plans, and asks before it changes anything.")
             },
             tr("Switch to Plan Mode"), false, close, ui::plan,
         )
         Question.Rename -> AskText(tr("Rename"), tr("Label"), session.title, tr("Rename"), close, ui::rename)
-        is Question.End -> Confirm(tr("End this session?"), session.endMessage(host), tr("End"), onDismiss = close) { ui.end(asked.end) }
+        is Question.End -> Confirm(tr("End this session?"), session.may.endSays, tr("End"), onDismiss = close) { ui.end(asked.end) }
         is Question.StopAtMac -> Confirm(
             tr("Stop what runs at the Mac?"), tr("This turn was started in a terminal at the Mac."), tr("Stop"), onDismiss = close,
         ) { ui.send(asked.stop) }

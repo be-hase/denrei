@@ -44,15 +44,13 @@ import androidx.compose.ui.unit.dp
 import dev.hsbrysk.denrei.model.AtMac
 import dev.hsbrysk.denrei.model.HostConnection
 import dev.hsbrysk.denrei.model.Op
-import dev.hsbrysk.denrei.model.OpeningAtMac
+import dev.hsbrysk.denrei.model.May
 import dev.hsbrysk.denrei.model.SessionModel
 import dev.hsbrysk.denrei.model.TakeOver
 import dev.hsbrysk.denrei.model.Trouble
 import dev.hsbrysk.denrei.model.atMac
 import dev.hsbrysk.denrei.model.atMacLabel
-import dev.hsbrysk.denrei.model.commandAtMac
 import dev.hsbrysk.denrei.model.main
-import dev.hsbrysk.denrei.model.openingAtMac
 import dev.hsbrysk.denrei.model.userText
 import dev.hsbrysk.denrei.tr
 import kotlinx.coroutines.launch
@@ -268,17 +266,17 @@ fun ElsewhereBanner(host: HostConnection, session: SessionModel, mac: AtMac, dic
 @Composable
 fun OpenOnMacSheet(host: HostConnection, session: SessionModel, onDismiss: () -> Unit) {
     val context = LocalContext.current
-    val command = session.commandAtMac(host)
+    val command = session.may.command
     var copied by remember { mutableStateOf(false) }
     if (command == null) return LaunchedEffect(Unit) { onDismiss() }
     FullSheet(tr("Open on Mac"), onDismiss) { padding ->
         Column(Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(16.dp), Arrangement.spacedBy(16.dp)) {
             Text(
-                when (session.openingAtMac(host)) {
-                    OpeningAtMac.THERE -> tr("Run this in a terminal on the Mac to continue this session there:")
-                    OpeningAtMac.BESIDES ->
+                when (session.may.opening) {
+                    May.Opening.THERE -> tr("Run this in a terminal on the Mac to continue this session there:")
+                    May.Opening.BESIDES ->
                         tr("Run this in a terminal on the Mac to open this session there too. You can go on using it here:")
-                    OpeningAtMac.ONCE_ENDED ->
+                    May.Opening.ONCE_ENDED ->
                         tr("Codex can't run this session in two places. End it here first, then run this in a terminal on the Mac:")
                 },
             )

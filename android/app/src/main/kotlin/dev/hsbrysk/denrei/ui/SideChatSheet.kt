@@ -50,7 +50,6 @@ import dev.hsbrysk.denrei.model.SideChat
 import dev.hsbrysk.denrei.model.Trouble
 import dev.hsbrysk.denrei.model.appending
 import dev.hsbrysk.denrei.model.main
-import dev.hsbrysk.denrei.model.section
 import dev.hsbrysk.denrei.model.userText
 import dev.hsbrysk.denrei.tr
 import kotlinx.coroutines.launch
@@ -62,7 +61,7 @@ fun SideChatSheet(host: HostConnection, session: SessionModel, vocabulary: List<
     val voice = rememberDictation { side.draft = side.draft.appending(it) }
     val focus = remember { FocusRequester() }
     var error by remember { mutableStateOf<String?>(null) }
-    val online = host.online && session.summary.section != Section.ENDED
+    val online = host.online && session.section != Section.ENDED
     LaunchedEffect(vocabulary) { voice.vocabulary = vocabulary }
     DisposableEffect(side) {
         side.shown = true
@@ -201,7 +200,7 @@ private fun SideComposer(
         if (voice.active) {
             LiveDictation(voice, side.draft, Modifier.padding(horizontal = 10.dp, vertical = 8.dp))
         } else {
-            val hint = if (session.summary.section == Section.ENDED) tr("Ended") else if (online) tr("Ask a side question") else tr("Not Connected")
+            val hint = if (session.section == Section.ENDED) tr("Ended") else if (online) tr("Ask a side question") else tr("Not Connected")
             Field(side.draft, { side.draft = it }, hint, true, focus)
         }
         Row(verticalAlignment = Alignment.CenterVertically) {

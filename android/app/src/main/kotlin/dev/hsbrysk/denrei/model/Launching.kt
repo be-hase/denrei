@@ -367,174 +367,16 @@ fun atMacLabel(mac: AtMac?): String {
     }
 }
 
-/** Something at the Mac has it: the Mac queues instructions meanwhile. */
-val SessionModel.openAtMac get() = summary.held == "mac" && summary.section != Section.ENDED
-
 /** What has it at the Mac; null when nothing does, and from a Mac that doesn't say. */
 val SessionModel.atMac get() = summary.mac.takeIf { summary.held == "mac" }
 
-/** The other Codex at the Mac that has its thread: this device can go on in a copy. */
-val SessionModel.elsewhere: AtMac?
-    get() = summary.mac?.takeIf { summary.agent == Agent.CODEX && summary.section != Section.ENDED && it.copy }
-
-/** Its Codex thread is archived: nothing goes on in it until it is taken out. */
-val SessionModel.archived get() = summary.archived && summary.section != Section.ENDED
-
-/** The id of the agent's conversation, which `resume` takes. */
-val SessionModel.conversationId: String?
-    get() = summary.agent.takeIf { it in Agent.all }
-        ?.let { agent -> id.takeIf { it.startsWith("$agent:") }?.drop(agent.length + 1)?.takeIf { it.isNotEmpty() } }
-
-private val SessionModel.launched get() = summary.surface == SessionSummary.LAUNCHED
-
-/** The command that opens its conversation in a terminal at the Mac. */
-fun SessionModel.commandAtMac(host: HostConnection): String? {
-    val held = summary.held
-    val hint = summary.attachHint?.takeIf { it.isNotEmpty() }
-    if (summary.agent != Agent.CLAUDE || !launched || held == null) return hint
-    // Open there already, or held by a process left from before a restart: nothing opens it.
-    val id = conversationId ?: return null
-    if (held == "mac" || held == "leftover" || summary.turn == Turn.IDLE && unbegun) return null
-    // The Mac's denrei hands the conversation over, whatever it is doing.
-    if (endable(host)) return "denrei resume $id"
-    if (held != "released" || !host.online) return null
-    return hint ?: "claude --resume $id"
-}
-
-/** How [commandAtMac] opens the conversation there. */
-enum class OpeningAtMac {
-    /** It goes on there. */
-    THERE,
-
-    /** There too, at the same time: a Codex thread on the app-server the terminal uses. */
-    BESIDES,
-
-    /** There once it has been ended here: denrei for Mac 0.1.4 and older. */
-    ONCE_ENDED,
-}
-
-fun SessionModel.openingAtMac(host: HostConnection): OpeningAtMac = when {
-    summary.agent != Agent.CODEX -> OpeningAtMac.THERE
-    Agent.CODEX in host.resumes -> OpeningAtMac.BESIDES
-    host.models[Agent.CODEX] == null -> OpeningAtMac.THERE
-    else -> OpeningAtMac.ONCE_ENDED
-}
-
-// What a device may do with a session
-
-/** What its launch started couldn't be stopped, and no stop since was told. */
-fun SessionModel.stopFailed(host: HostConnection): Boolean =
-    (summary.launchId ?: host.launchOf(id)?.id)?.let { it in host.stopFailures } == true
-
-/** A launched session still running, which a device may end. */
-fun SessionModel.endable(host: HostConnection): Boolean {
-    if (!launched || summary.closed) return false
-    // Its stop failed: End tries again.
-    if (stopFailed(host)) return true
-    // A Mac that runs device sessions itself ends the launch with the session.
-    if (!summary.rc && (summary.held != null || summary.agent in host.resumes)) return false
-    // Once its launch has ended, it is on its way out.
-    return (summary.launchId?.let { host.launches[it] } ?: host.launchOf(id))?.active ?: true
-}
-
-/** Whether a device may resume it here: one in Ended that End doesn't apply to. */
-fun SessionModel.resumable(host: HostConnection): Boolean =
-    summary.section == Section.ENDED && conversationId != null && summary.agent in host.resumes && !endable(host)
-
-/** Attached at the Mac (denrei for Mac 0.1.4 and older): a device disconnects it instead. */
-val SessionModel.disconnectable get() = !launched && summary.section != Section.ENDED
-
-/** Something is scheduled in it, which runs only while it is open. */
-private val SessionModel.scheduled get() = summary.background.any { it.kind == "schedule" }
-
-/** Work of its own runs: what was started at the Mac goes on there. */
-private val SessionModel.ownWork
-    get() = summary.turn != Turn.IDLE && !summary.turnAtMac || summary.subagents.isNotEmpty() ||
-        summary.background.any { it.kind != "schedule" && it.by != "mac" }
-
-/** Ending it stops nothing at the Mac: something else there has the conversation. */
-fun SessionModel.staysAtMac(host: HostConnection): Boolean = when {
-    summary.section == Section.ENDED || stopFailed(host) -> false
-    openAtMac -> true
-    ownWork -> false
-    else -> elsewhere != null || summary.turn != Turn.IDLE && summary.turnAtMac ||
-        summary.background.any { it.kind != "schedule" && it.by == "mac" }
-}
-
-/** Whether ending it here stops or loses something, or it goes on at the Mac: then it asks first. */
-fun SessionModel.endAsks(host: HostConnection): Boolean =
-    summary.queue > 0 || host.cannotResume(summary.agent) || summary.section == Section.ENDED || stopFailed(host) ||
-        staysAtMac(host) || ownWork || scheduled
-
-fun SessionModel.endMessage(host: HostConnection): String = listOfNotNull(
-    if (staysAtMac(host)) {
-        tr("This session ends here, and its conversation stays open at the Mac.")
-    } else {
-        endMessage(ownWork, !host.cannotResume(summary.agent))
-    },
-    if (scheduled && !openAtMac) tr("What is scheduled in it won't run while it's ended.") else null,
-    if (summary.queue > 0) tr("Instructions still waiting are discarded.") else null,
-).joinToString("\n")
-
-fun endMessage(working: Boolean, resumable: Boolean): String {
-    val stops = if (working) {
-        tr("Its agent stops on the Mac, and the work under way is interrupted.")
-    } else {
-        tr("Its agent stops on the Mac.")
-    }
-    return "$stops\n${conversationStays(resumable)}"
-}
+/** The other Codex at the Mac that has its thread. */
+val SessionModel.elsewhere get() = summary.mac.takeIf { may.copy }
 
 fun conversationStays(resumable: Boolean): String = if (resumable) {
     tr("The conversation stays, and you can resume it at any time.")
 } else {
     tr("The conversation stays, and you can continue it at the Mac.")
-}
-
-fun SessionModel.disconnectMessage(host: HostConnection): String = if (host.cannotResume(summary.agent)) {
-    tr("Its agent keeps running at the Mac. To continue on this device later, close the session at the Mac, update Denrei for Mac, and resume it here.")
-} else {
-    tr("Its agent keeps running at the Mac. To continue on this device later, close the session at the Mac and resume it here.")
-}
-
-/** For a session in Ended, in place of what it does. */
-fun SessionModel.endedText(host: HostConnection): String = when {
-    endable(host) -> tr("Its agent may still be running on the Mac. End the session to stop it.")
-    maybeOpenAtMac -> tr("This session has ended here. It may still be open at the Mac.")
-    host.cannotResume(summary.agent) -> tr("This session has ended. Update Denrei for Mac to resume it here.")
-    else -> tr("This session has ended.")
-}
-
-val SessionModel.maybeOpenAtMac
-    get() = summary.section == Section.ENDED && !summary.closed && (summary.held == "mac" || !launched)
-
-/** A launched session still open: it has settings a device may change. */
-val SessionModel.hasSettings get() = launched && summary.section != Section.ENDED
-
-/** Claude Code that the Mac's denrei runs takes new settings in place, during a turn too. */
-val SessionModel.takesSettingsAnytime get() = summary.agent == Agent.CLAUDE && summary.held != null
-
-/** Why its settings can't be changed now, if they can't. */
-fun SessionModel.settingsBlocked(host: HostConnection): String? = when {
-    !host.online -> tr("Settings can be changed only while connected to the Mac.")
-    !summary.rc -> tr("This session has ended.")
-    summary.restarting -> tr("The session is restarting with the new settings.")
-    takesSettingsAnytime -> null
-    approval != null || summary.turn == Turn.AWAITING_APPROVAL ->
-        tr("An approval is waiting. Settings can be changed once it is answered and the turn has ended.")
-    summary.turn != Turn.IDLE -> tr("A turn is running. Settings can be changed once it has ended.")
-    else -> null
-}
-
-/**
- * Where `/clear` and `/new` start the new session: the directory, and whether in a new worktree.
- * Nothing is launched in a worktree an agent made.
- */
-fun SessionModel.fresh(host: HostConnection): Pair<String, Boolean> {
-    val cwd = summary.cwd
-    val launch = summary.launchId?.let { host.launches[it] } ?: host.launchOf(id)
-    val made = launch?.worktree == true || SessionModel.CLAUDE_WORKTREES in cwd || SessionModel.CODEX_WORKTREES in cwd
-    return if (made) (launch?.path ?: cwd.substringBefore(SessionModel.CLAUDE_WORKTREES)) to true else cwd to false
 }
 
 /**
@@ -553,7 +395,7 @@ fun SessionModel.resumeRequest(
     takeOver: TakeOver? = null,
     copy: Boolean = false,
     read: Boolean = false,
-): LaunchRequest? = conversationId?.let {
+): LaunchRequest? = may.conversation?.let {
     LaunchRequest(
         summary.agent, LaunchCandidate(fileName(summary.cwd), summary.cwd, 0, false), settings = settings, resume = it,
         takeOver = takeOver, copy = copy, read = read,

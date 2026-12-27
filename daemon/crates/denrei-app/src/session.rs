@@ -13,12 +13,14 @@ use crate::event::{
 use crate::images::{Images, Uploaded};
 use crate::json::Read;
 use crate::launches::{CopyShown, Copying};
+use crate::may::{May, Section};
 use crate::new_id;
 use crate::rows::{Delivery, Failure, Files, Kind, NextStep, Row, Rows, Tool, ToolEnd};
 use crate::side::Side;
 use crate::text::{MacText, Text, known, say, tr};
 
-const CLAUDE_WORKTREES: &str = "/.claude/worktrees/";
+pub(crate) const CLAUDE_WORKTREES: &str = "/.claude/worktrees/";
+pub(crate) const CODEX_WORKTREES: &str = "/.codex/worktrees/";
 const INFO: &str = "info";
 const WARN: &str = "warn";
 
@@ -278,6 +280,11 @@ impl Session {
             self.conversation_title = None;
         }
         self.summary = summary;
+    }
+
+    /// An approval is open.
+    pub fn asks(&self) -> bool {
+        self.approval.is_some()
     }
 
     // What it is called, and where it is
@@ -1283,9 +1290,11 @@ impl Session {
     // What the app shows
 
     /// `launched`: the launch that started it, if this device knows it.
-    pub fn view(&self, launched: Option<&str>) -> View {
+    pub fn view(&self, launched: Option<&str>, may: May) -> View {
         View {
             summary: self.summary.clone(),
+            section: Section::of(&self.summary),
+            may,
             title: Some(self.title()),
             directory: self.directory(),
             activity: self.activity(),
@@ -1343,6 +1352,8 @@ view! {
     /// What is shown of a session beside its rows. The app gets each field as it changes.
     struct View {
         summary: Summary,
+        section: Section,
+        may: May,
         title: Option<Title>,
         directory: String,
         activity: Option<Activity>,
