@@ -8,16 +8,19 @@ import dev.hsbrysk.denrei.model.Delivery
 import dev.hsbrysk.denrei.model.HostConnection
 import dev.hsbrysk.denrei.model.Launch
 import dev.hsbrysk.denrei.model.LaunchCandidate
+import dev.hsbrysk.denrei.model.LaunchForm
 import dev.hsbrysk.denrei.model.LaunchRequest
 import dev.hsbrysk.denrei.model.LaunchSettings
 import dev.hsbrysk.denrei.model.MacText
 import dev.hsbrysk.denrei.model.Op
+import dev.hsbrysk.denrei.model.Preferences
 import dev.hsbrysk.denrei.model.PromptAttempt
 import dev.hsbrysk.denrei.model.PromptCommand
 import dev.hsbrysk.denrei.model.Section
 import dev.hsbrysk.denrei.model.ServerMessage
 import dev.hsbrysk.denrei.model.SessionModel
 import dev.hsbrysk.denrei.model.SessionTask
+import dev.hsbrysk.denrei.model.SettingsDraft
 import dev.hsbrysk.denrei.model.SideChat
 import dev.hsbrysk.denrei.model.SlashCommand
 import dev.hsbrysk.denrei.model.SubagentLog
@@ -57,6 +60,7 @@ import dev.hsbrysk.denrei.model.userText
 import java.io.File
 import kotlin.math.abs
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -163,6 +167,11 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
     private val answers = mutableMapOf<String, JsonElement>()
     private val tasks = mutableMapOf<String, BackgroundTasks>()
 
+    /** New Session, while it is open, and the launch it closed with. */
+    private var form: LaunchForm? = null
+    private var opened: String? = null
+    private val preferences = Preferences(KeptInMemory())
+
     private fun goes(json: String, id: String) {
         val o = parseObject(json)!!
         val n = "q${sent.size + 1}"
@@ -233,6 +242,27 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
     // Steps
 
     private fun take(o: JsonObject) {
+        does(o)
+        // The Mac took what New Session sent: the sheet closes.
+        form?.launched?.let {
+            opened = it
+            form = null
+        }
+        // Its screen loads its list as it opens, and whenever that is to be another.
+        while (true) {
+            val form = form ?: break
+            if (listing == form to form.generation) break
+            listing = form to form.generation
+            if (form.candidates.isNotEmpty() || form.loading) break
+            loads = main.launch(start = CoroutineStart.UNDISPATCHED) { form.load(false) }
+        }
+    }
+
+    /** The list New Session's screen last loaded. */
+    private var listing: Pair<LaunchForm, Int>? = null
+    private var loads: Job? = null
+
+    private fun does(o: JsonObject) {
         o["mac"]?.let { message ->
             // One given as text goes as it is written. One the app can't read is passed over, as on a channel.
             val said = ServerMessage.of(message.text ?: message.toString()) ?: return
@@ -293,6 +323,7 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
             // The answer to a launch of this device's.
             "launch_taken" ->
                 host.launching.accepted(Launch(need("launch"), need("agent"), need("path"), state = Launch.STARTING), o.isOn("on"))
+            "launch_change" -> host.launching.change(need("launch"))
             "failure_seen" -> host.launching.sawFailure(need("launch"))
             "dismiss" -> host.launching.dismiss(o.long("notice") ?: error("no notice in $o"))
             "disconnect" -> host.event("state", """{"state":"offline"}""")
@@ -375,9 +406,80 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
                     ask(need("as")) { tasks.cancel(task).let { (said, problem) -> of("said" to said?.userText, "problem" to problem) } }
                 }
             }
+            else -> if (step.startsWith("form_")) take(step, o) else error("unknown step $step")
+        }
+    }
+
+    /** What is done in New Session. When its past conversations load is up to its screen, and so a step here. */
+    private fun take(step: String, o: JsonObject) {
+        if (step == "form_open") {
+            listing = null
+            form = host.form as? LaunchForm ?: LaunchForm(host, preferences).also { host.form = it }
+            return
+        }
+        val form = form ?: return
+        when (step) {
+            "form_close" -> {
+                this.form = null
+                loads?.cancel()
+                if (!o.isOn("locked")) form.cancel()
+            }
+            "form_agent" -> form.pick(o.str("agent")!!)
+            "form_search" -> form.search(o.str("text")!!)
+            "form_more" -> main.launch(start = CoroutineStart.UNDISPATCHED) { form.load(true) }
+            "form_reload" -> form.restart()
+            "form_pick" -> form.candidates.find { it.path == o.str("path") }?.let(form::pick)
+            "form_worktree" -> form.setWorktree(o.isOn("on"))
+            "form_write" -> form.prompt = o.str("text")!!
+            "form_settings" -> {
+                var draft = form.draft
+                o.str("model")?.let {
+                    draft = if (it in draft.models(false)) draft.pick(SettingsDraft.Model.Named(it)) else draft.pick(SettingsDraft.Model.Other).typing(it)
+                }
+                o.str("effort")?.let { draft = draft.copy(effort = it) }
+                o.str("mode")?.let { draft = draft.copy(mode = it) }
+                form.draft = draft
+            }
+            "form_history" -> main.launch(start = CoroutineStart.UNDISPATCHED) { form.loadHistory(o.isOn("on")) }
+            "form_conversation" -> form.pick(form.past.list.find { it.id == o.str("id") })
+            "form_change" -> form.change()
+            "form_as_it_was" -> form.sendAsItWas()
+            "form_launch" -> if (form.ready) form.launch()
+            "form_take_over" -> form.asking?.hold?.let {
+                form.asking = null
+                form.launch(TakeOver(it, o.isOn("interrupt"), !o.isOn("interrupt")))
+            }
+            "form_settled" -> host.launching.settled?.let(form::show)
+            "form_read" -> form.acknowledge()
+            "form_connected" -> {
+                form.images.resume(host)
+                listing = null
+            }
             else -> error("unknown step $step")
         }
     }
+
+    private fun seen(form: LaunchForm) = of(
+        "agent" to form.agent, "query" to form.query.ifEmpty { null },
+        "directories" to texts(form.candidates.map { it.path + if (it.git) " git" else "" }), "more" to form.more,
+        "loading" to form.loading, "load_error" to form.loadError, "reloaded" to form.reloaded,
+        "picked" to form.selected?.path, "worktree" to form.worktree, "prompt" to form.prompt.ifEmpty { null },
+        "images" to texts(form.images.chips.map { it.uploadedId ?: "new" }), "model" to form.draft.settings?.model,
+        "effort" to form.draft.settings?.effort, "mode" to form.draft.settings?.mode, "settings_wrong" to (form.draft.settings == null),
+        "efforts" to texts(form.draft.efforts), "modes" to texts(form.draft.modes), "shows_conversations" to form.showsHistory,
+        "conversations" to items(
+            form.past.list.map {
+                of(
+                    "id" to it.id, "title" to it.title, "updated" to it.updated?.let(::time), "available" to it.available,
+                    "mac" to it.mac?.let<AtMac, String>(::atMacLabel),
+                )
+            },
+        ),
+        "conversations_more" to form.past.more, "conversations_loading" to form.past.loading, "conversations_error" to form.past.error,
+        "conversation" to form.picked?.id, "conversation_title" to form.picked?.title, "written" to form.written, "reads" to form.opens,
+        "ready" to form.ready, "locked" to form.locked, "editing" to form.editing, "launching" to form.launching,
+        "asks" to form.asking?.let<AtMac, String>(::atMacLabel), "alert" to (host.launching.settled?.refusal ?: form.error),
+    )
 
     private fun tasks(session: SessionModel) = tasks.getOrPut(session.id) { BackgroundTasks(host, session) }
 
@@ -435,6 +537,13 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
         val out = mutableMapOf<String, JsonElement>("mac" to JsonPrimitive(host.name))
         if (!host.online) out["offline"] = JsonPrimitive(true)
         items(sent.toList())?.let { out["sent"] = it }
+        form?.let { seen(it).forEach { (key, value) -> out["form $key"] = value } }
+        opened?.let { out["opened"] = JsonPrimitive(it) }
+        host.launching.unanswered?.let {
+            out["unanswered"] =
+                of("command" to said(it.commandId), "agent" to it.request.agent, "path" to it.request.candidate.path, "prompt" to it.request.prompt)
+        }
+        if (host.launching.changeRequest) out["change_request"] = JsonPrimitive(true)
         for ((name, answer) in answers) out["answer $name"] = said(answer)
         for (section in Section.entries) {
             texts(host.sessions(section).map { it.id })?.let { out["list." + section.name.lowercase()] = it }

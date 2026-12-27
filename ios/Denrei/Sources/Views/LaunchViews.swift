@@ -18,83 +18,29 @@ struct NewSessionView: View {
     let launched: (String) -> Void
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    @State private var agent = LastAgent.read()
-    @State private var query = ""
-    /// The directories listed, for `listed`.
-    @State private var candidates: [LaunchCandidate] = []
-    @State private var cursor: String?
-    @State private var listed = ListKey(agent: .claude, query: "")
-    /// Counts the lists asked for: a page that comes back for an older one is dropped.
-    @State private var generation = 0
-    @State private var loading = false
-    @State private var loadError: String?
-    /// The Mac's list changed under the cursor, so it was loaded again from the start.
-    @State private var reloaded: String?
-    /// A directory of `selectedAgent`'s list.
-    @State private var selected: LaunchCandidate?
-    @State private var selectedAgent: Agent = .claude
-    @State private var worktree = false
-    @State private var prompt = ""
-    @State private var launching = false
-    @State private var error: String?
-    /// The images of the first prompt.
-    @State private var images = ImageDraft()
-    /// Sent and taken: nothing of the form is kept.
-    @State private var taken = false
-    /// What was taken is what the form has (`HostConnection.isForm`).
-    @State private var ownTaken = false
+    @State private var form: NewSessionForm
     @State private var voice = VoiceInput()
     @Environment(\.scenePhase) private var scenePhase
     @Environment(AppLock.self) private var lock
     @Environment(\.dynamicTypeSize) private var typeSize
     /// What the alert shows: the kept refusal or a send error, one at a time.
-    @State private var shownAlert: ShownAlert?
+    @State private var shownAlert: NewSessionForm.Alert?
 
-    private struct ShownAlert: Equatable {
-        var text: String
-        /// The command of the kept refusal it shows; nil for an error.
-        var refusal: String?
-    }
-    /// Changing the unanswered launch in the form. It stays kept on the host until another
-    /// request is sent: one sent unchanged keeps its command id, so the Mac doesn't start it
-    /// twice.
-    @State private var editing = false
-    /// Worktree as chosen for each agent and directory (or as a request put back had it),
-    /// brought back when that directory is picked again for that agent.
-    @State private var worktrees: [String: Bool] = [:]
-    /// The settings as set for each agent, by its raw value: from those last launched with.
-    @State private var settings: [String: SettingsDraft] = [:]
-    /// What the past conversation picked does at the Mac, while what becomes of that is asked.
-    @State private var asking: AtMac?
-    /// The past conversations of the directory picked (`launch.history`), and the one picked to
-    /// go on with.
-    @State private var conversation = ConversationChoice()
-
-    private struct ListKey: Equatable {
-        var agent: Agent
-        var query: String
+    init(host: HostConnection, launched: @escaping (String) -> Void) {
+        self.host = host
+        self.launched = launched
+        _form = State(initialValue: NewSessionForm(host: host))
     }
 
-    /// What the alert tells: the kept refusal first, then an error.
-    private var alerted: ShownAlert? {
-        if let settled = host.settledLaunch, let refusal = settled.refusal {
-            return ShownAlert(text: refusal, refusal: settled.commandID)
-        }
-        return error.map { ShownAlert(text: $0) }
-    }
-
-    /// The choices can't change while a launch is under way or unanswered: Launch sends the
-    /// unanswered one again.
-    private var locked: Bool { launching || (host.unansweredLaunch != nil && !editing) }
+    private var agent: Agent { form.agent }
+    private var conversation: ConversationChoice { form.conversation }
+    private var locked: Bool { form.locked }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    Picker("Agent", selection: Binding { agent } set: {
-                        agent = $0
-                        LastAgent.picked($0)
-                    }) {
+                    Picker("Agent", selection: Binding { agent } set: { form.pick(agent: $0) }) {
                         Text(Agent.claude.displayName).tag(Agent.claude)
                         Text(Agent.codex.displayName).tag(Agent.codex)
                     }
@@ -102,7 +48,7 @@ struct NewSessionView: View {
                 }
                 .disabled(locked)
                 directories.disabled(locked)
-                if showsHistory {
+                if form.showsHistory {
                     Section {
                         NavigationLink {
                             ConversationPicker(choice: conversation, open: { conversation in
@@ -114,7 +60,7 @@ struct NewSessionView: View {
                                     model.open(host: host.id, session: session)
                                 }
                             }) { more, shows in
-                                Task { await loadHistory(more: more, shows: shows) }
+                                Task { await form.loadHistory(more: more, shows: shows) }
                             }
                         } label: {
                             LabeledContent("Conversation") {
@@ -124,7 +70,7 @@ struct NewSessionView: View {
                         }
                         // In the form itself, not under it: nothing is sent to the agent.
                         if let mac = conversation.picked?.mac, mac.opens {
-                            ReadNote(mac: mac, written: !images.isEmpty || !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            ReadNote(mac: mac, written: form.written)
                         }
                     } footer: {
                         if let mac = conversation.picked?.mac, mac.hold != nil, !mac.opens {
@@ -135,9 +81,9 @@ struct NewSessionView: View {
                     }
                     .disabled(locked)
                 }
-                if let selected, selected.git, conversation.picked == nil {
+                if form.selected?.git == true, conversation.picked == nil {
                     Section {
-                        Toggle("Worktree", isOn: $worktree)
+                        Toggle("Worktree", isOn: $form.worktree)
                     } footer: {
                         Text("Work in a new Git worktree instead of the directory itself.")
                     }
@@ -145,26 +91,26 @@ struct NewSessionView: View {
                 }
                 Section {
                     DisclosureGroup {
-                        LaunchSettingsFields(draft: settingsDraft)
+                        LaunchSettingsFields(draft: $form.draft)
                     } label: {
                         // Not "Settings": that is the app's own.
-                        if settingsDraft.wrappedValue.modes.isEmpty {
-                            LabeledContent("Model and Effort", value: settingsDraft.wrappedValue.summary)
+                        if form.draft.modes.isEmpty {
+                            LabeledContent("Model and Effort", value: form.draft.summary)
                         } else {
-                            LabeledContent("Model and Permissions", value: settingsDraft.wrappedValue.summary)
+                            LabeledContent("Model and Permissions", value: form.draft.summary)
                         }
                     }
                 }
                 .disabled(locked)
                 Section("First prompt") {
-                    TextField("What should it do?", text: $prompt, axis: .vertical)
+                    TextField("What should it do?", text: $form.prompt, axis: .vertical)
                         .lineLimit(3...10)
-                    ImageChipsView(draft: images, locked: locked)
+                    ImageChipsView(draft: form.images, locked: locked)
                     VoiceDraftView(voice: voice)
                     HStack(spacing: 12) {
-                        ImageSourceButtons(draft: images)
+                        ImageSourceButtons(draft: form.images)
                         // Dictation goes into the prompt, to look at before Launch.
-                        MicButton(voice: voice) { prompt = prompt.appending(dictation: $0) }
+                        MicButton(voice: voice) { form.prompt = form.prompt.appending(dictation: $0) }
                     }
                     .buttonStyle(.borderless)
                     .font(.title3)
@@ -186,22 +132,19 @@ struct NewSessionView: View {
                         if !r.prompt.isEmpty {
                             Text(r.prompt).font(.footnote).foregroundStyle(.secondary).lineLimit(3)
                         }
-                        if editing {
-                            Button("Send It as It Was") { editing = false }
+                        if form.editing {
+                            Button("Send It as It Was") { form.sendAsItWas() }
                         } else {
-                            Button("Change the Request") {
-                                restore(unanswered)
-                                editing = true
-                            }
+                            Button("Change the Request") { form.change() }
                         }
                     } header: {
                         Text("Not answered yet")
                     } footer: {
-                        Text(editing
+                        Text(form.editing
                              ? "Launch sends the request as changed below; sent unchanged, it still won't start twice."
                              : "The Mac didn't answer this launch. Launch sends it again, so it won't start twice.")
                     }
-                    .disabled(launching)
+                    .disabled(form.launching)
                 }
                 if host.state != .online {
                     Section {
@@ -209,78 +152,56 @@ struct NewSessionView: View {
                     }
                 }
             }
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search directories")
+            .searchable(text: Binding { form.query } set: { form.search($0) }, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search directories")
             .autocorrectionDisabled()
             .textInputAutocapitalization(.never)
             .navigationTitle("New Session")
             .navigationBarTitleDisplayMode(.inline)
             // Once sent, the launch is the Mac's: the sheet stays until its answer.
-            .interactiveDismissDisabled(launching)
+            .interactiveDismissDisabled(form.launching)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }.disabled(launching)
+                    Button("Cancel") { dismiss() }.disabled(form.launching)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    if launching {
+                    if form.launching {
                         ProgressView()
-                    } else if (selected == nil && (host.unansweredLaunch == nil || editing)) || host.state != .online
-                                // Its words would miss the request.
-                                || !images.sendable || voice.active
-                                || (settingsDraft.wrappedValue.settings == nil && (host.unansweredLaunch == nil || editing)) {
-                        // Plain: a disabled prominent glass button looks the same as an enabled one.
+                    } else if !form.ready || voice.active {
+                        // While dictating, its words would miss the request. Plain: a disabled
+                        // prominent glass button looks the same as an enabled one.
                         Button(launchTitle) {}
                             .disabled(true)
                     } else {
-                        Button(launchTitle) { launch() }
+                        Button(launchTitle) { form.launch() }
                             .buttonStyle(.glassProminent)
-                            .takeOverQuestion($asking) { launch(taking: $0) }
+                            .takeOverQuestion($form.asking) { form.launch(taking: $0) }
                     }
                 }
             }
         }
         // On the stack, not the form: the form goes away, and comes back, as a conversation is
         // picked on a screen of its own.
-        .onChange(of: ListKey(agent: agent, query: query), initial: true) { _, key in
-            // What was listed for another agent or query can't be picked any more.
-            generation += 1
-            listed = key
-            reloaded = nil
-            candidates = []
-            cursor = nil
-            loadError = nil
-            loading = false
-            // Only what is listed can be picked.
-            selected = nil
-            conversation.move(to: nil, of: agent)
-        }
-        .task(id: generation) {
+        .task(id: form.generation) {
             // Typing: wait for a pause before asking the Mac.
-            if !query.isEmpty { try? await Task.sleep(for: .milliseconds(300)) }
+            if !form.query.isEmpty { try? await Task.sleep(for: .milliseconds(300)) }
             guard !Task.isCancelled else { return }
-            await load(more: false)
+            await form.load(more: false)
         }
         .onChange(of: host.state) { _, state in
-            // Reconnected after a failed load: try again.
-            if state == .online, loadError != nil { generation += 1 }
-            // Uploads cut off by the connection go on.
-            if state == .online { images.resume(to: host) }
+            if state == .online { form.connected() }
         }
-        .onChange(of: SettledShown(settled: host.settledLaunch, openable: settledOpenable), initial: true) { _, now in
+        .onChange(of: SettledShown(settled: host.settledLaunch, openable: form.settledOpenable), initial: true) { _, _ in
             // The form as the lock left it first, whichever comes first.
-            takeDraft()
-            // The answer to a launch whose wait was given up (also while this was closed):
-            // a send under way takes it when it ends. A launch not known here yet (the
-            // app restarted, the Mac not reached) waits until it can be opened.
-            guard let settled = now.settled, !launching, settled.launch == nil || now.openable else { return }
-            show(settled)
+            begin()
+            form.showSettled()
         }
-        .task(id: VocabularyFor(path: selected?.path, online: host.state == .online)) {
+        .task(id: VocabularyFor(path: form.selected?.path, online: host.state == .online)) {
             // Words of the chosen directory, for dictation: none of another one meanwhile,
             // and asked again once connected.
             voice.vocabulary = []
-            guard let path = selected?.path, host.state == .online,
+            guard let path = form.selected?.path, host.state == .online,
                   let vocabulary = try? await host.vocabulary(.path(path)),
-                  !Task.isCancelled, selected?.path == path
+                  !Task.isCancelled, form.selected?.path == path
             else { return }
             voice.vocabulary = vocabulary.terms
         }
@@ -290,35 +211,19 @@ struct NewSessionView: View {
         }
         // What it runs with when nothing is chosen, wherever and in the directory picked.
         .task(id: ModelsFor(agent: agent, online: host.state == .online)) { await host.loadDefaults(agent) }
-        .task(id: VocabularyFor(path: selectedAgent == agent ? selected?.path : nil, online: host.state == .online)) {
-            guard selectedAgent == agent, let path = selected?.path else { return }
+        .task(id: VocabularyFor(path: form.directory?.path, online: host.state == .online)) {
+            guard let path = form.directory?.path else { return }
             await host.loadDefaults(agent, path: path)
         }
-        .onChange(of: host.models) { _, catalogs in
-            // Drafts made before the catalog came take it.
-            for (key, draft) in settings {
-                var draft = draft
-                draft.use(catalogs[draft.agent] ?? draft.catalog)
-                draft.listedModes = host.permissionModes[draft.agent] ?? draft.listedModes
-                settings[key] = draft
-            }
-        }
+        .onChange(of: host.models) { _, catalogs in form.use(catalogs) }
         .onChange(of: voice.leftover) { _, _ in
             // Cut short: what was heard, to look at.
-            if let heard = voice.takeLeftover() { prompt = prompt.appending(dictation: heard) }
+            if let heard = voice.takeLeftover() { form.prompt = form.prompt.appending(dictation: heard) }
         }
-        .onAppear { takeDraft() }
+        .onAppear { begin() }
         .onDisappear {
             quiet()
-            // Closed by the lock (not by Cancel or a launch): kept for the next opening.
-            // Whatever it holds, even emptied: the agent and Worktree chosen are part of it.
-            host.launchDraft = form.kept(locked: lock.locked, taken: taken)
-            // Given up (Cancel): its own uploads are discarded on the Mac, but not those of
-            // the unanswered request, which may still be sent again.
-            if taken || host.launchDraft == nil { host.changed(taken: ownTaken) }
-            if host.launchDraft == nil, !taken {
-                images.clear(keeping: Set(host.unansweredLaunch?.request.attachments ?? []))
-            }
+            form.closed(locked: lock.locked)
         }
         .onChange(of: scenePhase) { _, phase in
             // Nothing is heard once the app isn't in front.
@@ -327,17 +232,9 @@ struct NewSessionView: View {
         .onChange(of: lock.locked) { _, locked in
             if locked { quiet() }
         }
-        .onChange(of: selected) { _, c in
-            // What was picked in another directory can't be resumed here.
-            conversation.move(to: c?.path, of: agent)
-            // Each directory's own choice: off until chosen for it.
-            worktree = c.map { (worktrees[Self.key(agent, $0.path)] ?? false) && $0.git } ?? false
-            remember()
-        }
-        .onChange(of: worktree) { _, _ in remember() }
-        .task(id: HistoryFor(agent: agent, path: selectedAgent == agent ? selected?.path : nil,
+        .task(id: HistoryFor(agent: agent, path: form.directory?.path,
                              online: host.state == .online, resumes: host.resumeAgents.contains(agent))) {
-            await loadHistory(more: false)
+            await form.loadHistory(more: false)
         }
         // A refusal is kept on the host until acknowledged here, so a sheet closed by the
         // lock (or the app ended) shows it again when opened.
@@ -349,39 +246,46 @@ struct NewSessionView: View {
         } message: { shown in
             Text(shown.text)
         }
-        .onChange(of: alerted, initial: true) { _, next in
+        .onChange(of: form.alerted, initial: true) { _, next in
             if shownAlert == nil { shownAlert = next }
         }
+    }
+
+    private func begin() {
+        form.opens = { [dismiss, launched] id in
+            dismiss()
+            launched(id)
+        }
+        form.takeDraft()
     }
 
     @ViewBuilder
     private var directories: some View {
         Section {
-            ForEach(candidates) { c in
+            ForEach(form.candidates) { c in
                 Button {
-                    selected = c
-                    selectedAgent = listed.agent
+                    form.pick(c)
                 } label: {
-                    CandidateRow(candidate: c, selected: selected?.path == c.path)
+                    CandidateRow(candidate: c, selected: form.selected?.path == c.path)
                 }
                 .buttonStyle(.plain)
-                .accessibilityAddTraits(selected?.path == c.path ? .isSelected : [])
+                .accessibilityAddTraits(form.selected?.path == c.path ? .isSelected : [])
             }
-            if loading {
+            if form.loading {
                 HStack {
                     Spacer()
                     ProgressView()
                     Spacer()
                 }
-            } else if let loadError {
+            } else if let loadError = form.loadError {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(loadError).foregroundStyle(.secondary)
-                    Button("Try Again") { generation += 1 }
+                    Button("Try Again") { form.reload() }
                 }
-            } else if cursor != nil {
-                Button("Load More") { Task { await load(more: true) } }
-            } else if candidates.isEmpty {
-                Text(query.isEmpty
+            } else if form.cursor != nil {
+                Button("Load More") { Task { await form.load(more: true) } }
+            } else if form.candidates.isEmpty {
+                Text(form.query.isEmpty
                      ? "\(agent.displayName) hasn't been used in any directory on this Mac yet."
                      : "No recent directory matches.")
                     .foregroundStyle(.secondary)
@@ -390,17 +294,10 @@ struct NewSessionView: View {
             Text("Directory")
         } footer: {
             VStack(alignment: .leading, spacing: 4) {
-                if let reloaded { Text(reloaded) }
+                if let reloaded = form.reloaded { Text(reloaded) }
                 Text("Directories \(agent.displayName) was used in, newest first.")
             }
         }
-    }
-
-    /// Whether the choice of conversation shows: a directory is picked, and the Mac lists its
-    /// past conversations, or one of a request put back is picked.
-    private var showsHistory: Bool {
-        selected != nil && selectedAgent == agent
-            && (conversation.picked != nil || host.resumeAgents.contains(agent) && !conversation.unsupported)
     }
 
     private struct HistoryFor: Equatable {
@@ -410,289 +307,22 @@ struct NewSessionView: View {
         var resumes: Bool
     }
 
-    /// The first page of the picked directory's past conversations (from `.task`, whenever
-    /// the directory changes), or the next.
-    private func loadHistory(more: Bool, shows: (PastConversation) -> Bool = { _ in true }) async {
-        guard let path = selectedAgent == agent ? selected?.path : nil, host.resumeAgents.contains(agent) else {
-            conversation.clear()
-            return
-        }
-        guard more || host.state == .online else {
-            conversation.notConnected()
-            return
-        }
-        let agent = agent
-        await conversation.load(more: more, shows: shows) { cursor in
-            try await host.history(agent: agent, path: path, cursor: cursor)
-        }
-    }
-
-    /// The first page of `listed` (from `.task`, whenever `generation` moves), or the next.
-    private func load(more: Bool) async {
-        let asked = generation
-        let key = listed
-        let from = more ? cursor : nil
-        if !more {
-            // Only what is listed can be picked.
-            candidates = []
-            cursor = nil
-            selected = nil
-        }
-        guard host.state == .online else {
-            loading = false
-            loadError = String(localized: "Not connected to the Mac.")
-            return
-        }
-        loading = true
-        loadError = nil
-        defer { if generation == asked { loading = false } }
-        do {
-            let page = try await host.candidates(agent: key.agent, query: key.query, cursor: from)
-            guard generation == asked else { return }
-            // A page may repeat one the list has, if the Mac's list changed in between.
-            let known = Set(candidates.map(\.path))
-            candidates += page.candidates.filter { !known.contains($0.path) }
-            cursor = page.cursor
-            pickKept()
-        } catch let failed as HostConnection.CommandFailed where failed.code == "bad_request" && from != nil {
-            // The Mac's list changed, and the cursor with it: the list from the start.
-            guard generation == asked else { return }
-            reloaded = LaunchRefusal.text(failed, for: .candidates)
-            generation += 1
-        } catch {
-            guard generation == asked else { return }
-            loadError = LaunchRefusal.text(error, for: .candidates)
-        }
-    }
-
-    /// Picks the directory of the past conversation kept, and that conversation with it, once
-    /// its agent's directories are listed. One not on the pages loaded is listed first: the
-    /// Mac checks it as any other.
-    private func pickKept() {
-        guard let kept = conversation.kept, kept.agent == agent, listed == ListKey(agent: agent, query: ""), !candidates.isEmpty else { return }
-        if !candidates.contains(where: { $0.path == kept.candidate.path }) { candidates.insert(kept.candidate, at: 0) }
-        selected = candidates.first { $0.path == kept.candidate.path }
-        selectedAgent = agent
-        conversation.pickKept()
-    }
-
     /// Open, for a conversation another Codex has: it is only read here.
-    private var launchTitle: LocalizedStringKey {
-        let resending = host.unansweredLaunch != nil && !editing
-        return !resending && conversation.picked?.mac?.opens == true ? "Open" : "Launch"
-    }
-
-    /// Decides what Launch sends as it is tapped (a late answer coming meanwhile can't change
-    /// it), then sends it.
-    private func launch() {
-        let resending = host.unansweredLaunch != nil && !editing
-        guard !resending, let mac = conversation.picked?.mac, !mac.opens, let hold = mac.hold else { return launch(taking: nil) }
-        // A terminal at the Mac has the conversation: closed there for this, or once it is done.
-        if mac.state == .idle { launch(taking: TakeOver(hold: hold)) } else { asking = mac }
-    }
-
-    private func launch(taking takeOver: TakeOver?) {
-        guard !launching else { return }
-        // Answered just before the tap: the tap meant sending it again, so it opens instead.
-        if !editing, host.unansweredLaunch == nil, let settled = host.settledLaunch, settled.launch != nil {
-            show(settled)
-            return
-        }
-        let attempt: UnansweredLaunch
-        var resent = false
-        if let unanswered = host.unansweredLaunch, !editing {
-            attempt = unanswered
-            resent = true
-        } else {
-            guard let selected, selectedAgent == agent, images.sendable,
-                  let settings = settingsDraft.wrappedValue.settings
-            else { return }
-            let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-            // Open at the Mac: it is opened to be read, and nothing is sent to the agent, also if
-            // it is free by the time the Mac opens it.
-            let mac = conversation.picked?.mac
-            let reads = mac?.opens == true
-            let request = LaunchRequest(
-                agent: agent, candidate: selected, worktree: worktree, prompt: reads ? "" : text, settings: settings,
-                resume: conversation.picked?.id, takeOver: takeOver, read: mac?.read == true,
-                resumeTitle: conversation.picked?.title, draft: reads ? text : nil)
-            guard HostConnection.fits(request) else {
-                error = LaunchRefusal.text(HostConnection.CommandFailed(code: "too_large", message: nil), for: .start)
-                return
-            }
-            guard !images.isEmpty, !reads else {
-                launch(request)
-                return
-            }
-            // The images first: their ids are part of the request.
-            launching = true
-            Task {
-                do {
-                    var withImages = request
-                    // Ids a launch was refused for, also while these upload (a late answer to
-                    // the earlier request), are uploaded anew.
-                    images.forgetUploads(Array(host.refusedAttachments))
-                    withImages.attachments = try await images.upload(to: host).ids
-                    if !host.refusedAttachments.isDisjoint(with: withImages.attachments) {
-                        images.forgetUploads(Array(host.refusedAttachments))
-                        withImages.attachments = try await images.upload(to: host).ids
-                    }
-                    launching = false
-                    launch(withImages)
-                } catch {
-                    launching = false
-                    // The chip says why.
-                    if !(error is AttachmentTransfer.Failure) { self.error = error.userText }
-                }
-            }
-            return
-        }
-        start(attempt, resent: resent)
-    }
-
-    /// A new request, as the form has it (its images uploaded): the unanswered one sent
-    /// again if it is the same, otherwise given up for this one.
-    private func launch(_ request: LaunchRequest) {
-        if var unanswered = host.unansweredLaunch, unanswered.request.same(as: request) {
-            // Only what stays on this device may have changed.
-            unanswered.request.draft = request.draft
-            start(unanswered, resent: true)
-        } else {
-            start(UnansweredLaunch(request: request), resent: false)
-        }
-    }
-
-    private func start(_ attempt: UnansweredLaunch, resent: Bool) {
-        let wasEditing = editing
-        editing = false
-        if !resent { host.sent(form: attempt.commandID) }
-        // Kept until the Mac answers, also if the sheet closes or the app ends meanwhile.
-        let previous = host.unansweredLaunch
-        host.unansweredLaunch = attempt
-        // The next New session for this agent starts from these.
-        host.remember(attempt.request.settings, for: attempt.request.agent, path: attempt.request.candidate.path)
-        launching = true
-        Task { await send(attempt, resent: resent, previous: previous, editing: wasEditing) }
-    }
-
-    /// `editing`: the form was a change of `previous`, which it is again if this is never
-    /// handed to the channel (so Launch sends the form, not `previous`).
-    private func send(
-        _ attempt: UnansweredLaunch, resent: Bool, previous: UnansweredLaunch?, editing wasEditing: Bool
-    ) async {
-        let handed = Flag()
-        var sent = false
-        // Taken: the sheet closes, and nothing more is sent from it meanwhile.
-        defer { if !sent { launching = false } }
-        do {
-            let id = try await host.launch(
-                attempt.request, commandID: attempt.commandID, sentAt: attempt.sentAt, resent: resent,
-                images: images, handedOff: { handed.value = true })
-            if host.settledLaunch?.commandID == attempt.commandID { host.settledLaunch = nil }
-            if host.unansweredLaunch == attempt { host.unansweredLaunch = nil }
-            sent = true
-            taken = true
-            ownTaken = host.isForm(attempt.commandID)
-            // Used by the launch: the Mac keeps them, and this device its copies.
-            images.removeAll()
-            dismiss()
-            launched(id)
-        } catch let failed as HostConnection.CommandFailed {
-            // Refused: the Mac keeps that answer for this command id, so a new try is a new one.
-            if host.unansweredLaunch == attempt {
-                host.unansweredLaunch = nil
-                restore(attempt)
-            }
-            host.settledLaunch = SettledLaunch(
-                commandID: attempt.commandID,
-                refusal: LaunchRefusal.text(failed, for: attempt.request.resume == nil ? .start : .resume),
-                request: attempt.request,
-                attachmentsRefused: failed.code == "bad_attachment" ? true : nil)
-            if failed.code == "bad_attachment" {
-                host.refusedAttachments.formUnion(attempt.request.attachments)
-                images.forgetUploads()
-            }
-            if attempt.request.takeOver != nil || failed.message?.code == "codex_open_in_app" {
-                // What has the conversation at the Mac isn't as it was shown.
-                let resumed = attempt.request.resume
-                await loadHistory(more: false) { $0.id == resumed }
-            }
-            if failed.code == "not_found" {
-                // No longer a candidate, or no such conversation: show the list as it is now.
-                conversation.keep(nil)
-                selected = nil
-                generation += 1
-            }
-        } catch {
-            // Never given to the channel: a request it replaced is still the one the Mac may
-            // have. Once given, it may have gone out.
-            if !handed.value, previous != attempt, host.unansweredLaunch == attempt {
-                host.unansweredLaunch = previous
-                if wasEditing { editing = true }
-            }
-            // An earlier send's answer may have come meanwhile: it is this one's.
-            if let settled = host.settledLaunch, settled.commandID == attempt.commandID {
-                show(settled)
-            } else {
-                self.error = LaunchRefusal.text(error, for: attempt.request.resume == nil ? .start : .resume)
-            }
-        }
-    }
+    private var launchTitle: LocalizedStringKey { form.reads ? "Open" : "Launch" }
 
     private struct SettledShown: Equatable {
         var settled: SettledLaunch?
         var openable: Bool
     }
 
-    /// Whether the launch of a late acceptance can be opened: known as a launch or a session.
-    private var settledOpenable: Bool {
-        guard let id = host.settledLaunch?.launch else { return false }
-        return host.launches[id] != nil || host.sessions.values.contains { $0.summary.launchID == id }
-    }
-
     /// The alert shown was acknowledged: what it showed is done with, and anything else to
     /// tell comes next.
     private func acknowledge() {
         guard let shown = shownAlert else { return }
-        if let command = shown.refusal {
-            if host.settledLaunch?.commandID == command { host.settledLaunch = nil }
-        } else if error == shown.text {
-            error = nil
-        }
+        form.acknowledge(shown)
         shownAlert = nil
-        if let next = alerted { Task { shownAlert = next } }
+        if let next = form.alerted { Task { shownAlert = next } }
     }
-
-    /// A late answer to the unanswered launch, as if it came in time.
-    private func show(_ settled: SettledLaunch) {
-        if let id = settled.launch {
-            host.settledLaunch = nil
-            if editing {
-                // Not to lose what is being written: the launch is listed meanwhile.
-                editing = false
-                error = String(localized: "The Mac took the earlier request after all; it is listed with the sessions.")
-                return
-            }
-            taken = true
-            ownTaken = host.isForm(settled.commandID)
-            // Opened to be read: the images written with it, which the Mac wasn't sent, go along
-            // (not those of a failed launch being changed here meanwhile).
-            if host.conversationRead(id), ownTaken { host.giveDraft("", of: id, images: images) }
-            dismiss()
-            launched(id)
-        } else {
-            // The refusal shows (the alert) until acknowledged. What is being written stays
-            // as it is.
-            if !editing, let request = settled.request { restore(UnansweredLaunch(request: request)) }
-            // Its images are no longer taken as uploaded, also by a form being changed.
-            if settled.attachmentsRefused == true, let ids = settled.request?.attachments { images.forgetUploads(ids) }
-            editing = false
-            // A copy that couldn't be made: its reason was shown already.
-            if settled.refusal == nil { host.settledLaunch = nil }
-        }
-    }
-
-    private static func key(_ agent: Agent, _ path: String) -> String { agent.rawValue + "\u{0}" + path }
 
     private struct ModelsFor: Equatable {
         var agent: Agent
@@ -704,86 +334,11 @@ struct NewSessionView: View {
         var online: Bool
     }
 
-    /// The form's own state, as the lock keeps it.
-    private var form: LaunchForm {
-        LaunchForm(prompt: prompt, images: images, editing: editing, agent: agent, worktrees: worktrees, settings: settings,
-                   conversation: keptConversation)
-    }
-
-    /// The past conversation picked, with its directory, or one still kept.
-    private var keptConversation: ConversationChoice.Kept? {
-        guard let picked = conversation.picked, let selected, selectedAgent == agent else { return conversation.kept }
-        return .init(agent: agent, candidate: selected, conversation: picked)
-    }
-
-    /// The settings for the agent picked.
-    private var settingsDraft: Binding<SettingsDraft> {
-        let agent = agent
-        return Binding {
-            var draft = settings[agent.rawValue]
-                ?? SettingsDraft(agent: agent, settings: .remembered(for: agent), catalog: host.models[agent] ?? [],
-                              modes: host.permissionModes[agent])
-            draft.use(defaultsOf: host, path: selectedAgent == agent ? selected?.path : nil)
-            // What it last ran with isn't known here.
-            draft.continues = conversation.picked != nil
-            return draft
-        } set: {
-            settings[agent.rawValue] = $0
-        }
-    }
-
-    private func remember() {
-        if let selected { worktrees[Self.key(agent, selected.path)] = worktree }
-    }
-
-    /// The form as the lock closed it, given back once.
-    private func takeDraft() {
-        guard let draft = host.launchDraft else { return }
-        host.launchDraft = nil
-        // Still changing the request it was changing (the form as saved, nothing put back
-        // from the request): if the Mac took that one meanwhile, its answer says so without
-        // closing the change. The directory and Worktree are picked again from the list, but
-        // for a past conversation's, which is picked with it.
-        let given = draft.given(over: form)
-        prompt = given.prompt
-        images = given.images
-        editing = given.editing
-        agent = given.agent
-        worktrees = given.worktrees
-        conversation.keep(given.conversation)
-        pickKept()
-        // The catalogs may have come while the form was closed.
-        settings = given.settings.mapValues { draft in
-            var draft = draft
-            draft.use(host.models[draft.agent] ?? draft.catalog)
-            draft.listedModes = host.permissionModes[draft.agent] ?? draft.listedModes
-            return draft
-        }
-    }
-
     /// Listening ends; what was heard so far stays in the prompt, to look at.
     private func quiet() {
         let heard = voice.draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        if voice.active, !heard.isEmpty { prompt = prompt.appending(dictation: heard) }
+        if voice.active, !heard.isEmpty { form.prompt = form.prompt.appending(dictation: heard) }
         voice.cancel()
-    }
-
-    /// Puts a request given up back in the form, to change and send anew: the agent and the
-    /// prompt (the directory is picked again from the list as it is now), and the past
-    /// conversation it goes on with, with its directory.
-    private func restore(_ attempt: UnansweredLaunch) {
-        let r = attempt.request
-        worktrees[Self.key(r.agent, r.candidate.path)] = r.worktree
-        // Its directory already picked: the toggle shows the request's choice too.
-        if let selected, selected.path == r.candidate.path, agent == r.agent { worktree = r.worktree && selected.git }
-        agent = attempt.request.agent
-        settings[r.agent.rawValue] = SettingsDraft(agent: r.agent, settings: r.settings, catalog: host.models[r.agent] ?? [],
-                                                      modes: host.permissionModes[r.agent])
-        if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { prompt = attempt.request.draft ?? attempt.request.prompt }
-        // Its images, as uploaded: sent unchanged, the request is still the same one.
-        images.keep(attempt.request.attachments, from: host.host.id)
-        conversation.keep(r.kept)
-        pickKept()
     }
 }
 
@@ -947,11 +502,6 @@ private struct FailureShown: Equatable {
     var active: Bool
     /// An alert or dialog of the view is over it.
     var covered: Bool
-}
-
-/// Set once, from a callback.
-private final class Flag {
-    var value = false
 }
 
 /// The sessions whose agents still run, and launches still starting: to end several at once.

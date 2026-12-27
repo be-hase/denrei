@@ -96,11 +96,13 @@ class LaunchForm(private val host: HostConnection, private val preferences: Pref
         if (agent == this.agent) return
         this.agent = agent
         preferences.lastAgent = agent
+        reloaded = null
         restart()
     }
 
     fun search(text: String) {
         query = text
+        reloaded = null
         restart()
     }
 

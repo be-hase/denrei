@@ -9,7 +9,9 @@ import Testing
 ///
 /// `DENREI_SCENARIOS` names another directory to run, and `DENREI_SCENARIOS_OUT` one to write what
 /// came out to, in place of comparing it (`scripts/scenarios.py` sets both).
-@MainActor
+///
+/// One at a time: New Session starts from what the app remembers for every Mac.
+@Suite(.serialized) @MainActor
 struct ScenarioTests {
     nonisolated static let environment = ProcessInfo.processInfo.environment
     nonisolated static let directory = environment["DENREI_SCENARIOS"].map { URL(fileURLWithPath: $0) }
@@ -70,6 +72,11 @@ final class ScenarioRun {
     /// What came of what the app asked, by the name its step gave it.
     private var answers: [String: JSONValue] = [:]
     private var tasks: [String: BackgroundTasks] = [:]
+    /// New Session, while it is open, and the launch it closed with.
+    private var form: NewSessionForm?
+    private var opened: String?
+    /// The list its screen last loaded.
+    private var listing: (form: NewSessionForm, generation: Int)?
     /// Something was asked: what comes of a step comes a little later.
     private var asks = false
     /// How long the steps took, without reading what is shown.
@@ -81,6 +88,8 @@ final class ScenarioRun {
         self.steps = steps
         every = if case .integer(let n)? = o["every"] { Int(n) } else { 1 }
         written = Set(text.matches(of: Self.uuid).map { String($0.output) })
+        // As an app just installed: the agent and the settings last launched with aren't known.
+        for key in ["newSessionAgent", "launchSettings.claude", "launchSettings.codex"] { UserDefaults.standard.removeObject(forKey: key) }
         host.demoChannel = { [weak self] in self?.goes($0) }
     }
 
@@ -89,6 +98,7 @@ final class ScenarioRun {
         for (n, step) in steps.enumerated() {
             taken += try ContinuousClock().measure { try take(step) }
             await settle()
+            await loadForm()
             guard (n + 1) % every == 0 || n == steps.count - 1 else { continue }
             out.append(.object(changes()))
         }
@@ -104,6 +114,7 @@ final class ScenarioRun {
             let filled = filled(step)
             try take(step)
             await settle()
+            await loadForm()
             if case .object(let o) = filled { try await then(n + 1, o) }
         }
     }
@@ -142,6 +153,15 @@ final class ScenarioRun {
             await Task.yield()
             quiet += 1
             if seen != (sent.count, answers.count) { (quiet, seen) = (0, (sent.count, answers.count)) }
+        }
+    }
+
+    /// New Session's screen loads its list as it opens, and whenever that is to be another.
+    private func loadForm() async {
+        while let form, listing?.form !== form || listing?.generation != form.generation {
+            listing = (form, form.generation)
+            Task { await form.load(more: false) }
+            await settle()
         }
     }
 
@@ -273,6 +293,7 @@ final class ScenarioRun {
             // The answer to a launch of this device's.
             host.acceptedLaunch(
                 try Launch(id: need("launch"), agent: Agent(rawValue: need("agent")), path: need("path"), state: .starting), resent: on)
+        case "launch_change": host.change(failed: try need("launch"))
         case "failure_seen": host.sawFailure(try need("launch"))
         case "dismiss":
             guard case .integer(let n)? = o["notice"] else { throw Failed(description: "no notice in \(o)") }
@@ -351,8 +372,84 @@ final class ScenarioRun {
                 let (said, problem) = await tasks.cancel(task)
                 return self.object(["said": self.text(said?.userText), "problem": self.text(problem)])
             }
+        case let step where step.hasPrefix("form_"): try take(form: step, Fields(o: o))
         case let other: throw Failed(description: "unknown step \(other)")
         }
+    }
+
+    /// What is done in New Session. When its past conversations load is up to its screen, and so a step here.
+    private func take(form step: String, _ f: Fields) throws {
+        asks = true
+        if step == "form_open" {
+            let new = NewSessionForm(host: host)
+            new.opens = { [weak self, weak new] id in
+                self?.opened = id
+                self?.form = nil
+                // The sheet is gone.
+                Task { new?.closed(locked: false) }
+            }
+            form = new
+            new.takeDraft()
+            return
+        }
+        guard let form else { return }
+        switch step {
+        case "form_close":
+            self.form = nil
+            form.closed(locked: f.on("locked"))
+        case "form_agent": form.pick(agent: Agent(rawValue: try f.need("agent")))
+        case "form_search": form.search(try f.need("text"))
+        case "form_more": Task { await form.load(more: true) }
+        case "form_reload": form.reload()
+        case "form_pick": form.candidates.first { $0.path == f.text("path") }.map(form.pick)
+        case "form_worktree": form.worktree = f.on("on")
+        case "form_write": form.prompt = try f.need("text")
+        case "form_settings":
+            var draft = form.draft
+            if let model = f.text("model") {
+                draft.pick(draft.models(older: false).contains(model) ? .named(model) : .other)
+                if draft.model == .other { draft.otherModel = model }
+            }
+            if let effort = f.text("effort") { draft.effort = effort }
+            if let mode = f.text("mode") { draft.mode = mode }
+            form.draft = draft
+        case "form_history": Task { await form.loadHistory(more: f.on("on")) }
+        case "form_conversation": form.conversation.pick(form.conversation.list.conversations.first { $0.id == f.text("id") })
+        case "form_change": form.change()
+        case "form_as_it_was": form.sendAsItWas()
+        case "form_launch": if form.ready { form.launch() }
+        case "form_take_over":
+            guard let hold = form.asking?.hold else { return }
+            form.asking = nil
+            form.launch(taking: TakeOver(hold: hold, interrupt: f.on("interrupt"), whenIdle: !f.on("interrupt")))
+        case "form_settled": form.showSettled()
+        case "form_read": form.alerted.map(form.acknowledge)
+        case "form_connected": form.connected()
+        case let other: throw Failed(description: "unknown step \(other)")
+        }
+    }
+
+    private func seen(_ form: NewSessionForm) -> [String: JSONValue?] {
+        let conversation = form.conversation
+        return [
+            "agent": .string(form.agent.rawValue), "query": form.query.isEmpty ? nil : .string(form.query),
+            "directories": list(form.candidates.map { .string($0.path + ($0.git ? " git" : "")) }), "more": flag(form.cursor != nil),
+            "loading": flag(form.loading), "load_error": text(form.loadError), "reloaded": text(form.reloaded),
+            "picked": text(form.selected?.path), "worktree": flag(form.worktree), "prompt": form.prompt.isEmpty ? nil : .string(form.prompt),
+            "images": list(form.images.chips.map { .string($0.uploadedID ?? "new") }), "model": text(form.draft.settings?.model),
+            "effort": text(form.draft.settings?.effort), "mode": text(form.draft.settings?.mode), "settings_wrong": flag(form.draft.settings == nil),
+            "efforts": list(form.draft.efforts.map(JSONValue.string)), "modes": list(form.draft.modes.map(JSONValue.string)),
+            "shows_conversations": flag(form.showsHistory),
+            "conversations": list(conversation.list.conversations.map { c in
+                object(["id": .string(c.id), "title": text(c.title), "updated": c.updated.map(said), "available": flag(c.available),
+                        "mac": c.mac.map { .string(AtMac.label($0)) }])
+            }),
+            "conversations_more": flag(conversation.list.cursor != nil), "conversations_loading": flag(conversation.loading),
+            "conversations_error": text(conversation.error), "conversation": text(conversation.picked?.id),
+            "conversation_title": text(conversation.picked?.title), "written": flag(form.written), "reads": flag(form.reads),
+            "ready": flag(form.ready), "locked": flag(form.locked), "editing": flag(form.editing), "launching": flag(form.launching),
+            "asks": form.asking.map { .string(AtMac.label($0)) }, "alert": text(form.alerted?.text),
+        ]
     }
 
     private func tasks(of model: SessionModel) -> BackgroundTasks {
@@ -442,6 +539,13 @@ final class ScenarioRun {
         out["mac"] = .string(host.hostName)
         out["offline"] = flag(host.state != .online)
         out["sent"] = list(sent)
+        for (key, value) in form.map(seen) ?? [:] { out["form " + key] = value }
+        out["opened"] = text(opened)
+        out["unanswered"] = host.unansweredLaunch.map { u in
+            object(["command": .string(said(u.commandID)), "agent": .string(u.request.agent.rawValue), "path": .string(u.request.candidate.path),
+                    "prompt": .string(u.request.prompt)])
+        }
+        out["change_request"] = flag(host.changeRequest)
         for (name, answer) in answers { out["answer " + name] = said(answer) }
         for (section, key) in [(SessionSection.needsYou, "needs_you"), (.running, "running"), (.idle, "idle"), (.ended, "ended")] {
             let list = host.sessions(in: section)
