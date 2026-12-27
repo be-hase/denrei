@@ -84,7 +84,7 @@ Each entry has only what changed since the one before. A key is a fact of the Ma
 
 What the iPhone's app does is what is expected, so `scripts/scenarios.py record` writes these files. Run it after a scenario was added or changed, or after a change of what the apps do on purpose, and read the diff before it is committed: each line of it is something a user sees differently.
 
-`scripts/scenarios.py compare` plays random scenarios in both apps, and with `--log` also what this Mac's Denrei has stored, which stays on the Mac.
+`scripts/scenarios.py compare` plays random scenarios in both apps, and with `--log` also what this Mac's Denrei has stored, which stays on the Mac. With `--against <checkout>` it plays them in the iPhone's app here and in the one of another checkout: what a change that isn't meant to show anything new is checked with.
 
 ## What they don't cover
 

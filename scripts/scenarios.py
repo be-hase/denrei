@@ -5,11 +5,16 @@
     scripts/scenarios.py compare              play random scenarios in both, and compare them
     scripts/scenarios.py compare --log        and what this Mac's Denrei has stored
     scripts/scenarios.py speed                how long both take for a long conversation
+    scripts/scenarios.py compare --against D  the iPhone's app here with the one of the checkout D
 
 Each app's own tests check the scenarios of the repository. This is for what they don't: `record`
 after a scenario was added or something was changed on purpose (look at the diff before it is
 committed), and `compare` for sequences nobody thought of. A random scenario that differs is written
 to a directory this names; `--seed` makes the same ones again.
+
+Where both apps are the same code, comparing them shows little. `--against` plays the scenarios in the
+iPhone's app of another checkout (a worktree of an earlier commit, with its own build of the library)
+in place of Android's: for a change that isn't meant to change what is shown.
 
 `--log` reads the events in ~/Library/Application Support/denrei/denrei.db, and changes nothing there.
 They are your conversations: they go to a temporary directory that is deleted at the end, and what is
@@ -56,17 +61,29 @@ def run(name, command, cwd, env, private):
         sys.exit("\n".join([f"{name} didn't play them:"] + (lines or (done.stdout + done.stderr).splitlines())[-20:]))
 
 
-def play_ios(source, out, simulator, private=False):
-    subprocess.run(["xcodegen", "generate", "-q"], cwd=ROOT / "ios", check=True)
-    run("The iPhone's app", [
+def play_ios(source, out, simulator, private=False, root=ROOT):
+    subprocess.run(["xcodegen", "generate", "-q"], cwd=root / "ios", check=True)
+    run("The iPhone's app" + ("" if root == ROOT else f" of {root}"), [
         "xcodebuild", "-project", "Denrei.xcodeproj", "-scheme", "Denrei", "-destination", f"platform=iOS Simulator,name={simulator}",
         "-derivedDataPath", "build/dd-test", "-only-testing:DenreiTests/ScenarioTests", "test",
-    ], ROOT / "ios", {"TEST_RUNNER_DENREI_SCENARIOS": str(source), "TEST_RUNNER_DENREI_SCENARIOS_OUT": str(out)}, private)
+    ], root / "ios", {"TEST_RUNNER_DENREI_SCENARIOS": str(source), "TEST_RUNNER_DENREI_SCENARIOS_OUT": str(out)}, private)
 
 
 def play_android(source, out, private=False):
     run("Android's app", ["./gradlew", ":app:testDebugUnitTest", "--tests", "*ScenarioTest*"], ROOT / "android",
         {"DENREI_SCENARIOS": str(source), "DENREI_SCENARIOS_OUT": str(out)}, private)
+
+
+def players(args):
+    """The two that are compared: the name of each, and what plays the scenarios in it."""
+
+    def here(source, out, private=False):
+        play_ios(source, out, args.simulator, private)
+
+    def there(source, out, private=False):
+        play_ios(source, out, args.simulator, private, args.against.resolve())
+
+    return {"here": here, "there": there} if args.against else {"iPhone": here, "Android": play_android}
 
 
 def came(out, name):
@@ -129,16 +146,19 @@ def narrowed(a, b):
     return a, b
 
 
-def report(name, found, private, every):
+def report(name, found, private, every, names):
     n, facts = found
     print(f"{name}, step {n}:" if every == 1 else f"{name}, steps {(n - 1) * every + 1} to {n * every}:")
-    for key, ios, android in facts:
+    width = max(map(len, names))
+    for key, *values in facts:
         if private:
             # A session's id and a launch's are left out too.
             what = key.split(" ")[-1] if " " in key and not key.startswith("launch") else key.split(" ")[0]
-            print(f"  {what}{inside(ios, android)}")
+            print(f"  {what}{inside(*values)}")
         else:
-            print(f"  {key}\n    iPhone  {json.dumps(ios, ensure_ascii=False)[:400]}\n    Android {json.dumps(android, ensure_ascii=False)[:400]}")
+            print(f"  {key}")
+            for name, value in zip(names, values):
+                print(f"    {name:<{width}} {json.dumps(value, ensure_ascii=False)[:400]}")
 
 
 def inside(a, b):
@@ -721,8 +741,9 @@ def record(args):
 
 def compare(args):
     with tempfile.TemporaryDirectory(prefix="denrei-scenarios-") as temp:
-        source, ios, android = (Path(temp) / name for name in ("source", "iPhone", "Android"))
-        for directory in (source, ios, android):
+        two = players(args)
+        source, *outs = (Path(temp) / name for name in ("source", *two))
+        for directory in (source, *outs):
             directory.mkdir()
         seed = args.seed if args.seed is not None else random.randrange(1_000_000)
         for n in range(args.random):
@@ -730,19 +751,20 @@ def compare(args):
         print(f"{args.random} random scenarios of {args.length} steps, --seed {seed}")
         if args.log:
             print("{} sessions with {} events from this Mac's log".format(*from_log(source)))
-        with ThreadPoolExecutor() as pool:
-            for done in [pool.submit(play_ios, source, ios, args.simulator, args.log), pool.submit(play_android, source, android, args.log)]:
+        # Two iPhone apps play one after the other: they take the same simulator.
+        with ThreadPoolExecutor(1 if args.against else 2) as pool:
+            for done in [pool.submit(play, source, out, args.log) for play, out in zip(two.values(), outs)]:
                 done.result()
         wrong = []
         for file in scenarios(source):
-            found = differences(came(ios, file.name), came(android, file.name))
+            found = differences(*(came(out, file.name) for out in outs))
             if found:
                 wrong.append(file)
                 private = file.name.startswith("log-")
                 if len(wrong) <= args.show:
-                    report(file.stem, found, private, json.loads(file.read_text()).get("every", 1))
+                    report(file.stem, found, private, json.loads(file.read_text()).get("every", 1), list(two))
         if not wrong:
-            print("Both apps show the same.")
+            print("Both show the same.")
             return
         random_ones = [f for f in wrong if not f.name.startswith("log-")]
         if random_ones:
@@ -756,7 +778,8 @@ def compare(args):
 def speed(args):
     """How long both apps take for one long conversation: what they make of it, not to draw it."""
     with tempfile.TemporaryDirectory(prefix="denrei-scenarios-") as temp:
-        source, *outs = (Path(temp) / name for name in ("source", "iPhone", "Android"))
+        two = players(args)
+        source, *outs = (Path(temp) / name for name in ("source", *two))
         for directory in (source, *outs):
             directory.mkdir()
         # The same one several times: the first is slower, and the fastest says most.
@@ -765,8 +788,8 @@ def speed(args):
             for n in range(args.times):
                 (source / f"long-{length}-{n}.json").write_text(text)
         # One after the other, so that neither slows the other down.
-        play_ios(source, outs[0], args.simulator)
-        play_android(source, outs[1])
+        for play, out in zip(two.values(), outs):
+            play(source, out)
         for length in args.lengths:
             for out in outs:
                 took = min(float((out / f"long-{length}-{n}.ms").read_text()) for n in range(args.times))
@@ -787,6 +810,8 @@ def main():
     s = commands.add_parser("speed")
     s.add_argument("--lengths", type=int, nargs="+", default=[1000, 4000, 16000])
     s.add_argument("--times", type=int, default=3)
+    for command in (c, s):
+        command.add_argument("--against", type=Path, metavar="CHECKOUT", help="compare with the iPhone's app of this checkout, not with Android's")
     args = parser.parse_args()
     {"record": record, "compare": compare, "speed": speed}[args.command](args)
 
