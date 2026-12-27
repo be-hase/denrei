@@ -48,11 +48,9 @@ import androidx.lifecycle.Lifecycle
 import dev.hsbrysk.denrei.AppLock
 import dev.hsbrysk.denrei.core.Dictation
 import dev.hsbrysk.denrei.model.Agent
-import dev.hsbrysk.denrei.model.AgentModel
 import dev.hsbrysk.denrei.model.CommandFailed
 import dev.hsbrysk.denrei.model.HostConnection
 import dev.hsbrysk.denrei.model.ImageDraft
-import dev.hsbrysk.denrei.model.LaunchSettings
 import dev.hsbrysk.denrei.model.Modes
 import dev.hsbrysk.denrei.model.NotUploaded
 import dev.hsbrysk.denrei.model.Op
@@ -64,8 +62,8 @@ import dev.hsbrysk.denrei.model.SlashCommand
 import dev.hsbrysk.denrei.model.SlashPalette
 import dev.hsbrysk.denrei.model.Trouble
 import dev.hsbrysk.denrei.model.Turn
+import dev.hsbrysk.denrei.model.modelLabel
 import dev.hsbrysk.denrei.model.appending
-import dev.hsbrysk.denrei.model.effortName
 import dev.hsbrysk.denrei.model.main
 import dev.hsbrysk.denrei.model.userText
 import dev.hsbrysk.denrei.tr
@@ -320,8 +318,9 @@ fun Composer(state: ComposerState, room: Dp, openSettings: () -> Unit, openModes
                     AddImages(session.images, !state.sending, if (state.pristine) commands else null)
                     val s = session.summary
                     if (session.may.settings) {
-                        if (Modes.offered(state.agent, host.modes[state.agent]).isNotEmpty()) {
-                            ModeButton(state.agent, s.settings.mode ?: s.runs.mode, !s.restarting, openModes)
+                        val listed = host.modes[state.agent]
+                        if (remember(state.agent, listed) { Modes.offered(state.agent, listed) }.any { it.id != null }) {
+                            ModeButton(state.agent, s.settings.mode ?: session.runs.mode, !s.restarting, openModes)
                         }
                         Box(Modifier.weight(1f)) { ModelChip(state, Modifier, openSettings) }
                     } else {
@@ -395,8 +394,12 @@ private fun Action(state: ComposerState, stop: () -> Unit) {
 /** A launched session's model and effort: tapped, its settings open. */
 @Composable
 private fun ModelChip(state: ComposerState, modifier: Modifier, onClick: () -> Unit) {
-    val s = state.session.summary
-    val (name, effort) = modelLabel(s.settings, s.model, s.runs.effort, s.held == "mac", s.agent, state.host.models[s.agent].orEmpty())
+    val session = state.session
+    val s = session.summary
+    val catalog = state.host.models[s.agent].orEmpty()
+    val (name, effort) = remember(s, session.replying, session.runs, catalog) {
+        modelLabel(s.settings, session.replying, session.runs.effort, s.held == "mac", s.agent, catalog)
+    }
     val spoken = tr("AI Model") + ", " + if (effort != null) tr("%@, effort %@", name, effort) else name
     Row(
         modifier.clickable(!s.restarting, onClick = onClick).heightIn(min = 44.dp).padding(horizontal = 6.dp)
@@ -409,33 +412,4 @@ private fun ModelChip(state: ComposerState, modifier: Modifier, onClick: () -> U
         effort?.let { Text(it, color = MaterialTheme.colorScheme.outline, maxLines = 1, style = style) }
         Icon(Icons.Default.KeyboardArrowDown, null, Modifier.size(16.dp), MaterialTheme.colorScheme.outline)
     }
-}
-
-/**
- * The model and its effort, for the chip: the one set, by its catalog name; or with none set, or
- * while the conversation is open at the Mac, which has settings of its own, the model it runs with
- * ([replying]). An alias set (`opus`) shows as the model it stands for. Codex with none set, on a Mac
- * that doesn't say, runs its catalog's default or first. The effort is the one set, the one it runs
- * with ([running]), or the model's default one when known.
- */
-internal fun modelLabel(
-    settings: LaunchSettings,
-    replying: String?,
-    running: String?,
-    atMac: Boolean,
-    agent: String,
-    catalog: List<AgentModel>,
-): Pair<String, String?> {
-    val model = settings.model
-    val entry = when {
-        model != null -> catalog.find { it.model == model }
-        agent == Agent.CODEX -> catalog.find { it.isDefault } ?: catalog.firstOrNull()
-        else -> null
-    }
-    val alias = entry == null && model != null && replying?.contains(model) == true
-    if (replying != null && (atMac || model == null || alias)) {
-        // Its effort at the Mac isn't known.
-        return AgentModel.nameOfReplying(replying, catalog) to (settings.effort ?: running)?.takeIf { !atMac }?.let(::effortName)
-    }
-    return (entry?.name ?: model ?: tr("Default")) to (settings.effort ?: running ?: entry?.defaultEffort)?.let(::effortName)
 }

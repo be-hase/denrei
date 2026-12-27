@@ -7,7 +7,7 @@ import dev.hsbrysk.denrei.model.SessionExport
 import dev.hsbrysk.denrei.model.Shared
 import dev.hsbrysk.denrei.ui.columnWidths
 import dev.hsbrysk.denrei.ui.fileLine
-import dev.hsbrysk.denrei.ui.modelLabel
+import dev.hsbrysk.denrei.model.modelLabel
 import java.time.LocalDate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull

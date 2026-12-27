@@ -425,8 +425,9 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
         } catch (_: Trouble) {
             return
         }
-        models[agent] = AgentModel.list(data)
-        modes[agent] = LaunchSettings.permissionModes(data, agent)
+        val (models, modes) = AgentModel.catalog(data, agent)
+        this.models[agent] = models
+        this.modes[agent] = modes
         note(agent, data?.isOn("resume") == true)
     }
 
@@ -452,7 +453,7 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
 
     /** What of [settings], launched with in [path], isn't the Mac's default there: the next New Session starts from it. */
     fun own(settings: LaunchSettings, agent: String, path: String): LaunchSettings =
-        SettingsDraft.of(agent, settings, catalog = models[agent].orEmpty()).use(this, path).own
+        SettingsDraft.of(agent, settings, catalog = models[agent].orEmpty()).use(this, path).shown.own
 
     private fun note(agent: String, takesResume: Boolean) {
         resumes = if (takesResume) resumes + agent else resumes - agent

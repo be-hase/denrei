@@ -7,6 +7,7 @@ use serde_json::Value;
 
 use crate::json::{Object, Read, reads_back};
 use crate::launches::Launch;
+use crate::settings::Choice;
 use crate::text::MacText;
 
 pub(crate) mod turn {
@@ -108,6 +109,20 @@ impl Summary {
 
     pub fn archived(&self) -> bool {
         self.0.obj("launch").is_some_and(|l| l.on("archived"))
+    }
+
+    /// What it runs with, chosen or not. While its conversation is open at the Mac, the model the
+    /// last reply came from.
+    pub fn running(&self) -> Choice {
+        self.0
+            .obj("launch")
+            .map(Choice::checked)
+            .unwrap_or_default()
+    }
+
+    /// Something at the Mac has it, with settings of its own.
+    pub fn runs_at_mac(&self) -> bool {
+        self.held() == Some("mac") || self.mac().is_some()
     }
 
     /// It restarts to take new settings.

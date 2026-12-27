@@ -57,12 +57,10 @@ fun modeIcon(mode: String?, agent: String): ImageVector = when {
     else -> Icons.AutoMirrored.Default.HelpOutline
 }
 
-private fun modeName(mode: String?, agent: String) = mode?.let { Modes.name(it, agent) } ?: tr("Default")
-
 /** In the accent colour only for a mode that changes how the agent works. */
 @Composable
 fun ModeButton(agent: String, mode: String?, enabled: Boolean, onClick: () -> Unit) {
-    val name = modeName(mode, agent)
+    val name = remember(mode, agent) { Modes.pick(mode, agent).name }
     IconButton(onClick, Modifier.semantics { stateDescription = name }, enabled) {
         val plain = mode == null || mode == "manual"
         Icon(
@@ -78,12 +76,11 @@ fun ModeButton(agent: String, mode: String?, enabled: Boolean, onClick: () -> Un
 fun ModeSheet(host: HostConnection, session: SessionModel, onDismiss: () -> Unit, apply: suspend (String?) -> Unit) {
     val agent = session.summary.agent
     // The one chosen, or the one it runs in with none.
-    val current = session.summary.settings.mode ?: session.summary.runs.mode
-    val offered = Modes.offered(agent, host.modes[agent])
+    val current = session.summary.settings.mode ?: session.runs.mode
     // Default only where the Mac doesn't say which one it is.
-    val unsaid = current == null || host.defaults(agent)?.mode == null && !host.awaitsDefaults(agent)
-    val modes = (if (unsaid && Modes.defaultOffered(agent, current, true)) listOf(null) else emptyList()) +
-        if (current == null || current in offered) offered else offered + current
+    val unsaid = host.defaults(agent)?.mode == null && !host.awaitsDefaults(agent)
+    val listed = host.modes[agent]
+    val modes = remember(agent, listed, current, unsaid) { Modes.offered(agent, listed, current, unsaid) }
     val blocked = session.may.settingsBlocked
     var applying by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -112,9 +109,7 @@ fun ModeSheet(host: HostConnection, session: SessionModel, onDismiss: () -> Unit
                 if (applying) Spinner()
             }
             for (mode in modes) {
-                PickRow(modeName(mode, agent), Modes.about(mode, agent), mode == current, modeIcon(mode, agent), blocked == null && !applying) {
-                    pick(mode)
-                }
+                PickRow(mode.name, mode.about, mode.id == current, modeIcon(mode.id, agent), blocked == null && !applying) { pick(mode.id) }
             }
             error?.let { Footnote(it, color = signals.bad) }
             blocked?.let { Footnote(it) }

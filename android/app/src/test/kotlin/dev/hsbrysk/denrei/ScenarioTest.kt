@@ -20,6 +20,7 @@ import dev.hsbrysk.denrei.model.Section
 import dev.hsbrysk.denrei.model.ServerMessage
 import dev.hsbrysk.denrei.model.SessionModel
 import dev.hsbrysk.denrei.model.SessionTask
+import dev.hsbrysk.denrei.model.Pick
 import dev.hsbrysk.denrei.model.SettingsDraft
 import dev.hsbrysk.denrei.model.SideChat
 import dev.hsbrysk.denrei.model.SlashCommand
@@ -44,7 +45,7 @@ import dev.hsbrysk.denrei.model.str
 import dev.hsbrysk.denrei.model.strings
 import dev.hsbrysk.denrei.model.text
 import dev.hsbrysk.denrei.model.userText
-import dev.hsbrysk.denrei.ui.modelLabel
+import dev.hsbrysk.denrei.model.modelLabel
 import java.io.File
 import kotlin.math.abs
 import kotlinx.coroutines.CoroutineStart
@@ -254,7 +255,7 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
             draft.current?.let { current ->
                 val now = session.summary.settings
                 if (now != current) draft = draft.follow(now, current)
-                draft = draft.copy(runs = session.summary.runs)
+                draft = draft.copy(runs = session.runs)
             }
             session to draft
         }
@@ -475,28 +476,35 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
     private fun picked(o: JsonObject, was: SettingsDraft): SettingsDraft {
         var draft = was
         o.str("model")?.let {
-            draft = if (it in draft.models(false) + draft.models(true)) draft.pick(SettingsDraft.Model.Named(it)) else draft.pick(SettingsDraft.Model.Other).typing(it)
+            draft = if (it in (draft.shown.models + draft.shown.older).map(Pick::id)) draft.pick(SettingsDraft.Model.Named(it)) else draft.pick(SettingsDraft.Model.Other).typing(it)
         }
         // Tapped where it is shown already, nothing changes.
-        o.str("effort")?.takeIf { it != draft.shownEffort }?.let { draft = draft.copy(effort = it) }
+        o.str("effort")?.takeIf { it != draft.shown.effort }?.let { draft = draft.copy(effort = it) }
         o.str("mode")?.let { draft = draft.copy(mode = it) }
         return draft
     }
 
     /** The pickers: what they show, and what is sent of it. */
-    private fun seen(d: SettingsDraft) = of(
-        "model" to d.settings?.model, "effort" to d.settings?.effort, "mode" to d.settings?.mode, "settings_wrong" to (d.settings == null),
-        "models" to texts(d.models(false) + d.models(true).map { "earlier $it" }),
-        "efforts" to texts(d.efforts.map(d::effortLabel)), "modes" to texts(d.modes),
-        "shown_model" to when (val shown = d.shownModel) {
-            SettingsDraft.Model.Standard -> null
-            is SettingsDraft.Model.Named -> d.modelName(shown.name)
-            SettingsDraft.Model.Other -> "Other: " + d.typed
-        },
-        "shown_effort" to d.shownEffort, "shown_mode" to d.shownMode,
-        "default" to texts(listOfNotNull("model".takeIf { d.modelDefaultListed }, "effort".takeIf { d.effortDefaultListed }, "mode".takeIf { d.modeDefaultListed })),
-        "settings" to d.summary, "changed" to (d.current != null && d.changed),
-    )
+    private fun seen(d: SettingsDraft): JsonObject {
+        val shown = d.shown
+        fun ids(picks: List<Pick>) = picks.mapNotNull { it.id }
+        return of(
+            "model" to shown.settings?.model, "effort" to shown.settings?.effort, "mode" to shown.settings?.mode,
+            "settings_wrong" to (shown.settings == null), "models" to texts(ids(shown.models) + ids(shown.older).map { "earlier $it" }),
+            "efforts" to texts(shown.efforts.filter { it.id != null }.map { it.name }), "modes" to texts(ids(shown.modes)),
+            "shown_model" to when (val model = shown.model) {
+                SettingsDraft.Model.Standard -> null
+                is SettingsDraft.Model.Named -> (shown.models + shown.older).first { it.id == model.name }.name
+                SettingsDraft.Model.Other -> "Other: " + d.typed
+            },
+            "shown_effort" to shown.effort, "shown_mode" to shown.mode,
+            "default" to texts(
+                listOf("model" to shown.models, "effort" to shown.efforts, "mode" to shown.modes)
+                    .filter { (_, picks) -> picks.any { it.id == null } }.map { it.first },
+            ),
+            "settings" to shown.summary, "changed" to (d.current != null && shown.changed),
+        )
+    }
 
     private fun seen(form: LaunchForm) = seen(form.draft) + of(
         "agent" to form.agent, "query" to form.query.ifEmpty { null },
@@ -609,10 +617,10 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
             "turn" to m.summary.turn,
             "rc" to m.summary.rc,
             "chip" to m.summary.takeIf { m.may.settings }?.let { s ->
-                val (name, effort) = modelLabel(s.settings, s.model, s.runs.effort, s.held == "mac", s.agent, host.models[s.agent].orEmpty())
+                val (name, effort) = modelLabel(s.settings, m.replying, m.runs.effort, s.held == "mac", s.agent, host.models[s.agent].orEmpty())
                 listOfNotNull(name, effort).joinToString(" ")
             },
-            "mode" to m.summary.takeIf { m.may.settings }?.let { it.settings.mode ?: it.runs.mode },
+            "mode" to m.summary.takeIf { m.may.settings }?.let { it.settings.mode ?: m.runs.mode },
             "activity" to m.activity?.text,
             "activity_spoken" to m.activity?.spoken,
             "activity_since" to m.activitySince?.let(::time),

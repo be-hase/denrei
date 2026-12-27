@@ -338,8 +338,7 @@ impl App {
                 if text.is_null() || code.is_some_and(|code| said.contains(&code)) {
                     return;
                 }
-                let known = denrei_app::text(step["detail"].to_string().as_bytes()).ok();
-                let known = known.map(|t| serde_json::from_slice::<Value>(&t).unwrap());
+                let known = known(&step["detail"]);
                 let text = known.filter(|t| !t.is_null()).unwrap_or(text.clone());
                 self.act(
                     s,
@@ -406,8 +405,7 @@ impl App {
             let ids = self.fields[field].as_array().unwrap();
             Value::from(ids.iter().any(|one| one == id))
         };
-        let detail = denrei_app::text(launch["detail"].to_string().as_bytes()).ok();
-        let known = detail.map(|t| serde_json::from_slice::<Value>(&t).unwrap());
+        let known = known(&launch["detail"]);
         let why = known.filter(|t| !t.is_null()).map(|t| english(&t).into());
         given(json!({
             "agent": launch["agent"], "path": launch["path"], "worktree": launch["worktree"],
@@ -589,6 +587,12 @@ fn an_input_is_shown_as_it_was_sent() {
     }
 }
 
+/// What a text of the Mac's says, by its detail.
+fn known(detail: &Value) -> Option<Value> {
+    let said = denrei_app::ask(json!({"text": detail}).to_string().as_bytes()).ok()?;
+    Some(serde_json::from_slice(&said).unwrap())
+}
+
 /// Without what is absent or off.
 fn given(value: Value) -> Value {
     let Value::Object(mut o) = value else {
@@ -678,8 +682,7 @@ fn ids(images: &Value) -> Value {
 
 /// The diff, or what stands for one the Mac can't show.
 fn diff(tool: &Value) -> Value {
-    let known = denrei_app::text(tool["diff_detail"].to_string().as_bytes()).ok();
-    let known = known.map(|t| serde_json::from_slice::<Value>(&t).unwrap());
+    let known = known(&tool["diff_detail"]);
     match known {
         Some(text) if !text.is_null() => english(&text).into(),
         _ => tool["diff"].clone(),

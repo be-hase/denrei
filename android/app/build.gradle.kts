@@ -248,6 +248,8 @@ androidComponents {
 }
 
 tasks.withType<Test>().configureEach {
+    // What a Mac's whole log makes the app show, for scripts/scenarios.py --log.
+    maxHeapSize = "2g"
     dependsOn(strings)
     inputs.files(cargoTest).withPropertyName("core").withPathSensitivity(PathSensitivity.RELATIVE)
     systemProperty("java.library.path", layout.buildDirectory.dir("generated/cargo/test").get().asFile.path)

@@ -66,6 +66,17 @@ class SessionModel(summary: SessionSummary, val host: HostConnection) {
     var section by mutableStateOf(Section.IDLE)
         private set
 
+    /**
+     * What a launched session runs with, chosen or not; nothing while its conversation is open at the
+     * Mac, which has settings of its own.
+     */
+    var runs by mutableStateOf(LaunchSettings())
+        private set
+
+    /** The model the last reply came from, or it runs with. Null until the agent says, and from a Mac that doesn't. */
+    var replying by mutableStateOf<String?>(null)
+        private set
+
     /** What a device may do with it, and is told of that. */
     var may by mutableStateOf(May())
         private set
@@ -362,6 +373,8 @@ class SessionModel(summary: SessionSummary, val host: HostConnection) {
             "summary" -> SessionSummary.of(value as JsonObject)?.let { summary = it }
             "section" -> section = Section.valueOf(value.text!!.uppercase())
             "may" -> may = May.of(value as JsonObject)
+            "runs" -> runs = LaunchSettings.of(value as JsonObject)
+            "replying" -> replying = value.text
             "title" -> title = (value as JsonObject).let { if (it.isOn("long")) cut(it.str("text").orEmpty()) else it.str("text").orEmpty() }
             "directory" -> directory = value.text.orEmpty()
             "activity" -> activity = Activity.of(value)

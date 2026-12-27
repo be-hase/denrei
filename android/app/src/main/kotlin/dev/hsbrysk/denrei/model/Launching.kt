@@ -386,7 +386,7 @@ fun conversationStays(resumable: Boolean): String = if (resumable) {
 fun SessionModel.resumeSettings(host: HostConnection): SettingsDraft {
     val agent = summary.agent
     return SettingsDraft.of(agent, summary.settings, null, host.models[agent].orEmpty(), host.modes[agent])
-        .copy(runs = summary.runs, continues = true)
+        .copy(runs = runs, continues = true)
 }
 
 /** What a resumption of it sends: its agent and directory, with [settings]. */

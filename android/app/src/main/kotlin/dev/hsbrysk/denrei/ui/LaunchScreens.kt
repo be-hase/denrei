@@ -60,10 +60,10 @@ import dev.hsbrysk.denrei.model.LaunchForm
 import dev.hsbrysk.denrei.model.LaunchRefusal
 import dev.hsbrysk.denrei.model.LaunchSettings
 import dev.hsbrysk.denrei.model.MacText
-import dev.hsbrysk.denrei.model.Modes
 import dev.hsbrysk.denrei.model.Op
 import dev.hsbrysk.denrei.model.PastConversation
 import dev.hsbrysk.denrei.model.PastList
+import dev.hsbrysk.denrei.model.Pick
 import dev.hsbrysk.denrei.model.ResumeHold
 import dev.hsbrysk.denrei.model.Section
 import dev.hsbrysk.denrei.model.SessionModel
@@ -74,7 +74,6 @@ import dev.hsbrysk.denrei.model.Trouble
 import dev.hsbrysk.denrei.model.appending
 import dev.hsbrysk.denrei.model.atMac
 import dev.hsbrysk.denrei.model.atMacLabel
-import dev.hsbrysk.denrei.model.effortName
 import dev.hsbrysk.denrei.model.fileName
 import dev.hsbrysk.denrei.model.main
 import dev.hsbrysk.denrei.model.resumeRequest
@@ -170,7 +169,7 @@ fun NewSessionSheet(host: HostConnection, launched: (String) -> Unit, open: (Str
                         SwitchRow(tr("Worktree"), form.worktree, !form.locked, form::setWorktree)
                     }
                     ValueRow(
-                        if (form.draft.modes.isEmpty()) tr("Model and Effort") else tr("Model and Permissions"), form.draft.summary,
+                        if (form.draft.shown.hasModes) tr("Model and Permissions") else tr("Model and Effort"), form.draft.shown.summary,
                         !form.locked,
                     ) { settings = true }
                 }
@@ -242,7 +241,7 @@ fun NewSessionSheet(host: HostConnection, launched: (String) -> Unit, open: (Str
     }
 
     if (settings) {
-        FullSheet(if (form.draft.modes.isEmpty()) tr("Model and Effort") else tr("Model and Permissions"), { settings = false }) { padding ->
+        FullSheet(if (form.draft.shown.hasModes) tr("Model and Permissions") else tr("Model and Effort"), { settings = false }) { padding ->
             Column(Modifier.padding(padding).verticalScroll(rememberScrollState())) { SettingsFields(form.draft) { form.draft = it } }
         }
     }
@@ -372,50 +371,46 @@ private fun ConversationPicker(
 fun SettingsFields(draft: SettingsDraft, modeless: Boolean = false, enabled: Boolean = true, onChange: (SettingsDraft) -> Unit) {
     var older by remember { mutableStateOf(false) }
 
+    val shown = draft.shown
+
     @Composable
-    fun Model(model: SettingsDraft.Model, name: String) =
-        PickRow(name, null, draft.shownModel == model, enabled = enabled) { onChange(draft.pick(model)) }
+    fun Model(pick: Pick) {
+        val model = pick.id?.let(SettingsDraft.Model::Named) ?: SettingsDraft.Model.Standard
+        PickRow(pick.name, null, shown.model == model, enabled = enabled) { onChange(draft.pick(model)) }
+    }
     SectionTitle(tr("AI Model"))
     Group {
-        if (draft.modelDefaultListed) Model(SettingsDraft.Model.Standard, draft.defaultName)
-        draft.models(false).forEach { Model(SettingsDraft.Model.Named(it), draft.modelName(it)) }
-        val earlier = draft.models(true)
-        if (earlier.isNotEmpty() && !older && earlier.none { draft.shownModel == SettingsDraft.Model.Named(it) }) {
+        shown.models.forEach { Model(it) }
+        if (shown.older.isNotEmpty() && !older && shown.older.none { shown.model == SettingsDraft.Model.Named(it.id!!) }) {
             ListRow({ older = true }, enabled = enabled, trailing = { Chevron() }) { Text(tr("Earlier Models")) }
         } else {
-            earlier.forEach { Model(SettingsDraft.Model.Named(it), draft.modelName(it)) }
+            shown.older.forEach { Model(it) }
         }
-        Model(SettingsDraft.Model.Other, tr("Other…"))
+        PickRow(tr("Other…"), null, shown.model == SettingsDraft.Model.Other, enabled = enabled) { onChange(draft.pick(SettingsDraft.Model.Other)) }
         if (draft.model == SettingsDraft.Model.Other) {
             OutlinedTextField(
                 draft.typed, { onChange(draft.typing(it)) }, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), enabled,
-                label = { Text(tr("Model name")) }, singleLine = true, isError = draft.modelProblem != null,
-                supportingText = draft.modelProblem?.let { { Text(it) } }, textStyle = MaterialTheme.typography.bodyLarge.mono,
+                label = { Text(tr("Model name")) }, singleLine = true, isError = shown.problem != null,
+                supportingText = shown.problem?.let { { Text(it) } }, textStyle = MaterialTheme.typography.bodyLarge.mono,
                 keyboardOptions = KeyboardOptions(KeyboardCapitalization.None, autoCorrectEnabled = false),
             )
         }
     }
     SectionTitle(tr("Effort"))
     Group {
-        if (draft.effortDefaultListed) {
-            PickRow(draft.defaultName, null, draft.shownEffort == null, enabled = enabled) { onChange(draft.copy(effort = null)) }
-        }
-        for (effort in draft.efforts) {
-            val shown = draft.shownEffort == effort
-            PickRow(draft.effortLabel(effort), null, shown, enabled = enabled) { if (!shown) onChange(draft.copy(effort = effort)) }
+        for (effort in shown.efforts) {
+            val picked = shown.effort == effort.id
+            PickRow(effort.name, null, picked, enabled = enabled) { if (!picked || effort.id == null) onChange(draft.copy(effort = effort.id)) }
         }
     }
-    if (draft.defaults == null && (!draft.modelDefaultOffered || !draft.effortDefaultOffered)) {
+    if (shown.noWayBack) {
         Footnote(tr("Codex can't take a running session back to its default model or effort."))
     }
-    if (!modeless && draft.modes.isNotEmpty()) {
+    if (!modeless && shown.hasModes) {
         SectionTitle(tr("Permission Mode"))
         Group {
-            for (mode in (if (draft.modeDefaultListed) listOf(null) else emptyList()) + draft.modes) {
-                PickRow(
-                    mode?.let { Modes.name(it, draft.agent) } ?: draft.defaultName, Modes.about(mode, draft.agent), draft.shownMode == mode,
-                    modeIcon(mode, draft.agent), enabled,
-                ) { onChange(draft.copy(mode = mode)) }
+            for (mode in shown.modes) {
+                PickRow(mode.name, mode.about, shown.mode == mode.id, modeIcon(mode.id, draft.agent), enabled) { onChange(draft.copy(mode = mode.id)) }
             }
         }
     }
@@ -427,7 +422,7 @@ fun SettingsFields(draft: SettingsDraft, modeless: Boolean = false, enabled: Boo
 fun SessionSettingsSheet(host: HostConnection, session: SessionModel, onDismiss: () -> Unit) {
     val agent = session.summary.agent
     val current = session.summary.settings
-    val runs = session.summary.runs
+    val runs = session.runs
     val cwd = session.summary.cwd
     var edited by remember {
         mutableStateOf(SettingsDraft.of(agent, current, current, host.models[agent].orEmpty(), host.modes[agent]).copy(runs = runs))
@@ -450,12 +445,12 @@ fun SessionSettingsSheet(host: HostConnection, session: SessionModel, onDismiss:
     LaunchedEffect(runs) { edited = edited.copy(runs = runs) }
 
     fun apply() {
-        val settings = draft.settings ?: return
+        val settings = draft.shown.settings ?: return
         sending = true
         main.launch {
             try {
                 // What happens next ("restarting", say); how it went comes as a notice.
-                session.settingsAnswered(host.send(Op.launchSettings(session.id, settings, draft.kept)).message)
+                session.settingsAnswered(host.send(Op.launchSettings(session.id, settings, draft.shown.kept)).message)
                 onDismiss()
             } catch (e: Trouble) {
                 error = LaunchRefusal.text(e, LaunchRefusal.Kind.SETTINGS)
@@ -470,7 +465,7 @@ fun SessionSettingsSheet(host: HostConnection, session: SessionModel, onDismiss:
             if (sending) {
                 Spinner(22.dp, Modifier.padding(end = 20.dp))
             } else {
-                Button(::apply, Modifier.padding(end = 12.dp), blocked == null && draft.changed) { Text(tr("Apply")) }
+                Button(::apply, Modifier.padding(end = 12.dp), blocked == null && draft.shown.changed) { Text(tr("Apply")) }
             }
         },
     ) { padding ->
@@ -523,7 +518,7 @@ fun ResumeSheet(host: HostConnection, session: SessionModel, launched: (String) 
     }
 
     fun start(takeOver: TakeOver?) {
-        val settings = if (keepsSettings) s.settings else draft.settings ?: return
+        val settings = if (keepsSettings) s.settings else draft.shown.settings ?: return
         val request = session.resumeRequest(settings, takeOver, read = opened?.read == true) ?: return
         if (sending) return
         if (!keepsSettings) preferences.remember(host.own(settings, request.agent, request.candidate.path), request.agent)
@@ -550,7 +545,7 @@ fun ResumeSheet(host: HostConnection, session: SessionModel, launched: (String) 
     FullSheet(
         tr("Resume"), onDismiss, !sending,
         actions = {
-            val able = host.online && (keepsSettings || draft.settings != null) && (!openAtMac || mac?.hold != null || opened != null)
+            val able = host.online && (keepsSettings || draft.shown.settings != null) && (!openAtMac || mac?.hold != null || opened != null)
             if (sending) {
                 Spinner(22.dp, Modifier.padding(end = 20.dp))
             } else {

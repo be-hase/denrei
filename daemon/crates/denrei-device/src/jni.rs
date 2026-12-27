@@ -279,17 +279,17 @@ pub extern "system" fn Java_dev_hsbrysk_denrei_core_Native_tell<'a>(
     .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
 }
 
-/// `Native.text(detail)`: what a text of the Mac's says to the user (`denrei_app::text`).
+/// `Native.ask(question)`: `denrei_app::ask`.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_dev_hsbrysk_denrei_core_Native_text<'a>(
+pub extern "system" fn Java_dev_hsbrysk_denrei_core_Native_ask<'a>(
     mut env: EnvUnowned<'a>,
     _class: JClass<'a>,
-    detail: JByteArray<'a>,
+    question: JByteArray<'a>,
 ) -> JByteArray<'a> {
     env.with_env(|env| -> Result<_, Failure> {
-        let detail = env.convert_byte_array(&detail)?;
-        let text = denrei_app::text(&detail).map_err(failure)?;
-        Ok(env.byte_array_from_slice(&text)?)
+        let question = env.convert_byte_array(&question)?;
+        let answer = denrei_app::ask(&question).map_err(failure)?;
+        Ok(env.byte_array_from_slice(&answer)?)
     })
     .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
 }

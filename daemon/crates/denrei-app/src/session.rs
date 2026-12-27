@@ -16,6 +16,7 @@ use crate::launches::{CopyShown, Copying};
 use crate::may::{May, Section};
 use crate::new_id;
 use crate::rows::{Delivery, Failure, Files, Kind, NextStep, Row, Rows, Tool, ToolEnd};
+use crate::settings::Choice;
 use crate::side::Side;
 use crate::text::{MacText, Text, known, say, tr};
 
@@ -1295,6 +1296,12 @@ impl Session {
             summary: self.summary.clone(),
             section: Section::of(&self.summary),
             may,
+            runs: if self.summary.runs_at_mac() {
+                Choice::default()
+            } else {
+                self.summary.running()
+            },
+            replying: self.summary.running().model,
             title: Some(self.title()),
             directory: self.directory(),
             activity: self.activity(),
@@ -1354,6 +1361,8 @@ view! {
         summary: Summary,
         section: Section,
         may: May,
+        runs: Choice,
+        replying: Option<String>,
         title: Option<Title>,
         directory: String,
         activity: Option<Activity>,

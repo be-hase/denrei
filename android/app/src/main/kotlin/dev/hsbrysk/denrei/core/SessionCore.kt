@@ -65,6 +65,10 @@ class SessionCore {
         private val held = mutableSetOf<Held>()
 
         /** What the `detail` of a text of the Mac's says, for the app to translate. */
-        fun text(detail: JsonObject): JsonElement = Json.parseToJsonElement(Native.text(detail.toString().toByteArray()).decodeToString())
+        fun text(detail: JsonObject): JsonElement = ask("text", detail)
+
+        /** What the core says to a question that is about no Mac: `Question` there. */
+        fun ask(what: String, with: JsonObject): JsonElement =
+            Json.parseToJsonElement(Native.ask(jsonOf(what to with).toString().toByteArray()).decodeToString())
     }
 }

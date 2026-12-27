@@ -1,5 +1,6 @@
 package dev.hsbrysk.denrei.model
 
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -76,14 +77,16 @@ class LaunchForm(private val host: HostConnection, private val preferences: Pref
     val locked get() = launching || resending
     val worktree get() = selected?.let { it.git && worktrees[agent to it.path] == true } == true
 
+    /** As it is now, worked out once for all who read it. */
+    private val drafted by derivedStateOf {
+        val draft = settings[agent] ?: SettingsDraft.of(agent, preferences.launchSettings(agent))
+        // The catalog may have come since.
+        draft.use(host.models[agent] ?: draft.catalog).use(host, selected?.path)
+            // What a past conversation last ran with isn't known here.
+            .copy(listedModes = host.modes[agent] ?: draft.listedModes, continues = picked != null)
+    }
     var draft: SettingsDraft
-        get() {
-            val draft = settings[agent] ?: SettingsDraft.of(agent, preferences.launchSettings(agent))
-            // The catalog may have come since.
-            return draft.use(host.models[agent] ?: draft.catalog).use(host, selected?.path)
-                // What a past conversation last ran with isn't known here.
-                .copy(listedModes = host.modes[agent] ?: draft.listedModes, continues = picked != null)
-        }
+        get() = drafted
         set(value) {
             settings[agent] = value
         }
@@ -92,7 +95,7 @@ class LaunchForm(private val host: HostConnection, private val preferences: Pref
     val opens get() = !resending && picked?.mac?.opens == true
     val written get() = prompt.isNotBlank() || !images.isEmpty
     val showsHistory get() = selected != null && (picked != null || agent in host.resumes && !past.unsupported)
-    val ready get() = host.online && images.sendable && (resending || selected != null && draft.settings != null)
+    val ready get() = host.online && images.sendable && (resending || selected != null && draft.shown.settings != null)
 
     fun pick(agent: String) {
         if (agent == this.agent) return
@@ -210,7 +213,7 @@ class LaunchForm(private val host: HostConnection, private val preferences: Pref
         launches.settled?.takeIf { !editing && launches.unanswered == null && it.launch != null }?.let { return show(it) }
         launches.unanswered?.takeIf { !editing }?.let { return start(it, true) }
         val directory = selected ?: return
-        val chosen = draft.settings ?: return
+        val chosen = draft.shown.settings ?: return
         if (!images.sendable) return
         val mac = picked?.mac
         // Open at the Mac, it is opened to be read, and nothing is sent to the agent.

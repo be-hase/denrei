@@ -7,6 +7,8 @@
 //! that are others now, the changes of its rows, the launches, and what the app is to keep for the
 //! next [`Host`] of the same Mac. A text comes as its key in the apps' string catalogs ([`Text`]),
 //! for the app to translate.
+//!
+//! What depends on nothing but what is asked needs no [`Host`]: [`ask`].
 
 mod event;
 mod images;
@@ -15,6 +17,7 @@ mod launches;
 mod may;
 mod rows;
 mod session;
+mod settings;
 mod side;
 mod text;
 
@@ -209,11 +212,22 @@ pub struct Host {
     titles: HashMap<String, String>,
 }
 
-/// What a text of the Mac's says to the user, by what its `detail` says: null for one this version
-/// doesn't know, which is shown as it came.
-pub fn text(detail: &[u8]) -> Result<Vec<u8>, Error> {
-    let detail: Object = serde_json::from_slice(detail)?;
-    serde_json::to_vec(&text::known(&detail))
+/// A question whose answer depends on nothing but what is in it.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Question {
+    /// What a text of the Mac's says to the user, by what its `detail` says: null for one this
+    /// version doesn't know, which is shown as it came.
+    Text(Object),
+    Settings(Box<settings::Ask>),
+}
+
+/// Answers one [`Question`]. Fails for one it can't read.
+pub fn ask(question: &[u8]) -> Result<Vec<u8>, Error> {
+    match serde_json::from_slice(question)? {
+        Question::Text(detail) => serde_json::to_vec(&text::known(&detail)),
+        Question::Settings(ask) => serde_json::to_vec(&settings::ask(*ask)?),
+    }
 }
 
 impl Host {

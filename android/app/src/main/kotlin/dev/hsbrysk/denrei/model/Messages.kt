@@ -417,14 +417,6 @@ data class SessionSummary(
     val archived: Boolean = false,
     val launchId: String? = null,
     val settings: LaunchSettings = LaunchSettings(),
-    /**
-     * The model it runs with, chosen or not; while Claude Code's conversation is open at the Mac, the one
-     * the last reply came from. Null until the agent says, and from a Mac that doesn't.
-     */
-    val model: String? = null,
-    /** ...and its effort and permission mode, while the Mac's Denrei runs it. */
-    val effort: String? = null,
-    val mode: String? = null,
     val restarting: Boolean = false,
     val restartReason: String? = null,
     val background: List<BackgroundTask> = emptyList(),
@@ -432,12 +424,6 @@ data class SessionSummary(
     val turnAtMac: Boolean = false,
 ) {
     val closed get() = status == CLOSED
-
-    /**
-     * What a launched session runs with, chosen or not; nothing while its conversation is open at the
-     * Mac, which has settings of its own.
-     */
-    val runs get() = if (held == "mac" || mac != null) LaunchSettings() else LaunchSettings(model, effort, mode)
 
     /** Where it runs, when that isn't the app's own. */
     val placeText: String?
@@ -458,7 +444,6 @@ data class SessionSummary(
 
         fun of(o: JsonObject): SessionSummary? {
             val launch = o.obj("launch") ?: JsonObject(emptyMap())
-            val runs = LaunchSettings.checked(launch)
             return SessionSummary(
                 id = o.str("id") ?: return null,
                 agent = o.str("agent").orEmpty(),
@@ -478,9 +463,6 @@ data class SessionSummary(
                 archived = launch.isOn("archived"),
                 launchId = launch.str("id"),
                 settings = LaunchSettings.of(launch.obj("settings")),
-                model = runs.model,
-                effort = runs.effort,
-                mode = runs.mode,
                 restarting = launch.isOn("restarting"),
                 restartReason = launch.str("restart_reason"),
                 background = o.objects("background").mapNotNull {

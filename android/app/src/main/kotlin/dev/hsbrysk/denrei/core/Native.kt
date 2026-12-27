@@ -25,9 +25,9 @@ internal object Native {
     @JvmStatic
     external fun tell(sessions: Long, call: ByteArray): ByteArray
 
-    /** What a text of the Mac's says to the user, by what its detail says; null as JSON for one not known. */
+    /** Answers a question that depends on nothing but what is in it. Throws for one it can't read. */
     @JvmStatic
-    external fun text(detail: ByteArray): ByteArray
+    external fun ask(question: ByteArray): ByteArray
 }
 
 /**
