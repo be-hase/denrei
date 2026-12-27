@@ -37,7 +37,7 @@ Some steps ask the Mac something, as the app does. What came of it is `answer` a
 | `tasks_stop`, `task_cancel` | Those in `ids` stopped (without it, what Stop All ends), and schedule `id` cancelled |
 | `disconnect` | The connection is lost, with the answers still to come; a `welcome` begins the next |
 
-New Session is filled in with these. Its list loads as it opens, and whenever that is to be another, without a step.
+New Session is filled in with these. Its list loads as it opens, and whenever that is to be another, without a step. While it asks what becomes of the conversation at the Mac, a tap on something else in it cancels that first, as the question covers the form. What the app does by itself (`form_connected`, `form_settled`, `form_history`) leaves it open.
 
 | `do` | What |
 | --- | --- |

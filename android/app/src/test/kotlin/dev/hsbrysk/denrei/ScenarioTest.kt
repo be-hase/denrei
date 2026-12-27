@@ -478,6 +478,8 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
             return
         }
         val form = form?.takeIf { can(step, it) } ?: return
+        // What becomes of the conversation at the Mac is asked over the form: Cancel comes before anything else in it.
+        if (form.asking != null && step !in setOf("form_take_over", "form_settled", "form_connected", "form_history")) form.notTaken()
         when (step) {
             "form_close" -> {
                 this.form = null

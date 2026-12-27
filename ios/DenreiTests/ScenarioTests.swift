@@ -484,6 +484,8 @@ final class ScenarioRun {
             return
         }
         guard let form, Self.can(step, in: form, waits: host.unansweredLaunch != nil) else { return }
+        // What becomes of the conversation at the Mac is asked over the form: Cancel comes before anything else in it.
+        if !["form_take_over", "form_settled", "form_connected", "form_history"].contains(step) { form.asking = nil }
         switch step {
         case "form_close":
             self.form = nil
