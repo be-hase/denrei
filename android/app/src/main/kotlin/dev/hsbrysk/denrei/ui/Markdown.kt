@@ -127,7 +127,7 @@ private fun Block(node: Node) {
             inline(node), Modifier.semantics { heading() }, fontWeight = FontWeight.Bold,
             style = when (node.level) {
                 1 -> MaterialTheme.typography.titleLarge
-                2 -> MaterialTheme.typography.titleMedium.copy(fontSize = 1.15.em)
+                2 -> MaterialTheme.typography.titleMedium.run { copy(fontSize = fontSize * 1.15f) }
                 else -> MaterialTheme.typography.titleMedium
             },
         )
