@@ -733,6 +733,7 @@ final class SessionModel: Identifiable {
         if reason == "reset" {
             // Another history: what was applied belongs to the old one.
             items.removeAll()
+            noticeDetails.removeAll()
             approval = nil
             resolutions.removeAll()
             lastSeq = 0

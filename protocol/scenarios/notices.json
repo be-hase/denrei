@@ -28,6 +28,9 @@
     {"mac": {"t": "event", "s": "claude:a", "seq": 22, "at": 1765700022000, "kind": "notice", "text": "Only words"}},
     {"mac": {"t": "event", "s": "claude:a", "seq": 23, "at": 1765700023000, "kind": "notice", "level": "info", "code": "x"}},
     {"mac": {"t": "event", "s": "claude:a", "seq": 24, "at": 1765700024000, "kind": "notice", "level": "info", "code": "b", "text": "A task finished", "detail": {"code": "background_done", "what": "npm run dev"}}},
-    {"mac": {"t": "event", "s": "claude:a", "seq": 25, "at": 1765700025000, "kind": "notice", "level": "info", "code": "b", "text": "A task finished", "detail": {"code": "background_done"}}}
+    {"mac": {"t": "event", "s": "claude:a", "seq": 25, "at": 1765700025000, "kind": "notice", "level": "info", "code": "b", "text": "A task finished", "detail": {"code": "background_done"}}},
+    {"mac": {"t": "welcome", "host": {"name": "Desk", "side_chat": true, "prompt_cancel": true}, "clock": 1765700030000, "sessions": [{"id": "claude:a", "agent": "claude", "cwd": "/src/shop", "surface": "launched", "rc": true, "status": "active", "turn": "idle", "launch": {"id": "l-a", "held": "daemon"}}], "gaps": {"claude:a": "reset"}}},
+    {"mac": {"t": "event", "s": "claude:a", "seq": 20, "at": 1765700031000, "kind": "notice", "level": "warn", "code": "x", "text": "Another notice with the number of one before"}},
+    {"mac": {"t": "caught_up"}}
   ]
 }
