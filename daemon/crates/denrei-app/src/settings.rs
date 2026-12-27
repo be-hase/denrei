@@ -31,6 +31,17 @@ impl Choice {
         }
     }
 
+    /// Adds them to a request for a launch.
+    pub fn put_in(&self, request: &mut Value) {
+        for (key, value) in [
+            ("model", &self.model),
+            ("effort", &self.effort),
+            ("mode", &self.mode),
+        ] {
+            request[key] = value.clone().into();
+        }
+    }
+
     /// Without a value that isn't one.
     pub fn checked(o: &Object) -> Self {
         let is = |key: &str, valid: fn(&str) -> bool| {
@@ -413,6 +424,11 @@ impl Draft {
         }
         self.leave_to(mac, path);
         self.continues = continues;
+    }
+
+    /// What the conversation last ran with, chosen or not.
+    pub fn ran_with(&mut self, runs: Choice) {
+        self.runs = runs;
     }
 
     fn take(&mut self, catalog: &Catalog) {

@@ -121,6 +121,12 @@ impl Summary {
             .unwrap_or_default()
     }
 
+    /// What was chosen for it.
+    pub fn chosen(&self) -> Choice {
+        let settings = self.0.obj("launch").and_then(|l| l.obj("settings"));
+        settings.map(Choice::of).unwrap_or_default()
+    }
+
     /// Something at the Mac has it, with settings of its own.
     pub fn runs_at_mac(&self) -> bool {
         self.held() == Some("mac") || self.mac().is_some()
@@ -157,7 +163,7 @@ impl Summary {
         self.0.obj("launch")?.str("attach_hint")
     }
 
-    fn mac(&self) -> Option<&Object> {
+    pub fn mac(&self) -> Option<&Object> {
         self.0.obj("launch")?.obj("mac")
     }
 

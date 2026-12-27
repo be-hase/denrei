@@ -248,8 +248,31 @@ pub(crate) struct Copying {
     sent: Option<CopySent>,
     /// The launch the Mac makes it with.
     launch: Option<String>,
-    attempt: Option<(Object, String)>,
+    attempts: Attempts,
     pub shown: CopyShown,
+}
+
+/// The command a request is sent with. Sent again unchanged while it has no answer, it keeps its
+/// id, so the Mac starts nothing more. Once refused, a try again is a new command.
+#[derive(Default)]
+pub(crate) struct Attempts(Option<(Object, String)>);
+
+impl Attempts {
+    pub fn command(&mut self, request: &Request) -> String {
+        let request = request.sent();
+        if let Some((last, id)) = &self.0
+            && *last == request
+        {
+            return id.clone();
+        }
+        let id = new_id();
+        self.0 = Some((request, id.clone()));
+        id
+    }
+
+    pub fn over(&mut self) {
+        self.0 = None;
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -273,18 +296,8 @@ impl Copying {
         self.shown.starting = true;
     }
 
-    /// The command it is sent with. Sent again unchanged while it has no answer, it keeps its id, so
-    /// the Mac makes no other. Once refused, a try again is a new command.
     pub fn command(&mut self, request: &Request) -> String {
-        let request = request.sent();
-        if let Some((last, id)) = &self.attempt
-            && *last == request
-        {
-            return id.clone();
-        }
-        let id = new_id();
-        self.attempt = Some((request, id.clone()));
-        id
+        self.attempts.command(request)
     }
 
     pub fn sent(&mut self, sent: CopySent) {
@@ -299,7 +312,7 @@ impl Copying {
         }
         self.shown.starting = false;
         if refused {
-            self.attempt = None;
+            self.attempts.over();
             self.sent = None;
         }
         if let Some(why) = why {
@@ -319,7 +332,7 @@ impl Copying {
     fn over(&mut self) {
         self.launch = None;
         self.sent = None;
-        self.attempt = None;
+        self.attempts.over();
         self.shown.starting = false;
     }
 }

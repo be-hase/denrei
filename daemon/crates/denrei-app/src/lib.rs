@@ -19,6 +19,7 @@ mod json;
 mod launches;
 mod may;
 mod past;
+mod resume;
 mod rows;
 mod rules;
 mod session;
@@ -38,6 +39,7 @@ use images::{ImageChanges, Images, Uploaded};
 use json::{Object, Read};
 use launches::{CopySent, HostDo, LaunchChanges, Launches, Request};
 use may::Mac;
+use resume::{Resume, ResumeCall, ResumeChanges};
 use rows::Change;
 use session::{Session, View};
 pub use text::{Hole, Text};
@@ -63,6 +65,8 @@ struct Call {
     launches: Option<HostDo>,
     /// ...or in New Session.
     form: Option<FormCall>,
+    /// ...or in the Resume sheet.
+    resume: Option<ResumeCall>,
     /// What the app knows of the Mac, as it is now.
     mac: Option<Mac>,
 }
@@ -213,6 +217,8 @@ struct Answer<'a> {
     launches: Option<LaunchChanges>,
     #[serde(skip_serializing_if = "Option::is_none")]
     form: Option<FormChanges>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resume: Option<ResumeChanges>,
     /// What End Sessions lists, when it is another than before.
     #[serde(skip_serializing_if = "Option::is_none")]
     ends: Option<&'a [End]>,
@@ -235,6 +241,9 @@ pub struct Host {
     form: Option<Form>,
     /// How many were opened.
     forms: u64,
+    /// The Resume sheet, while it is open.
+    resume: Option<Resume>,
+    resumes: u64,
     /// The launches on their way, by their commands.
     going: HashMap<String, Going>,
     mac: Mac,
@@ -257,8 +266,6 @@ enum Question {
     /// version doesn't know, which is shown as it came.
     Text(Object),
     Settings(Box<settings::Ask>),
-    /// What an answer to `launch.history` lists.
-    History(Object),
     /// What a list says of a conversation something at the Mac has.
     AtMac(Object),
     /// What ending several sessions does.
@@ -270,7 +277,6 @@ pub fn ask(question: &[u8]) -> Result<Vec<u8>, Error> {
     match serde_json::from_slice(question)? {
         Question::Text(detail) => serde_json::to_vec(&text::known(&detail)),
         Question::Settings(ask) => serde_json::to_vec(&settings::ask(*ask)?),
-        Question::History(data) => serde_json::to_vec(&past::Page::of(&data)),
         Question::AtMac(mac) => serde_json::to_vec(&past::label(Some(&mac))),
         Question::EndsSay(chosen) => serde_json::to_vec(&ends::says(&chosen)),
     }
@@ -293,6 +299,8 @@ impl Host {
         } else if let Some(done) = call.form {
             form = true;
             answer = self.does_in_form(done, call.now)?;
+        } else if let Some(done) = call.resume {
+            answer = self.does_in_resume(done)?;
         } else if let Some(mac) = call.mac
             && mac != self.mac
         {
@@ -316,6 +324,7 @@ impl Host {
             .filter(|(_, shown)| shown.touched)
             .map(|(s, shown)| shown.changed(s, known, mac))
             .collect::<Result<Vec<_>, _>>()?;
+        let resume = self.resume_changes();
         let mut ends = None;
         if launches.is_some() || !changes.is_empty() {
             let now = ends::ends(self);
@@ -328,6 +337,7 @@ impl Host {
             answer,
             launches,
             form,
+            resume,
             ends,
             changes,
         })

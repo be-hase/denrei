@@ -112,6 +112,21 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
         it.open()
     }
 
+    /** The Resume sheet that is open. */
+    internal var resume: ResumeForm? = null
+        private set
+
+    /** Opens the Resume sheet for [session]. [opens]: the launch the Mac took. */
+    fun resuming(session: SessionModel, preferences: Preferences, opens: (String) -> Unit): ResumeForm =
+        ResumeForm(this, preferences, opens).also {
+            resume = it
+            it.open(session.id)
+        }
+
+    internal fun closed(form: ResumeForm) {
+        if (resume === form) resume = null
+    }
+
     /** The links up to this number were of an earlier pairing with the Mac. */
     var earlierLinks = 0L
 
@@ -149,6 +164,9 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
         return take(sessionCore.form(form, what, images.map { it.id }))
     }
 
+    /** ...or in the Resume sheet. */
+    internal fun resumeDid(form: Long, what: JsonObject): JsonElement? = take(sessionCore.resume(form, what))
+
     /** ...or do it about the Mac's launches. */
     fun launchesDid(what: String, vararg fields: Pair<String, Any?>): JsonElement? = take(tell(what, jsonOf(*fields)))
 
@@ -166,6 +184,7 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
             if (open && session.summary.closed) closed(session)
         }
         said?.obj("form")?.let { form?.take(it) }
+        said?.obj("resume")?.let { resume?.take(it) }
         said?.list("ends")?.let { ends = it.filterIsInstance<JsonObject>().map(EndItem::of) }
         launching.letGo()
         return said?.get("answer")
@@ -424,14 +443,6 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
         FileTransfer.download(reply, path, asset, ::result)
 
     // What the Mac offers
-
-    /** One page of [agent]'s past conversations in [path], newest first. */
-    suspend fun history(agent: String, path: String, cursor: String?): PastPage {
-        val page = PastPage.of(send(Op.launchHistory(agent, path, cursor)).data)
-        // For the sessions of these conversations that have no title of their own.
-        for (c in page.items) did("$agent:${c.id}", "listed", "title" to c.title)
-        return page
-    }
 
     /** Asks the Mac for what [agent] takes. What it had stays if the Mac doesn't answer. */
     suspend fun loadModels(agent: String) {

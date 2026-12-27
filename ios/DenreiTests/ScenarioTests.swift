@@ -77,6 +77,8 @@ final class ScenarioRun {
     /// New Session, while it is open, and the launch it closed with.
     private var form: NewSessionForm?
     private var opened: String?
+    private var resume: ResumeForm?
+    private var looks: [Task<Void, Never>] = []
     /// The list its screen last loaded.
     private var listing: (form: NewSessionForm, generation: Int)?
     /// The settings of a session, or of its resumption, while they are open.
@@ -173,6 +175,7 @@ final class ScenarioRun {
             await settle()
         }
         form?.use(host.models)
+        resume?.use()
     }
 
     /// The sheet of a session's settings takes what changes meanwhile.
@@ -358,14 +361,10 @@ final class ScenarioRun {
                 return host.defaults(agent, path: path).map { self.object(["model": self.text($0.model), "effort": self.text($0.effort), "mode": self.text($0.mode)]) }
             }
         case "settings_open":
-            // Model and Effort, or with `on` what Resume begins with.
+            // Model and Effort.
             let model = try session(), now = model.summary.launchSettings
-            if case .bool(true)? = o["on"] {
-                settings = (model, model.resumeSettings(in: host))
-            } else {
-                settings = (model, SettingsDraft(agent: model.summary.agent, settings: now, current: now, catalog: host.models[model.summary.agent] ?? [],
-                                                 modes: host.permissionModes[model.summary.agent]))
-            }
+            settings = (model, SettingsDraft(agent: model.summary.agent, settings: now, current: now, catalog: host.models[model.summary.agent] ?? [],
+                                             modes: host.permissionModes[model.summary.agent]))
         case "settings_pick": if settings != nil { pick(Fields(o: o), in: &settings!.draft) }
         case "settings_close": settings = nil
         case "side_send":
@@ -418,15 +417,56 @@ final class ScenarioRun {
                 return self.object(["said": self.text(said?.userText), "problem": self.text(problem)])
             }
         case let step where step.hasPrefix("form_"): try take(form: step, Fields(o: o))
+        case "resume_open":
+            asks = true
+            // One sheet at a time.
+            guard resume == nil, form == nil else { return }
+            let new = ResumeForm(host: host, session: try session())
+            new.opens = { [weak self] id in
+                self?.opened = id
+                self?.resume = nil
+            }
+            resume = new
+        case let step where step.hasPrefix("resume_"): if let resume { try take(resume: step, Fields(o: o), in: resume) }
         case let other: throw Failed(description: "unknown step \(other)")
         }
+    }
+
+    /// What is done in the Resume sheet. When it looks at the Mac is up to its screen, and so a step here.
+    private func take(resume step: String, _ f: Fields, in form: ResumeForm) throws {
+        switch step {
+        case "resume_close":
+            guard !form.sending else { return }
+            looks.forEach { $0.cancel() }
+            resume = nil
+        case "resume_settings": if !form.sending, !form.keepsItsSettings { pick(f, in: &form.draft) }
+        case "resume_look": looks.append(Task { await form.checkAtMac() })
+        case "resume_start":
+            guard form.ready, !form.sending, form.asking == nil else { return }
+            if form.opened != nil { form.start(taking: nil) } else { form.start() }
+        case "resume_take_over":
+            guard let hold = form.asking?.hold else { return }
+            form.asking = nil
+            form.start(taking: TakeOver(hold: hold, interrupt: f.on("interrupt"), whenIdle: !f.on("interrupt")))
+        case "resume_not_taken": form.asking = nil
+        case "resume_read": form.error = nil
+        case let other: throw Failed(description: "unknown step \(other)")
+        }
+    }
+
+    private func seen(_ form: ResumeForm) -> [String: JSONValue?] {
+        (form.keepsItsSettings ? [:] : seen(form.draft)).merging([
+            "keeps_settings": flag(form.keepsItsSettings), "reads": form.opened.map { .string(AtMac.label($0)) },
+            "says": { if case .said(let note)? = form.note { .string(note) } else { nil } }(), "ready": flag(form.ready), "sending": flag(form.sending),
+            "asks": form.asking.map { .string(AtMac.label($0)) }, "alert": text(form.error),
+        ]) { $1 }
     }
 
     /// What is done in New Session. When its past conversations load is up to its screen, and so a step here.
     private func take(form step: String, _ f: Fields) throws {
         asks = true
         if step == "form_open" {
-            guard form == nil else { return }
+            guard form == nil, resume == nil else { return }
             let new = NewSessionForm(host: host)
             new.opens = { [weak self, weak new] id in
                 self?.opened = id
@@ -620,6 +660,7 @@ final class ScenarioRun {
         out["offline"] = flag(host.state != .online)
         out["sent"] = list(sent)
         for (key, value) in form.map(seen) ?? [:] { out["form " + key] = value }
+        for (key, value) in resume.map(seen) ?? [:] { out["resume " + key] = value }
         for (key, value) in settings.map({ seen($0.draft) }) ?? [:] { out["settings " + key] = value }
         out["opened"] = text(opened)
         out["unanswered"] = host.unansweredLaunch.map { u in

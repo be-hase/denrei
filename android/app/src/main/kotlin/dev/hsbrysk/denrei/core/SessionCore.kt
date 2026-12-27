@@ -53,6 +53,10 @@ class SessionCore {
     fun form(form: Long, what: JsonObject, images: List<String>): JsonObject? =
         tell(jsonOf("now" to System.currentTimeMillis(), "form" to jsonOf("n" to form, "images" to images, "do" to what)).toString())
 
+    /** ...or in the Resume sheet, [form]: `ResumeDo` there. */
+    fun resume(form: Long, what: JsonObject): JsonObject? =
+        tell(jsonOf("now" to System.currentTimeMillis(), "resume" to jsonOf("n" to form, "do" to what)).toString())
+
     /**
      * What the app knows of the Mac beside its messages: the agents whose conversations it resumes, what
      * it takes for each agent, and what each runs with when nothing is chosen (`Mac` in the core).

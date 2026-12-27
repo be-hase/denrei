@@ -5,26 +5,15 @@ import SwiftUI
 /// as a launch in its directory (docs/spec/07-ios-app.md#resuming). The launch's screen
 /// shows how it starts.
 struct ResumeSheet: View {
-    let host: HostConnection
-    let session: SessionModel
-    @State private var draft: SettingsDraft
-    @State private var sending = false
-    @State private var error: String?
-    /// The command id of the request last sent, kept while it has no answer.
-    @State private var attempts = ResumeAttempts()
-    /// What has its conversation at the Mac, as the directory's past conversations say.
-    @State private var hold = ResumeHold()
-    /// It works there: what becomes of that is asked.
-    @State private var asking: AtMac?
+    @State private var form: ResumeForm
     @Environment(\.dismiss) private var dismiss
 
     init(host: HostConnection, session: SessionModel) {
-        self.host = host
-        self.session = session
-        _draft = State(initialValue: session.resumeSettings(in: host))
+        _form = State(initialValue: ResumeForm(host: host, session: session))
     }
 
     var body: some View {
+        let (host, session) = (form.host, form.session)
         let s = session.summary
         NavigationStack {
             Form {
@@ -44,7 +33,7 @@ struct ResumeSheet: View {
                 } footer: {
                     Text("The conversation goes on from where it ended.")
                 }
-                if keepsItsSettings {
+                if form.keepsItsSettings {
                     Section {
                         LabeledContent("Model and Permissions",
                                        value: SettingsDraft.summary(s.launchSettings, agent: s.agent, catalog: host.models[s.agent] ?? []))
@@ -53,29 +42,21 @@ struct ResumeSheet: View {
                     }
                 } else {
                     Section {
-                        LaunchSettingsFields(draft: $draft)
+                        LaunchSettingsFields(draft: $form.draft)
                     }
-                    .disabled(sending)
+                    .disabled(form.sending)
                 }
-                if let opened {
+                switch form.note {
+                case .read(let mac):
                     Section {
-                        ReadNote(mac: opened)
+                        ReadNote(mac: mac)
                     }
-                } else if openAtMac {
+                case .said(let note):
                     Section {
-                        Label(mac?.hold != nil
-                              ? "This conversation is open at the Mac. Resuming it here closes it in the terminal there. Anything typed there but not sent is lost."
-                              : mac?.place == .claudeApp
-                              ? "The Claude app at the Mac works in this conversation. Resume it here once that is done."
-                              : "This conversation is open at the Mac. Close it there to resume it here.",
-                              systemImage: "desktopcomputer")
+                        Label(note, systemImage: "desktopcomputer")
                             .foregroundStyle(.secondary)
                     }
-                } else if session.maybeOpenAtMac, !hold.known {
-                    Section {
-                        Label("If this session is still open at the Mac, close it there first.", systemImage: "desktopcomputer")
-                            .foregroundStyle(.secondary)
-                    }
+                case nil: EmptyView()
                 }
                 if host.state != .online {
                     Section {
@@ -85,113 +66,52 @@ struct ResumeSheet: View {
             }
             .navigationTitle("Resume")
             .navigationBarTitleDisplayMode(.inline)
-            .interactiveDismissDisabled(sending)
+            .interactiveDismissDisabled(form.sending)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }.disabled(sending)
+                    Button("Cancel") { dismiss() }.disabled(form.sending)
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    if sending {
+                    if form.sending {
                         ProgressView()
-                    } else if (!keepsItsSettings && draft.settings == nil) || host.state != .online
-                                || (openAtMac && mac?.hold == nil && opened == nil) {
+                    } else if !form.ready {
                         // Plain: a disabled prominent glass button looks the same as an enabled one.
                         Button("Resume") {}.disabled(true)
-                    } else if opened != nil {
-                        Button("Open") { start(taking: nil) }
+                    } else if form.opened != nil {
+                        Button("Open") { form.start(taking: nil) }
                             .buttonStyle(.glassProminent)
                     } else {
-                        Button("Resume") { start() }
+                        Button("Resume") { form.start() }
                             .buttonStyle(.glassProminent)
-                            .takeOverQuestion($asking) { start(taking: $0) }
+                            .takeOverQuestion($form.asking) { form.start(taking: $0) }
                     }
                 }
             }
             .task(id: AtMacAsked(online: host.state == .online, held: session.held)) {
                 await host.loadModels(s.agent)
-                await followAtMac()
+                await form.followAtMac()
             }
             .task(id: host.state == .online) { await host.loadDefaults(s.agent, path: s.cwd) }
-            .onChange(of: host.launchDefaults, initial: true) { _, _ in draft.use(defaultsOf: host, path: s.cwd) }
-            .onChange(of: host.models[s.agent] ?? [], initial: true) { _, catalog in
-                draft.use(catalog)
-                draft.listedModes = host.permissionModes[s.agent] ?? draft.listedModes
-            }
-            .alert("Couldn't resume", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+            .onChange(of: host.launchDefaults, initial: true) { _, _ in form.use() }
+            .onChange(of: host.models[s.agent] ?? [], initial: true) { _, _ in form.use() }
+            .alert("Couldn't resume", isPresented: Binding(get: { form.error != nil }, set: { if !$0 { form.error = nil } })) {
                 Button("OK") {}
             } message: {
-                Text(error ?? "")
+                Text(form.error ?? "")
+            }
+            .onAppear {
+                form.opens = { [host] id in
+                    dismiss()
+                    // The Mac's screen opens it, in place of this session.
+                    host.openLaunch = id
+                }
             }
         }
-    }
-
-    /// A Claude Code session launched from a device by a Mac that ran it as a background
-    /// session (one that doesn't say where its conversations are): those go on as they last
-    /// ran, so no settings are offered. The Mac's denrei takes the settings given.
-    private var keepsItsSettings: Bool {
-        session.summary.agent == .claude && session.summary.surface == .launched && session.held == nil
     }
 
     private struct AtMacAsked: Equatable {
         var online: Bool
         var held: ConversationPlace?
-    }
-
-    /// Open at the Mac, as the session's summary says while the Mac lists it, or as the
-    /// directory's past conversations did.
-    private var openAtMac: Bool {
-        hold.atMac || (session.held == .mac && session.maybeOpenAtMac)
-    }
-
-    private var mac: AtMac? { hold.atMac ? hold.mac : session.atMac }
-
-    /// The Mac has it open, and it can be opened here to be read.
-    private var opened: AtMac? { mac.flatMap { $0.opens ? $0 : nil } }
-
-    /// What `hold` looks for, and how.
-    private var asked: (id: String, page: (String?) async throws -> PastConversations)? {
-        let s = session.summary
-        guard host.state == .online, host.resumeAgents.contains(s.agent),
-              let id = session.conversationID else { return nil }
-        return (id, { try await host.history(agent: s.agent, path: s.cwd, cursor: $0) })
-    }
-
-    /// Looks whether its conversation is open at the Mac, and again while it is: the Claude app
-    /// may be done answering, or the terminal closed.
-    private func followAtMac() async {
-        guard let asked else { return }
-        await hold.follow(asked.id, while: { openAtMac }, ask: asked.page)
-    }
-
-    private func checkAtMac() async {
-        guard let asked else { return }
-        await hold.look(for: asked.id, ask: asked.page)
-    }
-
-    private func start() {
-        guard openAtMac, let mac, let hold = mac.hold else { return start(taking: nil) }
-        if mac.state == .idle { start(taking: TakeOver(hold: hold)) } else { asking = mac }
-    }
-
-    private func start(taking takeOver: TakeOver?) {
-        guard !sending, let settings = keepsItsSettings ? session.summary.launchSettings : draft.settings, let request = session.resumeRequest(settings: settings, takeOver: takeOver, read: opened?.read == true) else { return }
-        let commandID = attempts.commandID(for: request)
-        if !keepsItsSettings { host.remember(settings, for: request.agent, path: request.candidate.path) }
-        sending = true
-        Task {
-            defer { sending = false }
-            do {
-                let id = try await host.launch(request, commandID: commandID)
-                dismiss()
-                // The Mac's screen opens it, in place of this session.
-                host.openLaunch = id
-            } catch {
-                attempts.failed(error)
-                // What has it at the Mac may have changed.
-                await checkAtMac()
-                self.error = LaunchRefusal.text(error, for: .resume)
-            }
-        }
     }
 }
 

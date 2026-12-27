@@ -42,7 +42,7 @@ import dev.hsbrysk.denrei.model.main
 import dev.hsbrysk.denrei.model.modelLabel
 import dev.hsbrysk.denrei.model.obj
 import dev.hsbrysk.denrei.model.parseObject
-import dev.hsbrysk.denrei.model.resumeSettings
+import dev.hsbrysk.denrei.model.ResumeForm
 import dev.hsbrysk.denrei.model.str
 import dev.hsbrysk.denrei.model.strings
 import dev.hsbrysk.denrei.model.text
@@ -164,6 +164,7 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
     /** New Session, while it is open, and the launch it closed with. */
     private var form: LaunchForm? = null
     private var opened: String? = null
+    private var resume: ResumeForm? = null
     private val preferences = Preferences(KeptInMemory())
 
     /** The settings of a session, or of its resumption, while they are open. */
@@ -370,15 +371,11 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
                     host.defaults(agent, o.str("path"))?.let { of("model" to it.model, "effort" to it.effort, "mode" to it.mode) }
                 }
             }
-            // Model and Effort, or with `on` what Resume begins with.
+            // Model and Effort.
             "settings_open" -> session().let { session ->
                 val now = session.summary.settings
                 val agent = session.summary.agent
-                settings = session to if (o.isOn("on")) {
-                    session.resumeSettings(host)
-                } else {
-                    SettingsDraft.of(agent, now, now, host.models[agent].orEmpty(), host.modes[agent])
-                }
+                settings = session to SettingsDraft.of(agent, now, now, host.models[agent].orEmpty(), host.modes[agent])
             }
             "settings_pick" -> settings = settings?.let { it.first to picked(o, it.second) }
             "settings_close" -> settings = null
@@ -436,14 +433,45 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
                     ask(need("as")) { tasks.cancel(task).let { (said, problem) -> of("said" to said?.userText, "problem" to problem) } }
                 }
             }
-            else -> if (step.startsWith("form_")) take(step, o) else error("unknown step $step")
+            // One sheet at a time.
+            "resume_open" -> if (resume == null && form == null) {
+                resume = host.resuming(session(), preferences) {
+                    opened = it
+                    resume = null
+                }
+            }
+            else -> when {
+                step.startsWith("form_") -> take(step, o)
+                step.startsWith("resume_") -> resume?.let { take(step, o, it) }
+                else -> error("unknown step $step")
+            }
+        }
+    }
+
+    /** What is done in the Resume sheet. When it looks at the Mac is up to its screen, and so a step here. */
+    private fun take(step: String, o: JsonObject, form: ResumeForm) {
+        when (step) {
+            "resume_close" -> if (!form.sending) {
+                form.close()
+                resume = null
+            }
+            "resume_settings" -> if (!form.sending && !form.keepsSettings) form.draft = picked(o, form.draft)
+            "resume_look" -> main.launch(start = CoroutineStart.UNDISPATCHED) { form.look() }
+            "resume_start" -> if (form.ready && !form.sending && form.asking == null) form.start()
+            "resume_take_over" -> form.asking?.hold?.let {
+                form.notTaken()
+                form.start(TakeOver(it, o.isOn("interrupt"), !o.isOn("interrupt")))
+            }
+            "resume_not_taken" -> form.notTaken()
+            "resume_read" -> form.acknowledge()
+            else -> error("unknown step $step")
         }
     }
 
     /** What is done in New Session. When its past conversations load is up to its screen, and so a step here. */
     private fun take(step: String, o: JsonObject) {
         if (step == "form_open") {
-            if (form != null) return
+            if (form != null || resume != null) return
             listing = null
             form = host.newSession(preferences)
             return
@@ -527,6 +555,11 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
         )
     }
 
+    private fun seen(form: ResumeForm) = (if (form.keepsSettings) emptyMap() else seen(form.draft)) + of(
+        "keeps_settings" to form.keepsSettings, "reads" to form.opened?.let<AtMac, String>(::atMacLabel), "says" to form.says, "ready" to form.ready,
+        "sending" to form.sending, "asks" to form.asking?.let<AtMac, String>(::atMacLabel), "alert" to form.error,
+    )
+
     private fun seen(form: LaunchForm) = seen(form.draft) + of(
         "agent" to form.agent, "query" to form.query.ifEmpty { null },
         "directories" to texts(form.candidates.map { it.path + if (it.git) " git" else "" }), "more" to form.more,
@@ -604,6 +637,7 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
         if (!host.online) out["offline"] = JsonPrimitive(true)
         items(sent.toList())?.let { out["sent"] = it }
         form?.let { seen(it).forEach { (key, value) -> out["form $key"] = value } }
+        resume?.let { seen(it).forEach { (key, value) -> out["resume $key"] = value } }
         settings?.let { (_, draft) -> seen(draft).forEach { (key, value) -> out["settings $key"] = value } }
         opened?.let { out["opened"] = JsonPrimitive(it) }
         host.launching.unanswered?.let {

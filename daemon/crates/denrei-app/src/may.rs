@@ -116,7 +116,7 @@ struct Fresh {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub(crate) struct May {
     /// The id of the agent's conversation, which `resume` takes.
-    conversation: Option<String>,
+    pub conversation: Option<String>,
     /// Something at the Mac has it: the Mac queues instructions meanwhile.
     pub open_at_mac: bool,
     /// Another Codex at the Mac has its thread: this device can go on in a copy.
@@ -124,7 +124,7 @@ pub(crate) struct May {
     /// Its Codex thread is archived: nothing goes on in it until it is taken out.
     pub archived: bool,
     /// It ended here, and something at the Mac may still have it.
-    maybe_open_at_mac: bool,
+    pub maybe_open_at_mac: bool,
 
     /// It is launched and still runs.
     pub end: bool,

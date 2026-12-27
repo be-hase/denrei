@@ -22,7 +22,7 @@ A step with `do` is something the user, or the app for them, does in session `s`
 | `command`, `command_runs`, `command_taken`, `command_failed` | A command the Mac runs: sent `as` a name, its row shown, taken, or failed (with `on`, refused) |
 | `commands`, `commands_failed`, `settings_answered`, `conversation_title` | Answers of the Mac to what the app asked (`commands` with `on`: it is too old to list them) |
 | `side_…` | The side chat: its sheet shown (`on`) or not, a question asked `as` a name, and so on |
-| `settings_open`, `settings_pick`, `settings_close` | The model and effort of `s`, or with `on` what Resume begins with: opened, `model`, `effort` or `mode` picked, and closed |
+| `settings_open`, `settings_pick`, `settings_close` | The model and effort of `s`: opened, `model`, `effort` or `mode` picked, and closed |
 | `launch_taken`, `failure_seen`, `dismiss` | The Mac took a launch (`on`: one sent again), its failure was seen, a notice dismissed |
 
 Some steps ask the Mac something, as the app does. What came of it is `answer` and the name in `as`: what the app has then, `done`, or what the user is told when it `failed`.
@@ -49,6 +49,17 @@ New Session is filled in with these. Its list loads as it opens, and whenever th
 | `form_change`, `form_as_it_was` | The unanswered request is changed, or sent as it was |
 | `form_settled`, `form_read` | A late answer is shown, and what the alert says was read |
 | `launch_change` | Change the Request, on the failed launch `launch` |
+
+The Resume sheet has these. It and New Session are never open at once: a step that would open the other does nothing. What has the conversation at the Mac is looked up at `resume_look` only, and after a failure.
+
+| `do` | What |
+| --- | --- |
+| `resume_open`, `resume_close` | It opens for session `s`, and closes |
+| `resume_settings` | The `model`, `effort` or `mode` picked |
+| `resume_look` | What has the conversation at the Mac is looked up |
+| `resume_start` | Resume, or Open |
+| `resume_take_over`, `resume_not_taken` | What becomes of the conversation at the Mac (`interrupt`, or once it is done), or nothing chosen |
+| `resume_read` | What the alert says was read |
 
 What goes out is listed in `sent`, and the Mac's answer is a `mac` step, `{"t": "result", "id": "{{q1}}", …}`: `q1` is the first command sent, `q2` the second, and so on, and `{{q1.command}}` its `command_id`. `{{unanswered}}` is the last one sent that no step answered so.
 

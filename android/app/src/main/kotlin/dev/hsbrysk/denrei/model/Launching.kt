@@ -144,17 +144,6 @@ data class PastConversation(
     }
 }
 
-/** A page of them, with the cursor of the next one. */
-data class PastPage(val items: List<PastConversation>, val cursor: String?) {
-    companion object {
-        /** From an answer to `launch.history`. */
-        fun of(data: JsonObject?): PastPage {
-            val said = SessionCore.ask("history", data ?: jsonOf()) as JsonObject
-            return PastPage(said.objects("list").map(PastConversation::of), said.str("cursor"))
-        }
-    }
-}
-
 /** The past conversations of the directory picked in New Session. */
 data class PastList(
     val list: List<PastConversation> = emptyList(),
@@ -225,63 +214,6 @@ class CopyInProgress(private val did: (String, Array<out Pair<String, Any?>>) ->
     }
 }
 
-/**
- * The command a request is sent with. Sent again unchanged while it has no answer, it keeps its id,
- * so the Mac starts nothing more. Once refused, a try again is a new command.
- */
-class Attempts {
-    private var last: Pair<LaunchRequest, String>? = null
-
-    fun commandId(request: LaunchRequest): String =
-        last?.takeIf { it.first.same(request) }?.second ?: UuidV7.make().also { last = request to it }
-
-    fun failed(error: Throwable) {
-        if (error is CommandFailed) over()
-    }
-
-    private fun over() {
-        last = null
-    }
-}
-
-/** What has the conversation of an ended session at the Mac, for the Resume sheet. */
-class ResumeHold {
-    var atMac by mutableStateOf(false)
-        private set
-    var mac by mutableStateOf<AtMac?>(null)
-        private set
-
-    /** The Mac said what has it, or that nothing does. */
-    var known by mutableStateOf(false)
-        private set
-
-    /** Looks for conversation [id] now, and again for as long as something at the Mac has it. */
-    suspend fun follow(id: String, ask: suspend (String?) -> PastPage) {
-        do {
-            look(id, ask)
-            delay(5000)
-        } while (atMac)
-    }
-
-    private suspend fun look(id: String, ask: suspend (String?) -> PastPage) {
-        var cursor: String? = null
-        repeat(5) {
-            val page = try {
-                ask(cursor)
-            } catch (_: Trouble) {
-                return
-            }
-            page.items.find { it.id == id }?.let {
-                atMac = it.atMac
-                mac = it.mac
-                known = true
-                return
-            }
-            cursor = page.cursor?.takeIf { it != cursor } ?: return
-        }
-    }
-}
-
 // Where a conversation is
 
 /** What a list says of a conversation something at the Mac has. */
@@ -298,16 +230,6 @@ fun conversationStays(resumable: Boolean): String = if (resumable) {
     tr("The conversation stays, and you can resume it at any time.")
 } else {
     tr("The conversation stays, and you can continue it at the Mac.")
-}
-
-/**
- * The settings Resume starts from: those it last ran with, Default for each it left to the agent. Never
- * another session's: one may allow more than this one did.
- */
-fun SessionModel.resumeSettings(host: HostConnection): SettingsDraft {
-    val agent = summary.agent
-    return SettingsDraft.of(agent, summary.settings, null, host.models[agent].orEmpty(), host.modes[agent])
-        .copy(runs = runs, continues = true)
 }
 
 /** What a resumption of it sends: its agent and directory, with [settings]. */

@@ -192,6 +192,9 @@ class Random:
         # Some play New Session most of the time.
         self.forms = self.pick(0, 0.1, 0.8, 0.8) if asks else 0
         self.form = False
+        # And some the Resume sheet.
+        self.resumes = self.pick(0, 0, 0.1, 0.6) if asks else 0
+        self.resume = False
 
     def pick(self, *of):
         return self.r.choice(of)
@@ -429,6 +432,7 @@ class Random:
     def new_session(self):
         """Something in New Session, which is opened first."""
         if not self.form:
+            self.closes()
             self.form = True
             self.asks_for("form_open")
             if self.maybe(0.7):
@@ -474,6 +478,39 @@ class Random:
                     self.asks_for("form_launch")
                     self.asks_for("form_take_over", interrupt=self.maybe())
 
+    def closes(self):
+        """The sheet that is open: there is one at a time."""
+        if self.form:
+            self.do("form_close")
+        if self.resume:
+            self.do("resume_close")
+        self.form = self.resume = False
+
+    def resuming(self):
+        """Something in the Resume sheet, which is opened first."""
+        if not self.resume or self.maybe(0.05):
+            self.closes()
+            self.resume = True
+            self.do("resume_open", s=self.pick("claude:a", "claude:a", "codex:b"))
+            if self.maybe(0.7):
+                self.asks_for("resume_look")
+            return
+        what = self.r.choices(["settings", "look", "start", "take_over", "not_taken", "read", "close", "load_models", "ended"], [3, 5, 9, 4, 1, 6, 1, 1, 3])[0]
+        if what == "load_models":
+            self.new_session_models()
+        elif what == "ended":
+            s = self.pick("claude:a", "codex:b")
+            self.event(s, "session.updated", **self.summary(s) | {"status": self.pick("closed", "closed", "active"), "turn": "idle"})
+        elif what == "settings":
+            self.do("resume_settings", **self.pick({"model": self.pick("large", "mine", "-wrong")}, {"effort": self.pick("low", "high")}, {"mode": self.pick("manual", "plan")}))
+        elif what == "take_over":
+            self.asks_for("resume_take_over", interrupt=self.maybe())
+        elif what in ("look", "start"):
+            self.asks_for("resume_" + what)
+        else:
+            self.resume = self.resume and what != "close"
+            self.do("resume_" + what)
+
     def new_session_models(self):
         self.asks_for("load_models", agent=self.pick("claude", "claude", "codex"), **{"as": f"r{self.sends + 1}"})
 
@@ -511,7 +548,7 @@ class Random:
                 "models": [{"model": "large", "name": "Large", "efforts": ["low"], "default_effort": "low", "default": self.maybe(), "older": self.maybe(0.2)}], "permission_modes": ["manual", "plan"],
                 "commands": [{"name": "review", "run": "agent"}, {"name": "compact", "kind": "builtin", "run": "daemon"}]}
         data |= {"candidates": [{"name": n, "path": "/src/" + n, "git": self.maybe(), "last_used": T} for n in ("shop", "notes", "more") if self.maybe(0.8)],
-                 "conversations": [{"id": c, "title": self.pick(None, " Fix it ", "Other"), "updated_at": T, **self.mac_has()} for c in ("c1", "c2", "c3", "c4") if self.maybe(0.8)],
+                 "conversations": [{"id": c, "title": self.pick(None, " Fix it ", "Other"), "updated_at": T, **self.mac_has()} for c in ("c1", "c2", "c3", "c4", "a", "b") if self.maybe(0.8)],
                  "defaults": self.pick({}, {"model": "large", "effort": "low", "mode": "manual"}), **({"cursor": self.pick("n1", "n2")} if self.maybe(0.3) else {})}
         self.mac(t="result", id=q, ok=True, **self.pick({}, {}, {"message": "Done, said the Mac."}), **({"data": data} if self.maybe(0.95) else {}))
 
@@ -526,6 +563,8 @@ class Random:
             elif self.maybe(self.forms):
                 # It is answered more often than not.
                 (self.new_session if self.maybe(0.65) else self.answer)()
+            elif self.maybe(self.resumes):
+                (self.resuming if self.maybe(0.65) else self.answer)()
             elif self.asks and self.maybe(0.3):
                 (self.answer if self.maybe(0.6) else self.ask)()
             elif self.maybe(0.7):

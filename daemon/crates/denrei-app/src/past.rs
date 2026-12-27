@@ -46,7 +46,7 @@ pub(crate) struct Past {
     pub title: Option<String>,
     updated: Option<i64>,
     /// Something at the Mac has it.
-    at_mac: bool,
+    pub at_mac: bool,
     /// ...which is this. None from a Mac that doesn't say.
     pub mac: Option<Object>,
     /// Nothing has it, the Mac can close the terminal that does, or it can be read here.
@@ -116,10 +116,10 @@ impl Past {
 }
 
 /// A page of them, with the cursor of the next one.
-#[derive(Debug, Default, Serialize)]
+#[derive(Debug, Default)]
 pub(crate) struct Page {
     pub list: Vec<Past>,
-    cursor: Option<String>,
+    pub cursor: Option<String>,
 }
 
 impl Page {

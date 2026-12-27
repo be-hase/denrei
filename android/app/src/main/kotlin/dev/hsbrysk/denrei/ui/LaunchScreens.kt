@@ -36,6 +36,7 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -53,7 +54,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.hsbrysk.denrei.model.Agent
 import dev.hsbrysk.denrei.model.AtMac
-import dev.hsbrysk.denrei.model.Attempts
 import dev.hsbrysk.denrei.model.EndItem
 import dev.hsbrysk.denrei.model.HostConnection
 import dev.hsbrysk.denrei.model.Launch
@@ -65,7 +65,6 @@ import dev.hsbrysk.denrei.model.Op
 import dev.hsbrysk.denrei.model.PastConversation
 import dev.hsbrysk.denrei.model.PastList
 import dev.hsbrysk.denrei.model.Pick
-import dev.hsbrysk.denrei.model.ResumeHold
 import dev.hsbrysk.denrei.model.Section
 import dev.hsbrysk.denrei.model.SessionModel
 import dev.hsbrysk.denrei.model.SessionSummary
@@ -79,8 +78,6 @@ import dev.hsbrysk.denrei.model.byTitle
 import dev.hsbrysk.denrei.model.endMessage
 import dev.hsbrysk.denrei.model.fileName
 import dev.hsbrysk.denrei.model.main
-import dev.hsbrysk.denrei.model.resumeRequest
-import dev.hsbrysk.denrei.model.resumeSettings
 import dev.hsbrysk.denrei.model.userText
 import dev.hsbrysk.denrei.tr
 import kotlinx.coroutines.delay
@@ -496,64 +493,27 @@ fun SessionSettingsSheet(host: HostConnection, session: SessionModel, onDismiss:
 fun ResumeSheet(host: HostConnection, session: SessionModel, launched: (String) -> Unit, onDismiss: () -> Unit) {
     val preferences = LocalShell.current.preferences
     val s = session.summary
-    var edited by remember { mutableStateOf(session.resumeSettings(host)) }
-    val draft = edited.use(host, s.cwd)
-    var sending by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var asking by remember { mutableStateOf<AtMac?>(null) }
-    val attempts = remember { Attempts() }
-    val hold = remember { ResumeHold() }
-    // Claude Code run in the background by an older Mac: it goes on as it last ran.
-    val keepsSettings = s.agent == Agent.CLAUDE && s.surface == SessionSummary.LAUNCHED && s.held == null
-    val openAtMac = hold.atMac || s.held == "mac" && session.may.maybeOpenAtMac
-    val mac = if (hold.atMac) hold.mac else session.atMac
-    val opened = mac?.takeIf { openAtMac && it.opens }
-    val id = session.may.conversation
-
+    val form = remember {
+        host.resuming(session, preferences) {
+            onDismiss()
+            launched(it)
+        }
+    }
+    DisposableEffect(form) { onDispose { form.close() } }
     LaunchedEffect(host.online, s.held) {
         if (!host.online) return@LaunchedEffect
         host.loadModels(s.agent)
-        // Again for as long as something at the Mac has it: it may be done, or closed.
-        if (id != null && s.agent in host.resumes) hold.follow(id) { host.history(s.agent, s.cwd, it) }
+        form.follow()
     }
     LaunchedEffect(host.online) { host.loadDefaults(s.agent, s.cwd) }
-    LaunchedEffect(host.models[s.agent], host.modes[s.agent]) {
-        edited = edited.use(host.models[s.agent] ?: edited.catalog).copy(listedModes = host.modes[s.agent] ?: edited.listedModes)
-    }
-
-    fun start(takeOver: TakeOver?) {
-        val settings = if (keepsSettings) s.settings else draft.shown.settings ?: return
-        val request = session.resumeRequest(settings, takeOver, read = opened?.read == true) ?: return
-        if (sending) return
-        if (!keepsSettings) preferences.remember(host.own(settings, request.agent, request.candidate.path), request.agent)
-        sending = true
-        main.launch {
-            try {
-                val launch = host.launch(request, attempts.commandId(request))
-                onDismiss()
-                launched(launch)
-            } catch (e: Trouble) {
-                attempts.failed(e)
-                error = LaunchRefusal.text(e, LaunchRefusal.Kind.RESUME)
-            } finally {
-                sending = false
-            }
-        }
-    }
-
-    fun start() {
-        val held = mac?.hold?.takeIf { openAtMac && opened == null } ?: return start(null)
-        if (mac.state == "idle") start(TakeOver(held)) else asking = mac
-    }
 
     FullSheet(
-        tr("Resume"), onDismiss, !sending,
+        tr("Resume"), onDismiss, !form.sending,
         actions = {
-            val able = host.online && (keepsSettings || draft.shown.settings != null) && (!openAtMac || mac?.hold != null || opened != null)
-            if (sending) {
+            if (form.sending) {
                 Spinner(22.dp, Modifier.padding(end = 20.dp))
             } else {
-                Button(::start, Modifier.padding(end = 12.dp), able) { Text(if (opened != null) tr("Open") else tr("Resume")) }
+                Button({ form.start() }, Modifier.padding(end = 12.dp), form.ready) { Text(if (form.opened != null) tr("Open") else tr("Resume")) }
             }
         },
     ) { padding ->
@@ -566,30 +526,18 @@ fun ResumeSheet(host: HostConnection, session: SessionModel, launched: (String) 
                 if (session.title != session.directory) Fact(tr("Name"), session.title)
             }
             Footnote(tr("The conversation goes on from where it ended."))
-            if (opened != null) {
-                ReadNote(opened)
-            } else if (openAtMac) {
-                Footnote(
-                    when {
-                        mac?.hold != null ->
-                            tr("This conversation is open at the Mac. Resuming it here closes it in the terminal there. Anything typed there but not sent is lost.")
-                        mac?.place == "claude_app" -> tr("The Claude app at the Mac works in this conversation. Resume it here once that is done.")
-                        else -> tr("This conversation is open at the Mac. Close it there to resume it here.")
-                    },
-                )
-            } else if (session.may.maybeOpenAtMac && !hold.known) {
-                Footnote(tr("If this session is still open at the Mac, close it there first."))
-            }
-            if (keepsSettings) {
+            form.opened?.let { ReadNote(it) }
+            form.says?.let { Footnote(it) }
+            if (form.keepsSettings) {
                 Group { Fact(tr("Model and Permissions"), SettingsDraft.summary(s.settings, s.agent, host.models[s.agent].orEmpty())) }
                 Footnote(tr("Claude Code goes on with the settings this session last ran with."))
             } else {
-                SettingsFields(draft, enabled = !sending) { edited = it }
+                SettingsFields(form.draft, enabled = !form.sending) { form.draft = it }
             }
         }
     }
-    asking?.let { TakeOverQuestion(it, { asking = null }, ::start) }
-    error?.let { Told(tr("Couldn't resume"), it) { error = null } }
+    form.asking?.let { TakeOverQuestion(it, form::notTaken, form::start) }
+    form.error?.let { Told(tr("Couldn't resume"), it, form::acknowledge) }
 }
 
 @Composable

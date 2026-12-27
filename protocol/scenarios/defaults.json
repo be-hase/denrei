@@ -85,12 +85,12 @@
     {"do": "settings_pick", "model": "mine"},
     {"do": "settings_close"},
     {"mac": {"t": "event", "s": "claude:a", "seq": 8, "at": 1765700000000, "kind": "session.updated", "id": "claude:a", "agent": "claude", "cwd": "/src/shop", "surface": "launched", "rc": false, "status": "closed", "turn": "idle", "title": "shop", "launch": {"id": "l1", "held": "daemon", "model": "claude-haiku-5-5", "effort": "low", "mode": "plan", "settings": {"mode": "plan"}}}},
-    {"do": "settings_open", "s": "claude:a", "on": true},
-    {"do": "settings_pick", "model": "claude-opus-5-5"},
-    {"do": "settings_close"},
+    {"do": "resume_open", "s": "claude:a"},
+    {"do": "resume_settings", "model": "claude-opus-5-5"},
+    {"do": "resume_close"},
     {"mac": {"t": "event", "s": "codex:b", "seq": 9, "at": 1765700000000, "kind": "session.updated", "id": "codex:b", "agent": "codex", "cwd": "/src/notes", "surface": "launched", "rc": false, "status": "closed", "turn": "idle", "title": "notes", "launch": {"id": "l2", "model": "gpt-a", "effort": "high", "mode": "manual"}}},
-    {"do": "settings_open", "s": "codex:b", "on": true},
-    {"do": "settings_pick", "model": "gpt-b"},
-    {"do": "settings_close"}
+    {"do": "resume_open", "s": "codex:b"},
+    {"do": "resume_settings", "model": "gpt-b"},
+    {"do": "resume_close"}
   ]
 }

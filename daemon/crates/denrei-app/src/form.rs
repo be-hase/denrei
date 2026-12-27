@@ -50,6 +50,22 @@ pub(crate) struct TakeOver {
     when_idle: bool,
 }
 
+impl TakeOver {
+    /// It does nothing there: it is closed for this.
+    pub fn of(hold: &str) -> Self {
+        Self {
+            hold: hold.to_owned(),
+            ..Self::default()
+        }
+    }
+
+    pub fn put_in(self, request: &mut Value) {
+        request["hold"] = self.hold.into();
+        request["interrupt"] = self.interrupt.into();
+        request["when_idle"] = self.when_idle.into();
+    }
+}
+
 /// What the app does with the images, in this order.
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -483,14 +499,9 @@ impl Form {
             "title": past.and_then(|p| p.title.as_ref()),
             "draft": reads.then_some(text),
         });
-        let settings = json!(settings);
-        for (key, value) in settings.as_object().into_iter().flatten() {
-            request[key] = value.clone();
-        }
+        settings.put_in(&mut request);
         if let Some(take) = take_over {
-            request["hold"] = take.hold.into();
-            request["interrupt"] = take.interrupt.into();
-            request["when_idle"] = take.when_idle.into();
+            take.put_in(&mut request);
         }
         Request::of(request)
     }
@@ -782,10 +793,7 @@ impl Host {
                 form.asking = Some(mac);
                 return Ok(Value::Null);
             }
-            take_over = Some(TakeOver {
-                hold: hold.to_owned(),
-                ..TakeOver::default()
-            });
+            take_over = Some(TakeOver::of(hold));
         }
         // Answered just before the tap, which meant sending it again.
         if !form.editing
