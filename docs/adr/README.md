@@ -37,3 +37,4 @@ Each record states a decision, its context and its consequences, with the date i
 | [0031](0031-an-android-app-on-a-rust-core.md) | A native Android app, on a device core in Rust | Accepted, amended by [0033](0033-one-app-core-in-rust.md) |
 | [0032](0032-opening-what-a-reply-names.md) | Opening the pages and images that a reply names | Accepted |
 | [0033](0033-one-app-core-in-rust.md) | What the apps make of the Mac's messages is one core in Rust | Accepted |
+| [0034](0034-notifications-when-work-waits-for-the-user.md) | Notifications when work waits for the user | Proposed |
