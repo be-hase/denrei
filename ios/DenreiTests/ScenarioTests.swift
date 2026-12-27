@@ -19,11 +19,21 @@ struct ScenarioTests {
     nonisolated static let names: [String] = ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [])
         .filter { $0.hasSuffix(".json") && !$0.hasSuffix(".expected.json") }.map { String($0.dropLast(5)) }.sorted()
 
+    /// Swift Testing takes a backtrace of every error thrown, those a decoder is only trying with too.
+    /// The app doesn't, and how long it takes is measured here.
+    private static func throwAsTheAppDoes() {
+        let anywhere = UnsafeMutableRawPointer(bitPattern: -2)
+        for hook in ["_swift_willThrow", "_swift_willThrowTypedImpl"] {
+            dlsym(anywhere, hook)?.assumingMemoryBound(to: UnsafeRawPointer?.self).pointee = nil
+        }
+    }
+
     @Test func thereAreScenarios() { #expect(!Self.names.isEmpty) }
 
     @Test(arguments: names) func shows(_ name: String) async throws {
         let text = try String(contentsOf: Self.directory.appending(path: name + ".json"), encoding: .utf8)
         let run = try ScenarioRun(text)
+        if Self.environment["DENREI_SCENARIOS_OUT"] != nil { Self.throwAsTheAppDoes() }
         let came = try await run.run()
         if let out = Self.environment["DENREI_SCENARIOS_OUT"] {
             try "\(run.taken / .milliseconds(1))".write(
