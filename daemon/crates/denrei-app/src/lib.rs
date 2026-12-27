@@ -234,6 +234,21 @@ struct Changed {
     images: ImageChanges,
 }
 
+impl Changed {
+    fn is_empty(&self) -> bool {
+        self.set.is_empty()
+            && self.rows.is_empty()
+            && self.layout.is_empty()
+            && self.images.is_empty()
+    }
+
+    /// Whether End Sessions may list the session otherwise now ([`ends::ends`]).
+    fn for_ends(&self) -> bool {
+        let of = ["summary", "title", "may"];
+        of.iter().any(|field| self.set.contains_key(field))
+    }
+}
+
 #[derive(Serialize)]
 struct Answer<'a> {
     answer: Value,
@@ -324,7 +339,7 @@ impl Host {
     pub fn call(&mut self, json: &str) -> Result<Vec<u8>, Error> {
         let call: Call = serde_json::from_str(json)?;
         let mut answer = Value::Null;
-        let mut form = false;
+        let (mut form, mut told) = (false, false);
         let mut fields = json::fields(json).into_iter();
         if let Some((_, message)) = fields.find(|(key, _)| key == "message") {
             self.message(message, call.images, call.now);
@@ -341,7 +356,7 @@ impl Host {
             && mac != self.mac
         {
             self.mac = mac;
-            form = true;
+            (form, told) = (true, true);
             self.all().for_each(drop);
         }
         let launches = self.launches.changes()?;
@@ -354,15 +369,17 @@ impl Host {
         let shown = self.form.as_mut().filter(|_| form);
         let form = shown.and_then(|f| f.changes(&self.mac, unanswered));
         let (known, mac) = (&self.launches, &self.mac);
-        let changes = self
+        let mut changes = self
             .sessions
             .iter_mut()
             .filter(|(_, shown)| shown.touched)
             .map(|(s, shown)| shown.changed(s, known, mac))
             .collect::<Result<Vec<_>, _>>()?;
         let resume = self.resume_changes();
+        let looked = told || launches.is_some() || changes.iter().any(Changed::for_ends);
+        changes.retain(|changed| !changed.is_empty());
         let mut ends = None;
-        if launches.is_some() || !changes.is_empty() {
+        if looked {
             let now = ends::ends(self);
             if now != self.ends {
                 self.ends = now;

@@ -105,13 +105,18 @@ pub(crate) struct NextStep {
     pub hint: Option<String>,
 }
 
+/// What it has nothing of is left out: a long history is mostly these.
 #[derive(Debug, Serialize)]
 pub(crate) struct Tool {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     pub name: Text,
     pub summary: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub input: Option<Raw>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub diff: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub diff_detail: Option<Object>,
     #[serde(flatten)]
     pub end: ToolEnd,
@@ -120,13 +125,18 @@ pub(crate) struct Tool {
 /// How a tool call went; nothing while it runs.
 #[derive(Debug, Default, Serialize)]
 pub(crate) struct ToolEnd {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub ok: Option<bool>,
     /// It doesn't run any more, and nothing tells how it went.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub untold: bool,
     /// Its approval was denied, so it never ran (`ok` is false).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub denied: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub excerpt: Option<String>,
     /// An image the agent read, or the tool returned.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub image: Option<Value>,
 }
 

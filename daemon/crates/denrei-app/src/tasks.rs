@@ -978,10 +978,7 @@ mod tests {
         assert!(app.earlier);
         let tool = &app.rows[1]["tool"];
         assert_eq!(tool["input"], r#"{"n":1.50,"big":18446744073709551617}"#);
-        assert_eq!(
-            (&tool["ok"], &tool["untold"]),
-            (&json!(null), &json!(false))
-        );
+        assert_eq!((&tool["ok"], &tool["untold"]), (&json!(null), &json!(null)));
 
         // It goes on after what can't change any more.
         let asked = app.ask(Part::New);
