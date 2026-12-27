@@ -248,3 +248,109 @@ impl PastList {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn page(ids: &[&str], cursor: Option<&str>) -> Page {
+        let list: Vec<_> = ids.iter().map(|id| json!({"id": id})).collect();
+        let data = json!({"conversations": list, "cursor": cursor});
+        Page::of(data.as_object().unwrap())
+    }
+
+    fn cursor(wanted: Option<Wanted>) -> Option<Option<String>> {
+        wanted.map(|w| w.cursor)
+    }
+
+    fn ids(past: &PastList) -> Vec<&str> {
+        past.shown.list.iter().map(|p| &*p.id).collect()
+    }
+
+    fn plain(text: &str) -> Text {
+        Text::Plain(text.to_owned())
+    }
+
+    /// The first page, and what it brings.
+    fn listed(first: Page) -> PastList {
+        let mut past = PastList::default();
+        let asked = past.load(false).unwrap().asked;
+        past.listed(asked, first);
+        past.over(asked);
+        past
+    }
+
+    #[test]
+    fn a_page_repeats_none_the_list_has() {
+        let mut past = listed(page(&["a", "b"], Some("2")));
+        let more = past.load(true).unwrap();
+        assert_eq!(more.cursor.as_deref(), Some("2"));
+        let (new, next) = past.listed(more.asked, page(&["b", "c"], None));
+        assert_eq!((new, cursor(next)), (vec!["c".to_owned()], None));
+        assert_eq!(ids(&past), ["a", "b", "c"]);
+        // No page after the last.
+        assert!(!past.shown.more && past.load(true).is_none());
+    }
+
+    #[test]
+    fn a_page_that_fails_is_asked_for_again_and_a_late_one_is_dropped() {
+        let mut past = listed(page(&["a"], Some("1")));
+        let asked = past.load(true).unwrap().asked;
+        assert!(past.shown.loading);
+        assert!(past.not_listed(asked, "", plain("No answer")).is_none());
+        past.over(asked);
+        assert!(past.shown.error.is_some() && !past.shown.loading);
+        // What was listed stays, with the page to ask for again.
+        assert_eq!(ids(&past), ["a"]);
+        let again = past.load(true).unwrap();
+        assert_eq!(again.cursor.as_deref(), Some("1"));
+        // Another directory is picked while its answer is under way.
+        past.clear();
+        let late = past.listed(again.asked, page(&["late"], Some("2")));
+        assert!(late.0.is_empty() && late.1.is_none() && ids(&past).is_empty());
+        assert!(
+            past.not_listed(again.asked, "unsupported", plain(""))
+                .is_none()
+        );
+        assert!(!past.unsupported && past.shown.error.is_none());
+        // An older Mac: not asked again.
+        let asked = past.load(false).unwrap().asked;
+        past.not_listed(asked, "unsupported", plain(""));
+        assert!(past.unsupported && past.shown.error.is_none() && past.load(false).is_none());
+    }
+
+    #[test]
+    fn pages_follow_each_other_but_not_without_end() {
+        let mut past = PastList::default();
+        let asked = past.load(false).unwrap().asked;
+        for n in 1..PAGES {
+            let next = past.listed(asked, page(&[], Some(&n.to_string()))).1;
+            assert_eq!(cursor(next), Some(Some(n.to_string())));
+        }
+        assert!(past.listed(asked, page(&[], Some("on"))).1.is_none());
+        assert!(past.shown.more, "the user asks for more");
+        // The same cursor again leads nowhere.
+        let more = past.load(true).unwrap().asked;
+        assert!(past.listed(more, page(&[], Some("on"))).1.is_none());
+    }
+
+    #[test]
+    fn a_cursor_the_mac_no_longer_takes_starts_the_list_again() {
+        let mut past = listed(page(&["a", "gone"], Some("50")));
+        let asked = past.load(true).unwrap().asked;
+        let first = past.not_listed(asked, "bad_request", plain("Refused"));
+        assert_eq!(cursor(first), Some(None));
+        past.listed(asked, page(&["new", "a"], Some("7")));
+        assert_eq!(ids(&past), ["new", "a"]);
+        assert!(past.shown.error.is_none());
+        // Refused for something else: said.
+        let asked = past.load(false).unwrap().asked;
+        assert!(
+            past.not_listed(asked, "bad_request", plain("Refused"))
+                .is_none()
+        );
+        assert!(past.shown.error.is_some());
+    }
+}

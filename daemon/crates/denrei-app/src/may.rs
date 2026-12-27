@@ -8,7 +8,7 @@ use crate::event::{AtMac, Summary, turn};
 use crate::launches::Launches;
 use crate::session::{CLAUDE_WORKTREES, CODEX_WORKTREES, Session};
 use crate::settings::{Catalog, Choice};
-use crate::text::{Text, tr};
+use crate::text::{Text, same, tr};
 
 const CLAUDE: &str = "claude";
 const CODEX: &str = "codex";
@@ -51,7 +51,13 @@ impl Mac {
 
     fn unchosen(&self, agent: &str, path: Option<&str>) -> Option<&Unchosen> {
         let mut said = self.defaults.iter();
-        said.find(|d| d.agent == agent && d.path.as_deref() == path)
+        said.find(|d| {
+            d.agent == agent
+                && match (&d.path, path) {
+                    (Some(one), Some(other)) => same(one, other),
+                    (one, other) => one.is_none() && other.is_none(),
+                }
+        })
     }
 
     /// Never what it said of another place: a project may be set up to ask about more.

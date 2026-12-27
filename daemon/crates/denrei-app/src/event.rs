@@ -9,7 +9,7 @@ use crate::json::{Object, Read, reads_back};
 use crate::launches::Launch;
 use crate::rules;
 use crate::settings::Choice;
-use crate::text::{MacText, Text};
+use crate::text::{MacText, Text, same};
 
 pub(crate) mod turn {
     pub const IDLE: &str = "idle";
@@ -235,6 +235,11 @@ impl PromptCommand {
         })
     }
 
+    /// The same command, with the same after it.
+    pub fn same(&self, other: &Self) -> bool {
+        same(&self.name, &other.name) && same(&self.args, &other.args)
+    }
+
     /// What a session of `agent` gets for it.
     pub fn text(&self, agent: &str) -> String {
         let mark = if agent == "codex" { '$' } else { '/' };
@@ -263,7 +268,7 @@ pub(crate) struct Approval {
     pub diff_detail: Option<Object>,
     pub command: Option<String>,
     pub cwd: Option<String>,
-    pub options: Vec<Value>,
+    pub options: Vec<String>,
     pub wait_until: i64,
     pub displayable: bool,
     pub digest: Option<String>,
@@ -307,6 +312,7 @@ pub(crate) enum Body {
     },
     User {
         device: bool,
+        mac: bool,
         command_id: Option<String>,
         text: String,
         attachments: Vec<Value>,
@@ -435,6 +441,7 @@ fn body(o: &Object, sent: &AsSent, json: &str) -> Option<Body> {
         },
         "message.user" => Body::User {
             device: device("origin"),
+            mac: o.str("origin") == Some("pc"),
             command_id: o.string("command_id"),
             text: o.string("text")?,
             attachments: o.objects("attachments").filter_map(image).collect(),
@@ -482,7 +489,12 @@ fn body(o: &Object, sent: &AsSent, json: &str) -> Option<Body> {
                 diff_detail: o.obj("diff_detail").cloned(),
                 command: o.string("command"),
                 cwd: o.string("cwd"),
-                options: o.list("options").to_vec(),
+                options: {
+                    let options = o.list("options").iter();
+                    options
+                        .filter_map(|d| d.as_str().map(str::to_owned))
+                        .collect()
+                },
                 wait_until: o.long("wait_until").unwrap_or(0),
                 displayable: o.on("displayable"),
                 digest: o.string("digest"),

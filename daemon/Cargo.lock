@@ -642,6 +642,7 @@ dependencies = [
 name = "denrei-app"
 version = "0.2.10"
 dependencies = [
+ "icu_normalizer",
  "serde",
  "serde_json",
  "uuid",

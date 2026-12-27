@@ -29,6 +29,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -77,7 +78,10 @@ def came(out, name):
 
 
 def plain(x):
-    """Numbers as one kind, so that 1.0 is 1."""
+    """Numbers as one kind, so that 1.0 is 1. Accents too: of two texts that read the same, Swift may
+    keep the one it has."""
+    if isinstance(x, str):
+        return unicodedata.normalize("NFC", x)
     if isinstance(x, float) and x.is_integer() and abs(x) < 9e18:
         return int(x)
     if isinstance(x, list):
@@ -190,6 +194,8 @@ class Random:
     def __init__(self, seed, asks=True):
         """`asks`: with what the app asks of the Mac, and the Mac's answers."""
         self.r = random.Random(seed)
+        # Of its own, so that a seed makes the same steps with and without accents.
+        self.accents = random.Random(f"accents {seed}") if asks else None
         self.steps = []
         self.seq = {}
         self.sent = {}
@@ -206,6 +212,22 @@ class Random:
         # And some the composer.
         self.composes = self.pick(0, 0, 0.2, 0.7) if asks and not self.resumes else 0
         self.composer = None
+
+    # What gets accents in some, so that the same words come in both of their forms.
+    ACCENTED = {"go on": "gó on", "run it": "rún it", "shop": "shöp", "notes": "ガイド", "review": "revïew", "why?": "whý?", "Why?": "Whý?",
+                "**done**": "**döne**", "Fix": "Fïx", "Mine": "Mïne", "history": "histöry", "tools:": "töols:"}
+
+    def accented(self, x):
+        """`x` with accents, each text at random with them in the letters or as characters of their own. The steps' names stay."""
+        if isinstance(x, dict):
+            return {k: v if k == "do" else self.accented(v) for k, v in x.items()}
+        if isinstance(x, list):
+            return [self.accented(v) for v in x]
+        if not isinstance(x, str):
+            return x
+        for plain, accented in self.ACCENTED.items():
+            x = x.replace(plain, accented)
+        return unicodedata.normalize(self.accents.choice(["NFC", "NFC", "NFD"]), x)
 
     def pick(self, *of):
         return self.r.choice(of)
@@ -632,6 +654,8 @@ class Random:
                 self.said()
             else:
                 self.done(["claude:a", "codex:b"])
+        if self.accents and self.accents.random() < 0.5:
+            self.steps = self.accented(self.steps)
         return {"steps": self.steps}
 
 

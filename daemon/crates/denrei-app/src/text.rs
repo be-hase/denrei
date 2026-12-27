@@ -4,11 +4,35 @@
 use std::borrow::Cow;
 use std::fmt;
 
+use icu_normalizer::ComposingNormalizerBorrowed;
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use serde_json::Value;
 
 use crate::json::{Object, Read};
+
+// Texts that are written, shown or name a file are compared by these. Ids, codes and what else the
+// protocol has as a word of its own are compared as they are.
+
+/// `text` with each accent a part of its letter, where there is such a letter. The names of files made
+/// in the Finder have them as characters of their own, which look the same. Nothing is copied of a
+/// text that is like this already, as nearly all are.
+pub(crate) fn composed(text: &str) -> Cow<'_, str> {
+    if text.is_ascii() {
+        return Cow::Borrowed(text);
+    }
+    ComposingNormalizerBorrowed::new_nfc().normalize(text)
+}
+
+/// The same text, whichever way its accents are written.
+pub(crate) fn same(one: &str, other: &str) -> bool {
+    one == other || !(one.is_ascii() && other.is_ascii()) && composed(one) == composed(other)
+}
+
+/// `text` has `part` in it, and not only the letter of one with an accent.
+pub(crate) fn has(text: &str, part: &str) -> bool {
+    composed(text).contains(&*composed(part))
+}
 
 /// A text to show.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +52,30 @@ pub enum Text {
 pub enum Hole {
     Text(Text),
     Number(i64),
+}
+
+impl Text {
+    /// Reads the same, whichever way the accents in it are written.
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Plain(one), Self::Plain(other)) => same(one, other),
+            (Self::Known(one, its), Self::Known(other, others)) => {
+                one == other
+                    && its.len() == others.len()
+                    && its.iter().zip(others).all(|holes| match holes {
+                        (Hole::Text(one), Hole::Text(other)) => one.same(other),
+                        (one, other) => one == other,
+                    })
+            }
+            (Self::Joined(its), Self::Joined(others)) => {
+                its.len() == others.len() && its.iter().zip(others).all(|(a, b)| a.same(b))
+            }
+            (Self::Noted(one, note), Self::Noted(other, others)) => {
+                one.same(other) && note.same(others)
+            }
+            _ => false,
+        }
+    }
 }
 
 /// A text of the apps' own, without holes.
@@ -726,4 +774,16 @@ fixed! {
     codex_settings_changed = "The new settings apply from Codex's next turn.";
     compacted_plain = "Compacted the conversation.";
     earlier_turns_left_out = "Earlier turns at the Mac aren't shown here.";
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_text_is_found_in_another_whichever_way_it_is_written() {
+        assert!(has("/open ガイド", "カ\u{3099}イ"));
+        // Not a letter without its accent.
+        assert!(!has("/open カ\u{3099}", "/open カ"));
+    }
 }

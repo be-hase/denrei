@@ -46,6 +46,7 @@ import dev.hsbrysk.denrei.model.parseObject
 import dev.hsbrysk.denrei.model.ResumeForm
 import dev.hsbrysk.denrei.model.said
 import dev.hsbrysk.denrei.model.saidIfAny
+import dev.hsbrysk.denrei.model.sameText
 import dev.hsbrysk.denrei.model.str
 import dev.hsbrysk.denrei.model.strings
 import dev.hsbrysk.denrei.model.text
@@ -585,7 +586,7 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
             "form_search" -> form.search(o.str("text")!!)
             "form_more" -> main.launch(start = CoroutineStart.UNDISPATCHED) { form.load(true) }
             "form_reload" -> form.reload()
-            "form_pick" -> form.candidates.find { it.path == o.str("path") }?.let(form::pick)
+            "form_pick" -> form.candidates.find { sameText(it.path, o.str("path").orEmpty()) }?.let(form::pick)
             "form_worktree" -> form.chooseWorktree(o.isOn("on"))
             "form_write" -> form.prompt = o.str("text")!!
             // As uploaded for an earlier request: this device has no copy.

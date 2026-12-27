@@ -14,7 +14,7 @@ use crate::event::{PromptCommand, turn};
 use crate::images::{Images, Uploaded};
 use crate::may::{May, Section};
 use crate::session::{Attempt, Session};
-use crate::text::{Text, tr};
+use crate::text::{Text, same, tr};
 
 const LOOK_IT_OVER: &str = "Not sent by itself: look it over, then Send.";
 
@@ -80,6 +80,8 @@ enum Over {
     },
     /// An image couldn't be uploaded, and says why itself.
     NotUploaded {},
+    /// It would have gone by itself, and something changed before it was handed to the channel.
+    Held {},
     /// No answer.
     Lost {
         why: Text,
@@ -267,7 +269,7 @@ impl Session {
         // The Mac was seen to have it since the tap: sending it now would run it twice.
         let seen = before
             .into_iter()
-            .find(|a| a.text == text && a.attachments == attachments && a.command == command)
+            .find(|a| a.is(&text, &attachments, command.as_ref()))
             .filter(|a| !self.awaits(&a.command_id));
         if let Some(seen) = seen {
             let sending = self.end(id)?;
@@ -295,7 +297,7 @@ impl Session {
     /// The Mac has it. It may have dropped it meanwhile, which put its words and images back; and in a
     /// composer opened since, the same words may be there for other images.
     fn has(&mut self, command_id: &str, sending: Sending) {
-        if self.draft == sending.raw
+        if same(&self.draft, &sending.raw)
             && self.images.unchanged_since(sending.images.as_ref())
             && !self.was_dropped(command_id)
         {
@@ -341,6 +343,17 @@ impl Session {
                 }
             }
             Over::NotUploaded {} => tr("An image couldn't be sent."),
+            Over::Held {} => {
+                if let Some(id) = command_id
+                    && sending.fresh
+                {
+                    self.settled(id);
+                }
+                if here {
+                    self.composer.note = Some(tr(LOOK_IT_OVER));
+                }
+                return;
+            }
             Over::Lost { why } => {
                 match command_id {
                     Some(id) if sending.handed => {
@@ -502,7 +515,9 @@ mod tests {
         }
 
         fn call(&mut self, mut call: Value) -> Value {
-            call["now"] = 1.into();
+            if call.get("now").is_none() {
+                call["now"] = 1.into();
+            }
             let answer = self.host.call(&call.to_string()).unwrap();
             let mut answer: Value = serde_json::from_slice(&answer).unwrap();
             for change in answer["changes"].as_array().unwrap() {
@@ -631,6 +646,22 @@ mod tests {
     }
 
     #[test]
+    fn the_same_words_are_the_same_however_their_accents_are_written() {
+        let mut app = App::new();
+        let mut goes = |text: &str| {
+            app.write(text);
+            let next = app.does(json!({"send": {}}));
+            let send = &next["send"]["send"];
+            app.does(json!({"handed": {"send": send}}));
+            app.over(send, json!({"lost": {"why": "No answer."}}));
+            next["send"]["attempt"]["command_id"].clone()
+        };
+        let first = goes("caf\u{e9}");
+        assert_eq!(goes("cafe\u{301}"), first);
+        assert_ne!(goes("cafe"), first);
+    }
+
+    #[test]
     fn an_error_is_over_once_the_mac_is_seen_to_have_it() {
         let mut app = App::new();
         app.write("go on");
@@ -712,5 +743,33 @@ mod tests {
         assert_eq!(app.shown["draft"], "go on slowly");
         app.write("/copy");
         assert!(app.does(json!({"send": {}}))["perform"]["command"].is_u64());
+    }
+
+    #[test]
+    fn dictation_held_back_stays_to_be_looked_over() {
+        let mut app = App::new();
+        app.does(json!({"dictation_began": {}}));
+        let said = json!({"dictated": {"text": "go on", "send": true, "sure": true}});
+        let next = app.does(said);
+        app.write("go on, slowly");
+        app.over(&next["send"]["send"], json!({"held": {}}));
+        assert!(!app.is_sending());
+        assert_eq!(app.shown["composer"]["note"]["key"], LOOK_IT_OVER);
+        assert_eq!(app.shown["draft"], "go on, slowly");
+        // It never left: the same words are another instruction.
+        assert_eq!(app.shown["unanswered"], json!([]));
+    }
+
+    #[test]
+    fn a_built_in_whose_answer_was_lost_is_the_same_command_for_ten_minutes() {
+        let mut app = App::new();
+        let mut at = |now: i64, what: Value| app.call(json!({"now": now, "s": "a", "do": what}));
+        let sending = json!({"sending": {"name": "compact", "args": "keep the API"}});
+        let first = at(1, sending.clone());
+        let lost = json!({"command_failed": {"id": first, "refused": false}});
+        at(1, lost.clone());
+        assert_eq!(at(30_000, sending.clone()), first);
+        at(30_000, lost);
+        assert_ne!(at(600_001, sending), first);
     }
 }

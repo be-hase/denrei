@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use crate::event::PromptCommand;
 use crate::json::{Object, Read};
-use crate::text::{Text, tr};
+use crate::text::{Text, composed, same, tr};
 
 const CODEX: &str = "codex";
 const BUILTIN: &str = "builtin";
@@ -68,7 +68,7 @@ impl Command {
     fn list(data: &Object) -> Vec<Self> {
         let mut out: Vec<Self> = Vec::new();
         for command in data.objects("commands").filter_map(Self::of) {
-            if out.iter().all(|c| c.name != command.name) {
+            if out.iter().all(|c| !same(&c.name, &command.name)) {
                 out.push(command);
             }
         }
@@ -317,7 +317,7 @@ fn named<'a>(draft: &'a str, offered: &[Offered], agent: &str) -> Option<(usize,
     }
     let text = &text[1..];
     let (name, args) = text.split_at(text.find(char::is_whitespace).unwrap_or(text.len()));
-    let at = offered.iter().position(|c| c.name == name)?;
+    let at = offered.iter().position(|c| same(&c.name, name))?;
     Some((at, args.trim()))
 }
 
@@ -371,10 +371,10 @@ impl Typed {
 
 /// Those whose name has `query`, the ones that start with it first.
 fn sections(offered: &[Offered], query: &str) -> Vec<(Text, Vec<usize>)> {
-    let query = query.to_lowercase();
+    let query = composed(query).to_lowercase();
     let (mut first, mut rest) = (Vec::new(), Vec::new());
     for (at, command) in offered.iter().enumerate() {
-        match command.name.to_lowercase().find(&query) {
+        match composed(&command.name).to_lowercase().find(&query) {
             Some(0) => first.push(at),
             Some(_) => rest.push(at),
             None => {}
@@ -427,5 +427,50 @@ impl Instruction {
                 .map_or_else(|| draft.trim().to_owned(), |c| c.text(agent)),
             command,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_is_kept_ten_minutes() {
+        let mut commands = Commands::default();
+        assert!(commands.load(true, 0));
+        assert!(!commands.load(false, 0), "it is on its way");
+        commands.listed(&Object::new(), 0);
+        assert!(!commands.load(true, 600_000));
+        assert!(commands.load(true, 600_001));
+        commands.unsupported(true, 0);
+        assert!(!commands.load(true, 1) && commands.load(false, 1));
+    }
+
+    /// A skill's folder made in the Finder has the marks of its letters as characters of their own.
+    #[test]
+    fn a_name_is_found_whichever_way_its_marks_are_written() {
+        let (finders, typed) = ("カ\u{3099}イト\u{3099}", "ガイド");
+        assert_ne!(finders, typed);
+        let mut commands = Commands::default();
+        let skill = |name: &str| serde_json::json!({"name": name, "kind": "skill", "run": "agent"});
+        let list = serde_json::json!({"commands": [skill(finders), skill(typed)]});
+        commands.listed(list.as_object().unwrap(), 0);
+        let offered = commands.offered(Case {
+            agent: "claude".to_owned(),
+            goes_on: true,
+            ..Case::default()
+        });
+        let draft = format!("/{typed}");
+        let palette = Typed::of(&draft, &offered, "claude", false).unwrap();
+        // It is listed once.
+        assert_eq!(
+            (palette.sections.len(), palette.sections[0].1.len()),
+            (1, 1)
+        );
+        assert_eq!(palette.command, palette.sections[0].1.first().copied());
+        let sent = Instruction::of(&format!("{draft} now"), &offered, "claude");
+        // As the Mac names it.
+        let command = sent.command.unwrap();
+        assert_eq!((&*command.name, &*command.args), (finders, "now"));
     }
 }

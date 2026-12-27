@@ -11,7 +11,7 @@ use crate::event::{Notice, Summary};
 use crate::images::Uploaded;
 use crate::json::{Object, Read};
 use crate::new_id;
-use crate::text::{MacText, Text};
+use crate::text::{MacText, Text, same};
 
 const STARTING: &str = "starting";
 const BOUND: &str = "bound";
@@ -133,7 +133,7 @@ impl Request {
 
     /// The same launch: what the Mac is sent is equal.
     pub fn same(&self, other: &Request) -> bool {
-        self.sent() == other.sent()
+        alike(&self.sent(), &other.sent())
     }
 
     /// Takes what `other` has written to stay on this device.
@@ -149,6 +149,18 @@ impl Request {
         ids.filter_map(|id| id.as_str().map(str::to_owned))
             .collect()
     }
+}
+
+/// They say the same to the Mac.
+fn alike(one: &Object, other: &Object) -> bool {
+    let is = |a: &Value, b: &Value| match (a, b) {
+        (Value::String(a), Value::String(b)) => same(a, b),
+        _ => a == b,
+    };
+    one.len() == other.len()
+        && one
+            .iter()
+            .all(|(key, value)| other.get(key).is_some_and(|v| is(value, v)))
 }
 
 /// A launch sent whose answer didn't come: sent again with the same command, it starts nothing
@@ -261,7 +273,7 @@ impl Attempts {
     pub fn command(&mut self, request: &Request) -> String {
         let request = request.sent();
         if let Some((last, id)) = &self.0
-            && *last == request
+            && alike(last, &request)
         {
             return id.clone();
         }
@@ -1302,5 +1314,25 @@ fn starting(id: String, agent: String, path: String, worktree: bool) -> Launch {
         attach_hint: None,
         command_id: None,
         settings: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_request_is_the_same_by_what_the_mac_is_sent() {
+        let request = |fields: Value| serde_json::from_value::<Request>(fields).unwrap();
+        let first = request(json!({"agent": "codex", "prompt": "caf\u{e9}", "draft": "a"}));
+        let again = request(json!({"agent": "codex", "prompt": "cafe\u{301}", "draft": "b"}));
+        let other = request(json!({"agent": "codex", "prompt": "cafe"}));
+        let more = request(json!({"agent": "codex", "prompt": "caf\u{e9}", "cwd": "/src"}));
+        assert!(first.same(&again) && !first.same(&other));
+        assert!(!first.same(&more) && !more.same(&first));
+        let mut attempts = Attempts::default();
+        let id = attempts.command(&first);
+        assert_eq!(attempts.command(&again), id);
+        assert_ne!(attempts.command(&other), id);
     }
 }

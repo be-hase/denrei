@@ -11,7 +11,7 @@ use crate::event::{PromptCommand, Raw};
 use crate::json::Object;
 use crate::layout::{Edit, Layout, Splice, Touched};
 use crate::session::about;
-use crate::text::Text;
+use crate::text::{Text, composed, same};
 
 /// The timeline keeps the latest rows; older ones are on the Mac.
 const MOST: usize = 2000;
@@ -62,6 +62,8 @@ pub(crate) enum Kind {
     User {
         text: String,
         device: bool,
+        /// Typed at the Mac. Neither, when the Mac says something else of it.
+        mac: bool,
         attachments: Vec<Value>,
     },
     Assistant {
@@ -182,8 +184,8 @@ pub(crate) enum KeptKind {
     User,
     Assistant {
         last: bool,
-        /// Its text, by its hash: a turn's text is only compared.
-        text: u64,
+        /// The text of one that isn't the last, by its hash: it is only compared.
+        text: Option<u64>,
     },
     Tool {
         id: Option<String>,
@@ -214,9 +216,10 @@ impl KeptKind {
     }
 }
 
+/// Of what it reads as, whichever way its accents are written.
 fn hash(text: &str) -> u64 {
     let mut h = DefaultHasher::new();
-    text.trim().hash(&mut h);
+    composed(text.trim()).hash(&mut h);
     h.finish()
 }
 
@@ -269,7 +272,7 @@ impl Rows {
                 Kind::User { .. } => KeptKind::User,
                 Kind::Assistant { markdown, last, .. } => KeptKind::Assistant {
                     last: *last,
-                    text: hash(markdown),
+                    text: (!last).then(|| hash(markdown)),
                 },
                 Kind::Tool(t) => KeptKind::Tool {
                     id: t.id.clone(),
@@ -355,7 +358,9 @@ impl Rows {
             .rev()
             .find(|(_, r)| !matches!(r.kind, KeptKind::Notice { .. }))?;
         match row.kind {
-            KeptKind::Assistant { last: false, text } if text == hash(markdown) => Some(i),
+            KeptKind::Assistant {
+                text: Some(text), ..
+            } if text == hash(markdown) => Some(i),
             _ => None,
         }
     }
@@ -380,7 +385,7 @@ impl Rows {
     pub fn open_tool(&self, id: Option<&str>, name: &str) -> Option<usize> {
         self.kept.iter().rposition(|r| {
             matches!(&r.kind, KeptKind::Tool { id: tool, name: Text::Plain(n), ok: None, .. }
-                if tool.as_deref() == id && n == name)
+                if tool.as_deref() == id && same(n, name))
         })
     }
 
@@ -407,7 +412,7 @@ impl Rows {
             kind: KeptKind::Notice { text, .. },
             ..
         }) = self.kept.back()
-            && text == said
+            && text.same(said)
         {
             self.kept.pop_back();
             self.touched.at(self.kept.len());

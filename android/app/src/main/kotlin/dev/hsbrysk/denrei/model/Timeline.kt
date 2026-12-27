@@ -1,6 +1,7 @@
 package dev.hsbrysk.denrei.model
 
 import dev.hsbrysk.denrei.tr
+import java.text.Normalizer
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -110,9 +111,12 @@ data class TimelineItem(
             /** [path] relative to [cwd], when it is cleanly under it. */
             fun relative(path: String, cwd: String): String? {
                 val base = cwd.trimEnd('/')
-                if (!base.startsWith("/") || !path.startsWith("$base/")) return null
-                val rest = path.drop(base.length + 1)
-                return rest.takeIf { it.split('/').none { part -> part in setOf("", ".", "..") } }
+                if (!base.startsWith("/")) return null
+                val above = base.split('/')
+                val parts = path.split('/')
+                if (parts.size <= above.size || !above.zip(parts).all { (one, other) -> sameText(one, other) }) return null
+                val rest = parts.drop(above.size)
+                return rest.joinToString("/").takeIf { rest.none { part -> part in setOf("", ".", "..") } }
             }
         }
     }
@@ -124,6 +128,10 @@ data class TimelineItem(
     /** What a command the Mac's denrei ran said, with the question it answers. */
     data class Output(val name: String, val text: String, val title: String?, val format: String?) : Kind
 }
+
+/** They read the same, whichever way their accents are written: a name from the Finder has them as characters of their own. */
+fun sameText(one: String, other: String): Boolean =
+    one == other || Normalizer.normalize(one, Normalizer.Form.NFC) == Normalizer.normalize(other, Normalizer.Form.NFC)
 
 /** A notice with a short title, what to do next, and the command for it. */
 data class NextStep(private val titled: JsonElement?, private val then: JsonElement?, val hint: String?) {

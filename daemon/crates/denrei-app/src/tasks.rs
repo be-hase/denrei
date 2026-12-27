@@ -650,6 +650,7 @@ impl Item {
             Content::Told(text) => RowKind::User {
                 text: text.clone(),
                 device: false,
+                mac: true,
                 attachments: Vec::new(),
             },
             Content::Said(text) => RowKind::Assistant {

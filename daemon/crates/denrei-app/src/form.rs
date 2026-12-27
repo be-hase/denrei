@@ -15,7 +15,7 @@ use crate::new_id;
 use crate::past::{Page, Past, PastList, hold, opens};
 use crate::session::file_name;
 use crate::settings::{Choice, Draft};
-use crate::text::{Text, tr};
+use crate::text::{Text, composed, same, tr};
 
 /// A directory an agent was used in.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -293,6 +293,11 @@ impl FormDo {
     }
 }
 
+/// An agent and a directory, as what is chosen for the two is kept by.
+fn at(agent: &str, path: &str) -> (String, String) {
+    (agent.to_owned(), composed(path).into_owned())
+}
+
 impl Form {
     fn draft(&self, mac: &Mac) -> Draft {
         let set = self.drafts.get(&self.agent).cloned();
@@ -307,10 +312,9 @@ impl Form {
     }
 
     fn worktree(&self) -> bool {
-        self.selected.as_ref().is_some_and(|c| {
-            let key = (self.agent.clone(), c.path.clone());
-            c.git && self.worktrees.get(&key) == Some(&true)
-        })
+        self.selected
+            .as_ref()
+            .is_some_and(|c| c.git && self.worktrees.get(&at(&self.agent, &c.path)) == Some(&true))
     }
 
     /// What has the conversation picked at the Mac.
@@ -381,14 +385,20 @@ impl Form {
     }
 
     fn select(&mut self, candidate: Option<Candidate>) {
-        let path = |c: &Option<Candidate>| c.as_ref().map(|c| c.path.clone());
-        if path(&candidate) == path(&self.selected) {
-            return;
+        match (&candidate, &mut self.selected) {
+            (Some(to), Some(is)) if same(&to.path, &is.path) => {
+                // Written as the one in the list, which is ticked by it.
+                is.path.clone_from(&to.path);
+                return;
+            }
+            (None, None) => return,
+            _ => {}
         }
         if let Some(to) = &candidate {
             // What was picked in another directory can't be resumed here.
             let kept = self.again.take();
-            self.again = kept.filter(|a| a.agent == self.agent && a.candidate.path == to.path);
+            self.again =
+                kept.filter(|a| a.agent == self.agent && same(&a.candidate.path, &to.path));
             self.picked = self.again.as_ref().map(|a| a.past.clone());
         } else {
             self.picked = None;
@@ -425,7 +435,11 @@ impl Form {
     fn listed(&mut self, data: &Object) {
         for candidate in data.objects("candidates").filter_map(Candidate::of) {
             // A page may repeat one the list has, if the Mac's list changed in between.
-            if self.candidates.iter().all(|c| c.path != candidate.path) {
+            if self
+                .candidates
+                .iter()
+                .all(|c| !same(&c.path, &candidate.path))
+            {
                 self.candidates.push(candidate);
             }
         }
@@ -441,7 +455,8 @@ impl Form {
             return;
         }
         let path = again.candidate.path.clone();
-        let listed = self.candidates.iter().find(|c| c.path == path).cloned();
+        let listed = self.candidates.iter().find(|c| same(&c.path, &path));
+        let listed = listed.cloned();
         let candidate = listed.unwrap_or_else(|| {
             self.candidates.insert(0, again.candidate.clone());
             again.candidate.clone()
@@ -514,7 +529,7 @@ impl Form {
         };
         let agent = o.text("agent");
         self.worktrees
-            .insert((agent.clone(), candidate.path.clone()), o.on("worktree"));
+            .insert(at(&agent, &candidate.path), o.on("worktree"));
         self.drafts
             .insert(agent.clone(), Draft::begin(&agent, Choice::of(o)));
         if self.prompt.trim().is_empty() {
@@ -622,16 +637,16 @@ impl Host {
         match what {
             FormDo::Agent(agent) => form.move_to(agent),
             FormDo::Search(text) => {
-                if text != form.query {
+                if !same(&text, &form.query) {
                     form.query = text;
                     form.reloaded = None;
                     form.restart();
                 }
             }
             FormDo::Directory(path) => {
-                let candidate = form.candidates.iter().find(|c| c.path == path).cloned();
-                if candidate.is_some() {
-                    form.select(candidate);
+                let candidate = form.candidates.iter().find(|c| same(&c.path, &path));
+                if let Some(candidate) = candidate.cloned() {
+                    form.select(Some(candidate));
                 }
             }
             FormDo::Conversation(id) => {
@@ -640,8 +655,7 @@ impl Host {
             }
             FormDo::Worktree(on) => {
                 if let Some(c) = &form.selected {
-                    let key = (form.agent.clone(), c.path.clone());
-                    form.worktrees.insert(key, on);
+                    form.worktrees.insert(at(&form.agent, &c.path), on);
                 }
             }
             FormDo::Write(text) => form.prompt = text,
@@ -983,5 +997,49 @@ impl Host {
                 form.images.push(ImageDo::Forget(request.attachments()));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_directory_is_listed_and_picked_once_whichever_way_it_is_written() {
+        // As the Finder writes it, and as it may be typed.
+        let (finders, typed) = ("/src/カ\u{3099}イト\u{3099}", "/src/ガイド");
+        let object = |fields: Value| fields.as_object().unwrap().clone();
+        let mut form = Form {
+            agent: "claude".to_owned(),
+            ..Form::default()
+        };
+        let request = json!({"agent": "claude", "path": typed, "git": true, "worktree": true, "resume": "c1", "title": "Fix it"});
+        form.restore(&Request::of(request).unwrap(), Vec::new());
+        let listed = |path: &str| json!({"path": path, "git": true, "last_used": 1});
+        form.listed(&object(
+            json!({"candidates": [listed(finders), listed("/src/shop")]}),
+        ));
+        assert_eq!(form.candidates.len(), 2);
+        assert_eq!(form.selected.as_ref().map(|c| &*c.path), Some(finders));
+        assert!(form.picked.is_some(), "its conversation is picked with it");
+        assert!(form.worktree(), "what was chosen for it counts");
+        // A page may repeat one.
+        form.listed(&object(json!({"candidates": [listed(typed)]})));
+        assert_eq!(form.candidates.len(), 2);
+        // Picked again, it keeps the conversation.
+        form.select(Candidate::of(&object(listed(typed))));
+        assert!(form.picked.is_some());
+        assert_eq!(form.selected.as_ref().map(|c| &*c.path), Some(typed));
+        // The same words searched for again leave what is listed and picked.
+        form.query = typed.to_owned();
+        let mut host = Host {
+            form: Some(form),
+            ..Host::default()
+        };
+        let search = json!({"form": {"do": {"search": finders}}, "now": 1});
+        host.call(&search.to_string()).unwrap();
+        let form = host.form.unwrap();
+        assert_eq!(form.candidates.len(), 2);
+        assert!(form.selected.is_some());
     }
 }

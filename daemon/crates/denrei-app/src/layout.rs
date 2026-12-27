@@ -12,6 +12,7 @@ use std::ops::Range;
 use serde::Serialize;
 
 use crate::rows::{Kept, KeptKind};
+use crate::text::{Text, composed};
 
 /// Fewer tool calls aren't folded: their line would say no less than they do.
 const FOLD_FROM: usize = 3;
@@ -266,16 +267,19 @@ fn foldable(rows: &Rows, turn: Range<usize>) -> Option<Range<usize>> {
 /// Entries for rows that don't fold.
 fn group(rows: &Rows, span: Range<usize>) -> Vec<Entry> {
     let mut out = Vec::new();
-    let mut said: Option<(&_, &_)> = None;
+    let mut said: Option<(&Text, &String)> = None;
     for row in rows.range(span) {
         let now = match &row.kind {
             KeptKind::Notice { text, level } => Some((text, level)),
             _ => None,
         };
+        let again = said
+            .zip(now)
+            .is_some_and(|(was, now)| was.0.same(now.0) && was.1 == now.1);
         match (&row.kind, out.last_mut()) {
             (KeptKind::Tool { .. }, Some(Entry::Tools(tools))) => *tools += 1,
             (KeptKind::Tool { .. }, _) => out.push(Entry::Tools(1)),
-            (KeptKind::Notice { .. }, Some(Entry::Notice(times))) if now == said => *times += 1,
+            (KeptKind::Notice { .. }, Some(Entry::Notice(times))) if again => *times += 1,
             (KeptKind::Notice { .. }, _) => out.push(Entry::Notice(1)),
             _ => out.push(Entry::Row),
         }
@@ -312,7 +316,7 @@ fn fold(prefix: &str, rows: &Rows, span: Range<usize>) -> Entry {
         if let Some(edit) = edit {
             fold.added += edit.added;
             fold.removed += edit.removed;
-            files.insert(&edit.about);
+            files.insert(composed(&edit.about));
         }
     }
     fold.files = files.len();

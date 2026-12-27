@@ -21,7 +21,7 @@ use crate::rows::{Delivery, Failure, Files, Kind, NextStep, Row, Rows, Tool, Too
 use crate::settings::Choice;
 use crate::side::Side;
 use crate::tasks::{self, Task, Tasks};
-use crate::text::{MacText, Text, known, say, tr};
+use crate::text::{MacText, Text, has, known, same, say, tr};
 
 pub(crate) const CLAUDE_WORKTREES: &str = "/.claude/worktrees/";
 pub(crate) const CODEX_WORKTREES: &str = "/.codex/worktrees/";
@@ -40,6 +40,18 @@ pub(crate) struct Attempt {
     pub command: Option<PromptCommand>,
     pub command_id: String,
     pub sent_at: i64,
+}
+
+impl Attempt {
+    /// It is this instruction.
+    pub fn is(&self, text: &str, attachments: &[String], command: Option<&PromptCommand>) -> bool {
+        same(&self.text, text)
+            && self.attachments == attachments
+            && match (&self.command, command) {
+                (Some(one), Some(other)) => one.same(other),
+                (one, other) => one.is_none() && other.is_none(),
+            }
+    }
 }
 
 /// An instruction that hasn't reached the agent yet, shown at the end of the timeline.
@@ -349,11 +361,11 @@ impl Session {
     /// `title` is only the name of its directory, or of the repository its worktree is of.
     fn names_directory(&self, title: &str) -> bool {
         let cwd = self.summary.cwd();
-        title == self.directory()
-            || title == file_name(cwd)
+        same(title, &self.directory())
+            || same(title, file_name(cwd))
             || cwd
                 .split_once(CLAUDE_WORKTREES)
-                .is_some_and(|(repository, _)| title == file_name(repository))
+                .is_some_and(|(repository, _)| same(title, file_name(repository)))
     }
 
     // The turn
@@ -452,7 +464,7 @@ impl Session {
         let same = self
             .unanswered
             .iter()
-            .find(|a| a.text == text && a.attachments == attachments && a.command == command);
+            .find(|a| a.is(&text, &attachments, command.as_ref()));
         if let Some(same) = same {
             return same.clone();
         }
@@ -500,7 +512,10 @@ impl Session {
             return;
         };
         let was = self.left.remove(at);
-        if !gone || self.draft != was.draft || !self.images.unchanged_since(was.images.as_ref()) {
+        if !gone
+            || !same(&self.draft, &was.draft)
+            || !self.images.unchanged_since(was.images.as_ref())
+        {
             return;
         }
         self.draft.clear();
@@ -530,7 +545,7 @@ impl Session {
             );
         } else if !self.deliveries.of.contains_key(&command_id) && !self.rows.has(&command_id) {
             let again = self.resent.take();
-            let failures = again.filter(|(t, _)| *t == text).map_or(0, |(_, n)| n);
+            let failures = again.filter(|(t, _)| same(t, &text)).map_or(0, |(_, n)| n);
             self.pending.push(Arc::new(Pending {
                 command_id: command_id.clone(),
                 text: text.clone(),
@@ -666,7 +681,7 @@ impl Session {
         }
         // Still there as it was sent, when this comes before the answer to its sending: it stays.
         let left = sent.as_ref().is_some_and(|s| {
-            self.draft == s.draft && self.images.uploaded().eq(s.attachments.iter())
+            same(&self.draft, &s.draft) && self.images.uploaded().eq(s.attachments.iter())
         });
         if !left {
             if !self.draft.trim().is_empty() || !self.images.is_empty() {
@@ -724,11 +739,12 @@ impl Session {
             .sent
             .iter_mut()
             .rev()
-            .find(|c| c.name == name && c.args == args && c.state == SentState::Lost);
+            .find(|c| c.name == name && same(&c.args, &args) && c.state == SentState::Lost);
         if let Some(lost) = lost
             && now.saturating_sub(lost.at) < AGAIN
         {
-            lost.state = SentState::Sent;
+            // What went back into the composer went with it: what is there from now on is new.
+            (lost.state, lost.restored) = (SentState::Sent, None);
             return lost.id.clone();
         }
         let id = new_id();
@@ -777,7 +793,7 @@ impl Session {
         let now = self.draft.trim();
         if now.is_empty() {
             self.draft = command.written.clone();
-        } else if !command.args.is_empty() && !now.contains(&command.written) {
+        } else if !command.args.is_empty() && !has(now, &command.written) {
             self.append_to_draft(&command.written);
         } else {
             return;
@@ -795,9 +811,12 @@ impl Session {
         })?;
         let command = self.sent.remove(at);
         // Only as they were put there: what was written since is the user's.
-        if command.state == SentState::Lost && command.restored.as_ref() == Some(&self.draft) {
-            let rest = self.draft.strip_suffix(&command.written);
-            self.draft = rest.unwrap_or(&self.draft).trim().to_owned();
+        if command.state == SentState::Lost
+            && let Some(restored) = command.restored.as_ref()
+            && same(restored, &self.draft)
+        {
+            let rest = restored.strip_suffix(&command.written);
+            self.draft = rest.unwrap_or(restored).trim().to_owned();
         }
         Some(command)
     }
@@ -814,7 +833,7 @@ impl Session {
 
     /// Written for it before it was here.
     pub fn given(&mut self, text: &str, images: Vec<String>) {
-        if !text.is_empty() && self.draft.trim() != text {
+        if !text.is_empty() && !same(self.draft.trim(), text) {
             self.append_to_draft(text);
         }
         self.images.take(images);
@@ -822,7 +841,7 @@ impl Session {
 
     /// The copy it was asked for is there, with what the composer had: `draft` and `images`.
     pub fn copied(&mut self, draft: &str, images: Option<Uploaded>) {
-        if self.draft == draft {
+        if same(&self.draft, draft) {
             self.draft.clear();
         }
         if let Some(images) = images {
@@ -977,6 +996,7 @@ impl Session {
             }
             Body::User {
                 device,
+                mac,
                 command_id,
                 text,
                 attachments,
@@ -991,6 +1011,7 @@ impl Session {
                 let kind = Kind::User {
                     text,
                     device,
+                    mac,
                     attachments,
                 };
                 let mut row = Row::new(id, at, kind);
@@ -1014,7 +1035,7 @@ impl Session {
                     self.latest_reply = Some(Arc::new((id.clone(), markdown.clone())));
                 }
                 // Read from the transcript before Stop brought it as the reply: shown once.
-                let shown = self.rows.said(&markdown).filter(|_| last);
+                let shown = last.then(|| self.rows.said(&markdown)).flatten();
                 let kind = Kind::Assistant {
                     markdown,
                     last,
@@ -1149,7 +1170,7 @@ impl Session {
     }
 
     fn denied(&mut self, tool: &str) {
-        let Some(at) = self.running.iter().rposition(|c| c.name == tool) else {
+        let Some(at) = self.running.iter().rposition(|c| same(&c.name, tool)) else {
             return;
         };
         let call = self.running.remove(at);
@@ -1207,7 +1228,7 @@ impl Session {
             // Nothing reached the agent: the words go back into the composer, once.
             self.handed.retain(|h| h.id != command);
             self.dropped.add(command);
-            if !words.text.is_empty() && self.draft.trim() != words.text {
+            if !words.text.is_empty() && !same(self.draft.trim(), &words.text) {
                 self.append_to_draft(&words.text);
             }
         }
@@ -1262,6 +1283,7 @@ impl Session {
                     let kind = Kind::User {
                         text: prompt.text.clone(),
                         device: true,
+                        mac: false,
                         attachments: Vec::new(),
                     };
                     let mut row = Row::new(format!("failed-{command}"), at, kind);
@@ -1484,7 +1506,10 @@ pub(crate) fn home(cwd: &str) -> String {
 
 /// What a call is about: the Mac's summary, without the tool's name it starts with.
 pub(crate) fn about<'a>(name: &str, summary: &'a str) -> &'a str {
-    let Some(rest) = summary.strip_prefix(name) else {
+    let Some(rest) = summary
+        .strip_prefix(name)
+        .or_else(|| after_accented(name, summary))
+    else {
         return summary;
     };
     if rest.is_empty() {
@@ -1495,13 +1520,33 @@ pub(crate) fn about<'a>(name: &str, summary: &'a str) -> &'a str {
         .unwrap_or(summary)
 }
 
+/// What of `summary` comes after `name`, which has its accents written the other way there.
+fn after_accented<'a>(name: &str, summary: &'a str) -> Option<&'a str> {
+    if summary.is_ascii() {
+        return None;
+    }
+    let ends = summary.match_indices([' ', ':']).map(|(i, _)| i);
+    // No text is more than three times as long written the other way.
+    ends.chain([summary.len()])
+        .take_while(|&i| i <= 3 * name.len())
+        .find(|&i| same(&summary[..i], name))
+        .map(|i| &summary[i..])
+}
+
 /// `path` relative to `cwd`, when it is cleanly under it.
 fn relative<'a>(path: &'a str, cwd: &str) -> Option<&'a str> {
     let base = cwd.trim_end_matches('/');
     if !base.starts_with('/') {
         return None;
     }
-    let rest = path.strip_prefix(base)?.strip_prefix('/')?;
+    let mut rest = path;
+    for part in base.split('/') {
+        let (its, below) = rest.split_once('/')?;
+        if !same(its, part) {
+            return None;
+        }
+        rest = below;
+    }
     let clean = rest.split('/').all(|part| !matches!(part, "" | "." | ".."));
     clean.then_some(rest)
 }
@@ -1619,4 +1664,197 @@ fn next_step(text: &MacText) -> Option<NextStep> {
     };
     let hint = text.detail.as_ref()?.some("hint").map(str::to_owned);
     Some(NextStep { title, next, hint })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::Host;
+
+    /// The same text: as it is typed, and as the Finder writes it.
+    const TYPED: &str = "caf\u{e9} ガイド";
+    const APART: &str = "cafe\u{301} カ\u{3099}イト\u{3099}";
+
+    /// Session `a` of a Mac that is connected.
+    struct App {
+        host: Host,
+        draft: Option<String>,
+        /// How many rows its timeline has.
+        rows: usize,
+        /// What the last change of its timeline put there.
+        entries: Value,
+    }
+
+    impl App {
+        fn new() -> Self {
+            let mut app = Self {
+                host: Host::default(),
+                draft: None,
+                rows: 0,
+                entries: Value::Null,
+            };
+            app.said(json!({"t": "welcome", "host": {}, "sessions": [{
+                "id": "a", "agent": "claude", "cwd": "/src/shop", "surface": "launched", "rc": true, "status": "active", "turn": "idle",
+            }]}));
+            app.said(json!({"t": "caught_up"}));
+            app
+        }
+
+        fn call(&mut self, mut call: Value) -> Value {
+            call["now"] = 1.into();
+            let answer = self.host.call(&call.to_string()).unwrap();
+            let mut answer: Value = serde_json::from_slice(&answer).unwrap();
+            for change in answer["changes"].as_array().unwrap() {
+                if let Some(draft) = change["set"].get("draft") {
+                    self.draft = draft.as_str().map(str::to_owned);
+                }
+                for row in change["rows"].as_array().into_iter().flatten() {
+                    self.rows += usize::from(row.get("add").is_some());
+                    self.rows -= usize::from(row.get("remove").is_some());
+                }
+                if let Some(entries) = change.pointer("/layout/0/then") {
+                    self.entries = entries.clone();
+                }
+            }
+            answer["answer"].take()
+        }
+
+        fn said(&mut self, message: Value) {
+            self.call(json!({"message": message}));
+        }
+
+        fn does(&mut self, what: Value) -> Value {
+            self.call(json!({"s": "a", "do": what}))
+        }
+
+        fn write(&mut self, text: &str) {
+            self.does(json!({"write": {"text": text}}));
+            self.draft = Some(text.to_owned());
+        }
+
+        fn command(&mut self) -> Value {
+            self.does(json!({"sending": {"name": "context", "args": TYPED}}))
+        }
+
+        fn over(&mut self, command: &Value) {
+            self.said(json!({
+                "t": "event", "s": "a", "seq": 1, "at": 1, "kind": "command.output", "name": "context", "text": "out", "command_id": command,
+            }));
+        }
+    }
+
+    #[test]
+    fn what_is_written_after_a_command_went_again_stays() {
+        let mut app = App::new();
+        let words = format!("/context {TYPED}");
+        app.write(&words);
+        let id = app.command();
+        let lost = json!({"command_failed": {"id": id, "refused": false}});
+        app.does(lost.clone());
+        assert_eq!(app.draft.as_deref(), Some(&*words), "it is back");
+        assert_eq!(app.command(), id);
+        // Typed anew before the answer is given up.
+        app.write(&words);
+        app.does(lost);
+        app.over(&id);
+        assert_eq!(app.draft.as_deref(), Some(&*words));
+    }
+
+    #[test]
+    fn words_that_went_back_go_once_it_ran_whichever_way_they_are_written() {
+        let mut app = App::new();
+        app.write(&format!("/context {TYPED}"));
+        let id = app.command();
+        app.does(json!({"command_failed": {"id": id, "refused": false}}));
+        app.write(&format!("/context {APART}"));
+        app.over(&id);
+        assert_eq!(app.draft.as_deref().unwrap_or_default(), "");
+    }
+
+    #[test]
+    fn words_the_mac_has_leave_the_composer_whichever_way_they_are_written() {
+        let mut app = App::new();
+        app.write(TYPED);
+        let sent = app.does(json!({"attempt": {"text": TYPED, "attachments": []}}));
+        app.does(json!({"handed_over": {"id": sent["command_id"], "text": TYPED, "attachments": [], "draft": TYPED}}));
+        app.does(json!({"unanswered": {"id": sent["command_id"], "draft": TYPED}}));
+        app.write(APART);
+        app.said(json!({
+            "t": "event", "s": "a", "seq": 1, "at": 1, "kind": "prompt.state", "command_id": sent["command_id"], "state": "delivered",
+        }));
+        assert_eq!(app.draft.as_deref().unwrap_or_default(), "");
+    }
+
+    #[test]
+    fn a_reply_read_before_it_was_said_is_shown_once_whichever_way_it_is_written() {
+        let mut app = App::new();
+        let mut says = |seq: i64, last: bool, text: &str| {
+            app.said(json!({
+                "t": "event", "s": "a", "seq": seq, "at": seq, "kind": "message.assistant", "final": last, "markdown": text,
+            }));
+            app.rows
+        };
+        assert_eq!(says(1, false, APART), 1);
+        assert_eq!(says(2, true, TYPED), 1);
+        assert_eq!(says(3, true, "cafe"), 2);
+    }
+
+    #[test]
+    fn a_notice_said_again_is_one_whichever_way_it_is_written() {
+        let mut app = App::new();
+        let mut says = |seq: i64, code: &str, text: &str| {
+            app.said(json!({
+                "t": "event", "s": "a", "seq": seq, "at": seq, "kind": "notice", "code": code, "level": "info", "text": text,
+            }));
+            (app.rows, app.entries.clone())
+        };
+        assert_eq!(says(1, "said", TYPED), (1, json!([{"notice": 1}])));
+        assert_eq!(says(2, "said", APART), (2, json!([{"notice": 2}])));
+        // This one takes the place of the last.
+        assert_eq!(says(3, "launch.settings_changed", TYPED).0, 2);
+    }
+
+    #[test]
+    fn what_a_call_is_about_is_without_the_tools_name() {
+        for (summary, says) in [
+            (TYPED.to_owned(), ""),
+            (APART.to_owned(), ""),
+            (format!("{TYPED}: a b.md"), "a b.md"),
+            (format!("{APART}: a b.md"), "a b.md"),
+            (format!("{APART} a: b.md"), "a: b.md"),
+            (format!("{APART}s a"), &*format!("{APART}s a")),
+        ] {
+            assert_eq!(about(TYPED, &summary), says, "{summary}");
+        }
+        assert_eq!(about("Read", "Reader a"), "Reader a");
+        assert_eq!(
+            about("K", "\u{212a}: a"),
+            "a",
+            "a letter with a sign of its own"
+        );
+    }
+
+    #[test]
+    fn a_path_is_shown_from_the_directory_it_is_under() {
+        // As the Finder names a folder, and as an agent may write it.
+        let (finders, written) = (
+            "/Users/me/カ\u{3099}イト\u{3099}",
+            "/Users/me/ガイド/a/b.md",
+        );
+        assert_eq!(relative(written, finders), Some("a/b.md"));
+        assert_eq!(relative("/src/shop/a.md", "/src/shop/"), Some("a.md"));
+        for path in [
+            "/src/shop",
+            "/src/shop/",
+            "/src/shops/a",
+            "/src/shop/../a",
+            "src/shop/a",
+        ] {
+            assert_eq!(relative(path, "/src/shop"), None, "{path}");
+        }
+        assert_eq!(relative("/a", "/"), None);
+        assert_eq!(relative("/a", ""), None);
+    }
 }

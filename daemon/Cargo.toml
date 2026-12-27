@@ -14,6 +14,8 @@ aes-gcm = "0.10"
 data-encoding = "2"
 hkdf = "0.12"
 hmac = "0.12"
+# Texts compared whichever way their accents are written.
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 hpke = { version = "0.12", default-features = false, features = ["p256", "alloc"] }
 p256 = { version = "0.13", features = ["ecdsa", "ecdh", "pkcs8", "pem"] }
 rand_core = { version = "0.6", features = ["getrandom"] }

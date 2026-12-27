@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::may::Mac;
 use crate::session::{CLAUDE_WORKTREES, CODEX_WORKTREES, Title, file_name, home};
-use crate::text::{Text, say, tr};
+use crate::text::{Text, same, say, tr};
 use crate::{Host, Shown};
 
 /// How much of a long title is compared: the apps show no more of it.
@@ -143,10 +143,10 @@ impl<'a> Found<'a> {
 
     /// Reads the same, but for the worktree of the same repository it is in.
     fn twin_of(&self, other: &Self) -> bool {
-        self.path != other.path
+        !same(self.path, other.path)
             && self.agent == other.agent
-            && self.title() == other.title()
-            && home(self.path) == home(other.path)
+            && same(self.title(), other.title())
+            && same(&home(self.path), &home(other.path))
     }
 }
 
@@ -244,9 +244,16 @@ fn places(paths: &BTreeSet<String>) -> BTreeMap<String, String> {
     let place = |path: &String, mine: &[&str]| {
         let told = |n: &usize| {
             let end = &mine[mine.len() - n..];
+            let ends = |its: &[&str]| {
+                its.len() >= *n
+                    && end
+                        .iter()
+                        .zip(&its[its.len() - n..])
+                        .all(|(a, b)| same(a, b))
+            };
             !parts
                 .iter()
-                .any(|(other, its)| *other != path && its.ends_with(end))
+                .any(|(other, its)| !same(other, path) && ends(its))
         };
         match (1..mine.len()).find(told) {
             Some(n) => mine[mine.len() - n..].join("/"),
@@ -285,6 +292,16 @@ mod tests {
         let said: Vec<_> = paths.iter().map(|path| &*places[*path]).collect();
         // One whose whole path is needed is written as a path.
         assert_eq!(said, ["/src/shop", "me/shop", "notes", "/shop", "/"]);
+        let deep = ["/Users/me/a/x/api", "/Users/me/b/x/api"].map(str::to_owned);
+        assert!(
+            super::places(&deep.into())
+                .into_values()
+                .eq(["a/x/api", "b/x/api"])
+        );
+        // A folder made in the Finder has the marks of its letters as characters of their own.
+        let marks = ["/Users/me/a/カ\u{3099}イト\u{3099}", "/Users/me/b/ガイド"].map(str::to_owned);
+        let said = super::places(&marks.into()).into_values();
+        assert!(said.eq(["a/カ\u{3099}イト\u{3099}", "b/ガイド"]));
         assert_eq!(short("/Users/me"), "~");
         assert_eq!(short("/Users//x"), "/Users//x");
         assert_eq!(short("/Users/me/x"), "~/x");
