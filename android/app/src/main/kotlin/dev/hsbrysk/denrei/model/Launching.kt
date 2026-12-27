@@ -10,7 +10,6 @@ import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 
 // Launching and resuming sessions from this device (docs/spec/05-protocol.md#launching).
@@ -103,10 +102,12 @@ data class SettledLaunch(
 }
 
 /** A host-wide notice: about a launch with no session. */
-data class HostNotice(val id: Long, val level: String, val text: String, val launch: String?) {
+data class HostNotice(val id: Long, val level: String, private val said: JsonElement?, val launch: String?) {
+    val text: String get() = said.said()
+
     companion object {
         /** As the core gives it. */
-        fun of(o: JsonObject) = HostNotice(o.long("id") ?: 0, o.str("level").orEmpty(), o["text"].said(), o.str("launch"))
+        fun of(o: JsonObject) = HostNotice(o.long("id") ?: 0, o.str("level").orEmpty(), o["text"], o.str("launch"))
     }
 }
 
@@ -121,9 +122,11 @@ data class PastConversation(
     val atMac: Boolean,
     /** With [atMac]: what has it there. Null from a Mac that doesn't say. */
     val mac: AtMac?,
-    /** Where it is in use. */
-    val says: String?,
+    private val use: JsonElement?,
 ) {
+    /** Where it is in use. */
+    val says: String? get() = use.saidIfAny()
+
     enum class Day { TODAY, YESTERDAY, EARLIER }
 
     fun day(today: LocalDate = LocalDate.now(), zone: ZoneId = ZoneId.systemDefault()): Day {
@@ -139,7 +142,7 @@ data class PastConversation(
         /** As the core gives it. */
         fun of(o: JsonObject) = PastConversation(
             o.str("id").orEmpty(), o.str("title"), o.long("updated"), o.isOn("available"), o.isOn("at_mac"), AtMac.of(o.obj("mac")),
-            o["says"]?.takeIf { it !is JsonNull }?.said(),
+            o["says"],
         )
     }
 }
@@ -149,12 +152,14 @@ data class PastList(
     val list: List<PastConversation> = emptyList(),
     val more: Boolean = false,
     val loading: Boolean = false,
-    val error: String? = null,
+    private val failure: JsonElement? = null,
 ) {
+    val error: String? get() = failure.saidIfAny()
+
     companion object {
         /** As the core gives it. */
         fun of(o: JsonObject) =
-            PastList(o.objects("list").map(PastConversation::of), o.isOn("more"), o.isOn("loading"), o["error"]?.takeIf { it !is JsonNull }?.said())
+            PastList(o.objects("list").map(PastConversation::of), o.isOn("more"), o.isOn("loading"), o["error"])
     }
 }
 
@@ -172,8 +177,8 @@ class CopyInProgress(private val did: (String, Array<out Pair<String, Any?>>) ->
     /** The launch of the copy that is there: its screen opens in place of this one's. */
     var opened by mutableStateOf<String?>(null)
         private set
-    var error by mutableStateOf<String?>(null)
-        private set
+    private var failure by mutableStateOf<JsonElement?>(null)
+    val error: String? get() = failure.saidIfAny()
 
     private fun tell(what: String, vararg fields: Pair<String, Any?>) = did(what, fields)
 
@@ -210,7 +215,7 @@ class CopyInProgress(private val did: (String, Array<out Pair<String, Any?>>) ->
     internal fun set(o: JsonObject) {
         starting = o.isOn("starting")
         opened = o.str("opened")
-        error = o["error"]?.takeIf { it !is JsonNull }?.said()
+        failure = o["error"]
     }
 }
 

@@ -208,7 +208,7 @@ fun UserBubble(
             // Its images aren't kept here: those are added again in the composer.
             if (failure.resendable) SmallButton(tr("Send Again"), canResend, onClick = resend)
         }
-        if (why && failure.reason != null) Told(tr("Not delivered"), failure.reason) { why = false }
+        failure.reason?.takeIf { why }?.let { Told(tr("Not delivered"), it) { why = false } }
     }
 }
 

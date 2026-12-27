@@ -488,8 +488,7 @@ data class ApprovalRequest(
     val tool: String,
     val summary: String,
     val input: JsonElement,
-    /** What Allow for this session adds, a line each; masking may have changed it. */
-    val sessionRules: List<String>,
+    private val rules: List<JsonElement>,
     val sessionRulesPartial: Boolean,
     /** All of that is known exactly. */
     val sessionRulesKnown: Boolean,
@@ -507,6 +506,9 @@ data class ApprovalRequest(
     /** What is shown of it is all that was sent. */
     val exact: Boolean,
 ) {
+    /** What Allow for this session adds, a line each; masking may have changed it. */
+    val sessionRules: List<String> get() = rules.map { it.said() }
+
     companion object {
         /** As the core gives it. */
         fun of(o: JsonObject) = ApprovalRequest(
@@ -514,7 +516,7 @@ data class ApprovalRequest(
             tool = o.str("tool").orEmpty(),
             summary = o.str("summary").orEmpty(),
             input = o.asSent("input") ?: JsonNull,
-            sessionRules = o.list("session_rules").orEmpty().map { it.said() },
+            rules = o.list("session_rules").orEmpty(),
             sessionRulesPartial = o.isOn("session_rules_partial"),
             sessionRulesKnown = o.isOn("session_rules_known"),
             sessionExact = o.isOn("session_exact"),

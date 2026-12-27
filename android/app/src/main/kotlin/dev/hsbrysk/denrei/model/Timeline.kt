@@ -38,16 +38,16 @@ data class TimelineItem(
                 user != null -> User(user.str("text").orEmpty(), user.isOn("device"), user.objects("attachments").mapNotNull(Attachment::of))
                 reply != null -> Assistant(reply.str("markdown").orEmpty(), reply.isOn("final"))
                 tool != null -> Tool(
-                    tool.str("id"), tool["name"].said(), tool.str("summary").orEmpty(), tool.asSent("input") ?: JsonNull,
+                    tool.str("id"), tool["name"], tool.str("summary").orEmpty(), tool.asSent("input") ?: JsonNull,
                     tool.str("diff"), tool.obj("diff_detail"),
                 ).ended(tool)
-                notice != null -> Notice(notice["text"].said(), notice.str("level").orEmpty())
+                notice != null -> Notice(notice["text"], notice.str("level").orEmpty())
                 else -> Output(output.str("name").orEmpty(), output.str("text").orEmpty(), output.str("title"), output.str("format"))
             }
             return TimelineItem(
                 o.str("id").orEmpty(), o.long("at") ?: 0, kind, o.str("command_id"), PromptCommand.of(o.obj("command")),
                 files = reply?.obj("files")?.let { ReplyFiles.of(session, it.long("seq") ?: 0, it.objects("files").mapNotNull(NamedFile::of)) },
-                next = notice?.obj("next")?.let { NextStep(it["title"].said(), it["next"].said(), it.str("hint")) },
+                next = notice?.obj("next")?.let { NextStep(it["title"], it["next"], it.str("hint")) },
             ).fared(o)
         }
     }
@@ -60,7 +60,7 @@ data class TimelineItem(
 
     data class Tool(
         val id: String?,
-        val name: String,
+        private val named: JsonElement?,
         val summary: String,
         val input: JsonElement = JsonNull,
         val diff: String? = null,
@@ -75,6 +75,7 @@ data class TimelineItem(
         /** It doesn't run any more, and nothing tells how it went ([ok] is null). */
         val untold: Boolean = false,
     ) : Kind {
+        val name: String get() = named.said()
         val running get() = ok == null && !untold
 
         /** ...as the core says it went, or that it runs. */
@@ -89,6 +90,7 @@ data class TimelineItem(
         /** What the call is about: the Mac's summary, without the tool's name it starts with. */
         val about: String
             get() {
+                val name = name
                 if (!summary.startsWith(name)) return summary
                 val rest = summary.drop(name.length)
                 return when {
@@ -115,14 +117,19 @@ data class TimelineItem(
         }
     }
 
-    data class Notice(val text: String, val level: String) : Kind
+    data class Notice(private val said: JsonElement?, val level: String) : Kind {
+        val text: String get() = said.said()
+    }
 
     /** What a command the Mac's denrei ran said, with the question it answers. */
     data class Output(val name: String, val text: String, val title: String?, val format: String?) : Kind
 }
 
 /** A notice with a short title, what to do next, and the command for it. */
-data class NextStep(val title: String, val next: String, val hint: String?)
+data class NextStep(private val titled: JsonElement?, private val then: JsonElement?, val hint: String?) {
+    val title: String get() = titled.said()
+    val next: String get() = then.said()
+}
 
 /** How far an instruction sent from a device got, as its `prompt.state` events say. */
 sealed interface Delivery {
@@ -185,12 +192,13 @@ data class PendingPrompt(
 }
 
 /** An instruction the Mac refused or discarded after it was handed over: its row says why. */
-data class FailedPrompt(val reason: String?, val count: Int, val images: Int, val partial: Boolean) {
+data class FailedPrompt(private val why: JsonElement?, val count: Int, val images: Int, val partial: Boolean) {
+    val reason: String? get() = why.saidIfAny()
     val resendable get() = images == 0 && !partial
 
     companion object {
         fun of(o: JsonObject) =
-            FailedPrompt(o.obj("reason")?.said() ?: o.str("reason"), o.int("count") ?: 1, o.int("images") ?: 0, o.isOn("partial"))
+            FailedPrompt(o["reason"], o.int("count") ?: 1, o.int("images") ?: 0, o.isOn("partial"))
     }
 }
 

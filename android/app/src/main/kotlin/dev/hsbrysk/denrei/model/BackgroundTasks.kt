@@ -17,6 +17,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /** What the agent runs beside its turn, or did, or scheduled: an entry of `tasks.list`. */
 data class SessionTask(
@@ -212,7 +213,7 @@ data class SubagentLog(val items: List<Item> = emptyList(), private val more: Bo
                     // The last thing it said is its final reply.
                     is Said -> TimelineItem.Assistant(c.text, item == items.last())
                     is Tool -> TimelineItem.Tool(
-                        item.id, c.name, c.summary, c.input, c.diff, c.diffDetail, c.ok, c.excerpt, untold = c.ok == null && !c.open,
+                        item.id, JsonPrimitive(c.name), c.summary, c.input, c.diff, c.diffDetail, c.ok, c.excerpt, untold = c.ok == null && !c.open,
                     )
                 }
                 rows += TimelineItem(item.id, item.at ?: 0, kind)

@@ -48,6 +48,7 @@ import dev.hsbrysk.denrei.model.strings
 import dev.hsbrysk.denrei.model.text
 import dev.hsbrysk.denrei.model.userText
 import java.io.File
+import java.util.Locale
 import kotlin.math.abs
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -62,6 +63,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 
@@ -82,8 +84,7 @@ class ScenarioTest {
     @Test
     fun `every scenario shows what it has to`() {
         val out = System.getenv("DENREI_SCENARIOS_OUT")?.let(::File)
-        val scenarios = File(System.getProperty("denrei.scenarios")!!).listFiles().orEmpty()
-            .filter { it.name.endsWith(".json") && !it.name.endsWith(".expected.json") }.sorted()
+        val scenarios = scenarios()
         assertTrue(scenarios.isNotEmpty())
         val wrong = scenarios.flatMap { file ->
             val name = file.name.removeSuffix(".json")
@@ -107,6 +108,31 @@ class ScenarioTest {
         }
         assertEquals(wrong.joinToString("\n"), 0, wrong.size)
     }
+
+    @Test
+    fun `what is shown follows the language of the app`() {
+        // Not on random ones, which are only played to compare what came out.
+        assumeTrue(System.getenv("DENREI_SCENARIOS_OUT") == null)
+        // Why a request came to nothing is put in words when it does (`Errors.kt`), and stays so: those texts
+        // aren't compared, nor the scenario that is about them.
+        val once = setOf("form alert", "form load_error", "form reloaded", "resume alert")
+        val wrong = scenarios().filter { it.name != "asking.json" }.flatMap { file ->
+            val text = file.readText()
+            Strings.use(Locale.JAPANESE)
+            val japanese = ScenarioRun(text).run()
+            Strings.use(Locale.ENGLISH)
+            val changed = ScenarioRun(text).run(reading = Locale.JAPANESE)
+            japanese.indices.flatMap { at ->
+                japanese[at].keys.union(changed[at].keys).filter { !it.startsWith("answer ") && it !in once }
+                    .filter { japanese[at][it] != changed[at][it] }
+                    .map { "${file.name}, step ${at + 1}, $it:\n  expected ${japanese[at][it]}\n  got      ${changed[at][it]}" }
+            }
+        }
+        assertEquals(wrong.joinToString("\n"), 0, wrong.size)
+    }
+
+    private fun scenarios() = File(System.getProperty("denrei.scenarios")!!).listFiles().orEmpty()
+        .filter { it.name.endsWith(".json") && !it.name.endsWith(".expected.json") }.sorted()
 }
 
 /** Numbers as one kind, so that 1.0 is 1. */
@@ -204,13 +230,20 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
     var taken = 0L
         private set
 
-    fun run(): List<JsonObject> {
+    /** With [reading], the app's language changes to that whenever what is shown is read, and back after it. */
+    fun run(reading: Locale? = null): List<JsonObject> {
         val steps = scenario.list("steps") ?: error("no steps")
         return steps.mapIndexedNotNull { n, step ->
             val began = System.nanoTime()
             take(filled(step) as JsonObject)
             taken += System.nanoTime() - began
-            if ((n + 1) % every == 0 || n == steps.lastIndex) JsonObject(changes()) else null
+            if ((n + 1) % every != 0 && n != steps.lastIndex) return@mapIndexedNotNull null
+            if (reading == null) return@mapIndexedNotNull JsonObject(changes())
+            // Read before it changes, too: what was made for one language isn't kept for the other.
+            seen()
+            val before = Strings.locale
+            Strings.use(reading)
+            JsonObject(changes()).also { Strings.use(before) }
         }
     }
 
@@ -745,8 +778,8 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
             // What the draft names, and what the palette lists while a name is typed.
             "typing" to m.typed?.query,
             "suggests" to texts(
-                m.typed?.sections.orEmpty().flatMap { (title, commands) ->
-                    commands.map { "$title: ${it.written}${it.tag?.let { tag -> " [$tag]" }.orEmpty()} ${it.about}" }
+                m.typed?.sections.orEmpty().flatMap { section ->
+                    section.commands.map { "${section.title}: ${it.written}${it.tag?.let { tag -> " [$tag]" }.orEmpty()} ${it.about}" }
                 },
             ),
             "names" to m.typed?.let { typed ->

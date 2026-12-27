@@ -16,7 +16,7 @@ data class MacText(val english: String, val detail: JsonObject? = null) {
     val code: String? get() = detail?.str("code")
 
     /** In the app's language, if this version knows its code. */
-    val localized: String? get() = detail?.let(SessionCore::text)?.takeIf { it !is JsonNull }?.said()
+    val localized: String? get() = detail?.let(SessionCore::text).saidIfAny()
 
     val userText: String get() = localized ?: english
 
@@ -29,9 +29,16 @@ data class MacText(val english: String, val detail: JsonObject? = null) {
     }
 }
 
-/** A text the core gives: as it is, or one of the app's own by its key, with what fills it. */
+/**
+ * A text the core gives: as it is, or one of the app's own by its key, with what fills it. It is in
+ * the language the app has then, which can change while the app runs: what is kept is the text as
+ * the core gave it, and this is asked when it is shown.
+ */
 fun JsonElement?.said(): String = when (this) {
     is JsonObject -> tr(str("key").orEmpty(), *list("with").orEmpty().map<_, Any> { it.number ?: it.said() }.toTypedArray())
     is JsonArray -> joinToString(" · ") { it.said() }
     else -> text.orEmpty()
 }
+
+/** ...or null when it gives none. */
+fun JsonElement?.saidIfAny(): String? = if (this == null || this is JsonNull) null else said()

@@ -31,12 +31,12 @@ class LaunchForm internal constructor(private val host: HostConnection, private 
         private set
     var loading by mutableStateOf(false)
         private set
-    var loadError by mutableStateOf<String?>(null)
-        private set
+    private var notLoaded by mutableStateOf<JsonElement?>(null)
+    val loadError: String? get() = notLoaded.saidIfAny()
+    private var loadedAgain by mutableStateOf<JsonElement?>(null)
 
     /** The Mac's list changed under the cursor, so it was loaded again from the start. */
-    var reloaded by mutableStateOf<String?>(null)
-        private set
+    val reloaded: String? get() = loadedAgain.saidIfAny()
 
     /** Another list is to be loaded whenever this is another. */
     var generation by mutableStateOf(0L)
@@ -83,8 +83,8 @@ class LaunchForm internal constructor(private val host: HostConnection, private 
     /** What the conversation picked does at the Mac, while what becomes of that is asked. */
     var asking by mutableStateOf<AtMac?>(null)
         private set
-    var error by mutableStateOf<String?>(null)
-        private set
+    private var failure by mutableStateOf<JsonElement?>(null)
+    val error: String? get() = failure.saidIfAny()
 
     /** The launch the Mac took: its screen opens in place of the form. */
     var launched by mutableStateOf<String?>(null)
@@ -264,15 +264,14 @@ class LaunchForm internal constructor(private val host: HostConnection, private 
 
     private fun set(field: String, value: JsonElement) {
         val o = value as? JsonObject
-        val said = value.takeIf { it !is JsonNull }
         when (field) {
             "agent" -> agent = value.text.orEmpty()
             "query" -> query = value.text.orEmpty()
             "candidates" -> candidates = (value as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.let(LaunchCandidate::of) }
             "more" -> more = value.isTrue
             "loading" -> loading = value.isTrue
-            "load_error" -> loadError = said?.said()
-            "reloaded" -> reloaded = said?.said()
+            "load_error" -> notLoaded = value
+            "reloaded" -> loadedAgain = value
             "generation" -> generation = value.number ?: 0
             "selected" -> selected = o?.let(LaunchCandidate::of)
             "worktree" -> worktree = value.isTrue
@@ -287,7 +286,7 @@ class LaunchForm internal constructor(private val host: HostConnection, private 
             "editing" -> editing = value.isTrue
             "launching" -> launching = value.isTrue
             "asking" -> asking = AtMac.of(o)
-            "error" -> error = said?.said()
+            "error" -> failure = value
             "launched" -> launched = value.text
         }
     }

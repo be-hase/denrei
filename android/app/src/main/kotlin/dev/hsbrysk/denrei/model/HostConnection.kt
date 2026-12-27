@@ -32,7 +32,9 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
         data object Online : State
 
         /** Waiting to try again, with the reason. */
-        data class Failed(val why: String) : State
+        class Failed(private val say: () -> String) : State {
+            val why: String get() = say()
+        }
     }
 
     val id: String = record.str("id")!!
@@ -235,7 +237,7 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
         state = when (o.str("state")) {
             "online" -> State.Online
             "connecting" -> State.Connecting
-            "failed" -> State.Failed(error?.let(::explain).orEmpty())
+            "failed" -> State.Failed { error?.let(::explain).orEmpty() }
             else -> State.Offline
         }
         knows()

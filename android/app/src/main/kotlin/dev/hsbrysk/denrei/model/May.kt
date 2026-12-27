@@ -1,6 +1,6 @@
 package dev.hsbrysk.denrei.model
 
-import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
 /** What a device may do with a session, and what the user is told of that, as the core says. */
@@ -26,21 +26,19 @@ data class May(
     val staysAtMac: Boolean = false,
     /** Ending it stops or loses something, or it goes on at the Mac: it asks first. */
     val endAsks: Boolean = false,
-    val endSays: String = "",
+    private val ending: List<JsonElement> = emptyList(),
     /** It is attached at the Mac (denrei for Mac 0.1.4 and older): a device disconnects it instead. */
     val disconnect: Boolean = false,
-    val disconnectSays: String = "",
+    private val disconnecting: JsonElement? = null,
     /** It is in Ended, and End doesn't apply to it. */
     val resume: Boolean = false,
-    /** For one in Ended, in place of what it does. */
-    val endedSays: String? = null,
+    private val ended: JsonElement? = null,
 
     /** It has settings to change. */
     val settings: Boolean = false,
     /** It takes them in place, during a turn too: Claude Code that the Mac's denrei runs. */
     val settingsAnytime: Boolean = false,
-    /** Why they can't be changed now. */
-    val settingsBlocked: String? = null,
+    private val blocked: JsonElement? = null,
 
     /** The command that opens its conversation in a terminal at the Mac. */
     val command: String? = null,
@@ -49,6 +47,15 @@ data class May(
     val freshPath: String = "",
     val freshWorktree: Boolean = false,
 ) {
+    val endSays: String get() = ending.joinToString("\n") { it.said() }
+    val disconnectSays: String get() = disconnecting.said()
+
+    /** For one in Ended, in place of what it does. */
+    val endedSays: String? get() = ended.saidIfAny()
+
+    /** Why its settings can't be changed now. */
+    val settingsBlocked: String? get() = blocked.saidIfAny()
+
     /** How [command] opens the conversation at the Mac. */
     enum class Opening {
         /** It goes on there. */
@@ -63,7 +70,6 @@ data class May(
 
     companion object {
         fun of(o: JsonObject): May {
-            fun said(key: String) = o[key]?.takeIf { it !is JsonNull }?.said()
             val fresh = o.obj("fresh")
             return May(
                 conversation = o.str("conversation"),
@@ -76,14 +82,14 @@ data class May(
                 stopFailed = o.isOn("stop_failed"),
                 staysAtMac = o.isOn("stays_at_mac"),
                 endAsks = o.isOn("end_asks"),
-                endSays = o.list("end_says").orEmpty().joinToString("\n") { it.said() },
+                ending = o.list("end_says").orEmpty(),
                 disconnect = o.isOn("disconnect"),
-                disconnectSays = o["disconnect_says"].said(),
+                disconnecting = o["disconnect_says"],
                 resume = o.isOn("resume"),
-                endedSays = said("ended_says"),
+                ended = o["ended_says"],
                 settings = o.isOn("settings"),
                 settingsAnytime = o.isOn("settings_anytime"),
-                settingsBlocked = said("settings_blocked"),
+                blocked = o["settings_blocked"],
                 command = o.str("command"),
                 opening = Opening.valueOf(o.str("opening")!!.uppercase()),
                 freshPath = fresh?.str("path").orEmpty(),

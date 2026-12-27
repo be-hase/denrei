@@ -61,9 +61,12 @@ data class AgentModel(
 internal val List<AgentModel>.json get() = JsonArray(map { it.json })
 
 /** One of a picker's rows. Without an [id] it is the default. */
-data class Pick(val id: String?, val name: String, val about: String?) {
+data class Pick(val id: String?, private val named: JsonElement?, private val described: JsonElement?) {
+    val name: String get() = named.said()
+    val about: String? get() = described.saidIfAny()
+
     companion object {
-        fun of(o: JsonObject) = Pick(o.str("id"), o["name"].said(), o["about"]?.said())
+        fun of(o: JsonObject) = Pick(o.str("id"), o["name"], o["about"])
     }
 }
 
@@ -92,7 +95,7 @@ fun modelLabel(
         "label", "agent" to agent, "settings" to settings.json, "replying" to replying, "running" to running, "at_mac" to atMac,
         "catalog" to catalog.json,
     ) as JsonObject
-    return said["name"].said() to said["effort"]?.takeIf { it !is JsonNull }?.said()
+    return said["name"].said() to said["effort"].saidIfAny()
 }
 
 /** The settings of a launch, or of a launched session, as a form has them. Changes make a copy. */
@@ -219,8 +222,10 @@ data class SettingsDraft(
         /** Codex can't take the session back to its default model or effort, and the Mac doesn't say what they are. */
         val noWayBack = o.isOn("no_way_back")
 
+        private val wrong = o["problem"]
+
         /** What is wrong with the model typed in. */
-        val problem = o["problem"]?.takeIf { it !is JsonNull }?.said()
+        val problem: String? get() = wrong.saidIfAny()
 
         /** What is sent; null while it can't be. */
         val settings = o.obj("settings")?.let(LaunchSettings::of)
@@ -232,7 +237,9 @@ data class SettingsDraft(
         val kept = o.strings("kept").toSet()
         val changed = o.isOn("changed")
 
+        private val parts = o["summary"]
+
         /** One line for the settings: "Default" when they are the agent's and the Mac doesn't say what those are. */
-        val summary = line(o["summary"])
+        val summary: String get() = line(parts)
     }
 }

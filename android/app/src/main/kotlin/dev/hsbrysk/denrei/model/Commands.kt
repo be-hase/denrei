@@ -1,7 +1,7 @@
 package dev.hsbrysk.denrei.model
 
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
 // Slash commands, as the core has them (`daemon/crates/denrei-app/src/commands.rs`).
@@ -20,10 +20,8 @@ data class SlashCommand(
     val name: String,
     /** ...with `/`, or the `$` of a Codex skill. */
     val written: String,
-    /** Where it comes from, in a word. */
-    val tag: String?,
-    /** What its row says under the name. */
-    val about: String,
+    private val tagged: JsonElement?,
+    private val described: JsonElement?,
     val run: Run,
     /** The app runs it itself. */
     val isLocal: Boolean,
@@ -32,6 +30,12 @@ data class SlashCommand(
     /** The app or the Mac's denrei runs it at once: it doesn't wait for the turn. */
     val runsNow: Boolean,
 ) {
+    /** Where it comes from, in a word. */
+    val tag: String? get() = tagged.saidIfAny()
+
+    /** What its row says under the name. */
+    val about: String get() = described.said()
+
     enum class Run {
         /** Sent to the agent as an instruction. */
         AGENT,
@@ -51,7 +55,7 @@ data class SlashCommand(
 
     companion object {
         fun of(o: JsonObject) = SlashCommand(
-            o.str("name").orEmpty(), o.str("written").orEmpty(), o.said("tag"), o.said("about").orEmpty(),
+            o.str("name").orEmpty(), o.str("written").orEmpty(), o["tag"], o["about"],
             Run.valueOf(o.str("run")!!.uppercase()), o.isOn("app"), o.isOn("waits"), o.isOn("now"),
         )
     }
@@ -61,23 +65,29 @@ data class SlashCommand(
 data class TypedCommand(
     /** The name being typed, while the text is a command's name and nothing else: the palette is open. */
     val query: String?,
-    /** ...and those that match it, by section with its title. */
-    val sections: List<Pair<String, List<SlashCommand>>>,
+    /** ...and those that match it. */
+    val sections: List<Section>,
     /** The command it names, and what follows that. */
     val command: SlashCommand?,
     val args: String,
-    /** What the command takes, while nothing is written after it. */
-    val hint: String?,
+    private val takes: JsonElement?,
 ) {
+    /** What the command takes, while nothing is written after it. */
+    val hint: String? get() = takes.saidIfAny()
+
+    data class Section(private val titled: JsonElement?, val commands: List<SlashCommand>) {
+        val title: String get() = titled.said()
+    }
+
     companion object {
         /** The core names the commands by their places among those [offered]. */
         fun of(o: JsonObject, offered: List<SlashCommand>) = TypedCommand(
             o.str("query"),
             (o["sections"] as JsonArray).map { section ->
                 val (title, commands) = section as JsonArray
-                title.said() to (commands as JsonArray).map { offered[it.number!!.toInt()] }
+                Section(title, (commands as JsonArray).map { offered[it.number!!.toInt()] })
             },
-            o.int("command")?.let(offered::get), o.str("args").orEmpty(), o.said("hint"),
+            o.int("command")?.let(offered::get), o.str("args").orEmpty(), o["hint"],
         )
     }
 }
@@ -88,6 +98,3 @@ data class Instruction(val text: String, val command: PromptCommand?) {
         fun of(o: JsonObject) = Instruction(o.str("text").orEmpty(), PromptCommand.of(o.obj("command")))
     }
 }
-
-/** A text of the core's; null when it says none. */
-private fun JsonObject.said(key: String) = this[key]?.takeIf { it !is JsonNull }?.said()

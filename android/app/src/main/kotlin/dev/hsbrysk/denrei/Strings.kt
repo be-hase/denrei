@@ -29,8 +29,9 @@ object Strings {
         use(context.resources.configuration)
     }
 
-    fun use(configuration: Configuration) {
-        val system = configuration.locales[0]
+    fun use(configuration: Configuration) = use(configuration.locales[0])
+
+    fun use(system: Locale) {
         locale = if (system.language == "ja") system else if (system.language == "en") system else Locale.ENGLISH
     }
 

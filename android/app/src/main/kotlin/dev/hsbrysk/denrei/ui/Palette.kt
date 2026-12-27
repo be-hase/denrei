@@ -48,9 +48,9 @@ fun Palette(session: SessionModel, host: HostConnection, query: String, room: Dp
     ) {
         LazyColumn(Modifier.heightIn(max = minOf(room, 290.dp)), contentPadding = PaddingValues(bottom = 8.dp)) {
             // Without keys: it stays at its top when the Mac's list comes, or another name is typed.
-            for ((title, commands) in sections) {
-                item { SectionTitle(title, Modifier.padding(top = 0.dp)) }
-                items(commands) { Row(it, query, choose) }
+            for (section in sections) {
+                item { SectionTitle(section.title, Modifier.padding(top = 0.dp)) }
+                items(section.commands) { Row(it, query, choose) }
             }
             if (note != null || sections.isEmpty()) {
                 item { Quiet(note ?: tr("No command matches"), Modifier.padding(16.dp)) }

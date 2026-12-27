@@ -7,6 +7,7 @@ import dev.hsbrysk.denrei.model.Pick
 import dev.hsbrysk.denrei.model.SettingsDraft
 import dev.hsbrysk.denrei.model.SettingsDraft.Model.Named
 import dev.hsbrysk.denrei.model.SettingsDraft.Model.Standard
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -57,7 +58,7 @@ class SettingsTest {
         assertEquals(Named("claude-opus-5-5"), draft.shown.model)
         assertEquals(3, draft.shown.models.size)
         draft = draft.copy(defaults = mac.copy(model = "claude-opus-6"))
-        assertEquals(Pick("claude-opus-6", "Opus 6", null), draft.shown.models.last())
+        assertEquals(Pick("claude-opus-6", JsonPrimitive("Opus 6"), null), draft.shown.models.last())
         // What it can't say stays Default.
         draft = draft.copy(defaults = LaunchSettings("claude-opus-5-5"))
         assertNull(draft.shown.effort)

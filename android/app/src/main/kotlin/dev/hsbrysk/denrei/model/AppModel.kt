@@ -299,7 +299,9 @@ class Pairing(
 
         data class Done(val mac: String) : Step
 
-        data class Failed(val why: String) : Step
+        class Failed(private val say: () -> String) : Step {
+            val why: String get() = say()
+        }
     }
 
     var step by mutableStateOf<Step>(Step.Connecting)
@@ -316,10 +318,10 @@ class Pairing(
         if (o.long("pairing") != number || givenUp) return false
         when (kind) {
             "pair.words" -> step = Step.Compare(o.strings("words"), o.str("name").orEmpty(), false)
-            "pair.done" -> o.obj("host")?.let { step = add(it)?.let(Step::Failed) ?: Step.Done(it.str("name").orEmpty()) }
+            "pair.done" -> o.obj("host")?.let { step = add(it)?.let { why -> Step.Failed { why } } ?: Step.Done(it.str("name").orEmpty()) }
             "pair.failed" -> {
                 spent = o.isOn("spent")
-                o.obj("error")?.let { step = Step.Failed(explain(ConnectionFailed(it))) }
+                o.obj("error")?.let { error -> step = Step.Failed { explain(ConnectionFailed(error)) } }
             }
         }
         return true

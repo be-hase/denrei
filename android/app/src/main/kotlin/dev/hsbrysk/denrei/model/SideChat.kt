@@ -35,7 +35,9 @@ class SideChat(private val ask: (String, Array<out Pair<String, Any?>>) -> JsonE
 
         data class Answered(val markdown: String) : State
 
-        data class Failed(val why: String) : State
+        data class Failed(private val said: JsonElement?) : State {
+            val why: String get() = said.said()
+        }
 
         data object Stopped : State
 
@@ -49,7 +51,7 @@ class SideChat(private val ask: (String, Array<out Pair<String, Any?>>) -> JsonE
                 return when {
                     "asking" in o -> Asking(o.str("asking"))
                     "answered" in o -> Answered(o.str("answered").orEmpty())
-                    else -> Failed(o["failed"].said())
+                    else -> Failed(o["failed"])
                 }
             }
         }

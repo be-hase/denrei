@@ -34,7 +34,7 @@ class ResumeForm internal constructor(private val host: HostConnection, private 
     private var note by mutableStateOf<JsonElement?>(null)
 
     /** What is to know of the conversation at the Mac before it goes on here. */
-    val says: String? get() = note?.said()
+    val says: String? get() = note.saidIfAny()
     var ready by mutableStateOf(false)
         private set
     var sending by mutableStateOf(false)
