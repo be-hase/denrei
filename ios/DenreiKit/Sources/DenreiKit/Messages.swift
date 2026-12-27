@@ -199,18 +199,19 @@ public enum JSONValue: Codable, Hashable, Sendable {
         let c = try decoder.singleValueContainer()
         if c.decodeNil() {
             self = .null
+        // The most usual first: a guess that is wrong takes as long as several that are right.
+        } else if let v = try? c.decode(String.self) {
+            self = .string(v)
         } else if let v = try? c.decode(Bool.self) {
             self = .bool(v)
+        } else if let v = try? c.decode([String: JSONValue].self) {
+            self = .object(v)
         } else if let v = try? c.decode(Int64.self) {
             self = .integer(v)
         } else if let v = try? c.decode(Double.self) {
             self = .number(v)
-        } else if let v = try? c.decode(String.self) {
-            self = .string(v)
-        } else if let v = try? c.decode([JSONValue].self) {
-            self = .array(v)
         } else {
-            self = .object(try c.decode([String: JSONValue].self))
+            self = .array(try c.decode([JSONValue].self))
         }
     }
 

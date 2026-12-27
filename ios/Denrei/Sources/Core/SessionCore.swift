@@ -120,6 +120,8 @@ struct CoreFields: CoreJSON, ExpressibleByDictionaryLiteral {
         for (key, value) in elements { fields[key] = value?.inJSON }
     }
 
+    init(_ given: [String: Bool]) { fields = given.mapValues(JSONValue.bool) }
+
     subscript(key: String) -> (any CoreJSON)? {
         get { fields[key] }
         set { fields[key] = newValue?.inJSON }
@@ -215,8 +217,9 @@ extension CoreMirror {
 struct CoreSet<Mirror: CoreMirror>: Decodable {
     private let setters: [Mirror.Setter]
 
-    init(from decoder: any Decoder) throws {
-        let fields = try CoreObject(decoder)
+    init(from decoder: any Decoder) throws { try self.init(CoreObject(decoder)) }
+
+    init(_ fields: CoreObject) throws {
         setters = try fields.names.map { name in
             guard let setter = try Mirror.setter(name, fields) else {
                 throw DecodingError.dataCorrupted(.init(codingPath: [name], debugDescription: "nothing here has it"))

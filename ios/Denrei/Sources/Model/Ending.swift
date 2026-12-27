@@ -19,7 +19,7 @@ struct EndItem: Identifiable, Decodable {
     /// The agent, the directory, and what else is to know.
     var detail: String { says.text }
     /// What ending it does, for `message(_:)`.
-    private let ending: JSONValue
+    private let ending: [String: Bool]
 
     init(from decoder: any Decoder) throws {
         let o = try CoreObject(decoder)
@@ -39,13 +39,11 @@ struct EndItem: Identifiable, Decodable {
     }
 
     /// What `ending` says of it, by its name.
-    func ends(_ what: String) -> Bool {
-        if case .object(let fields) = ending { fields[what] == .bool(true) } else { false }
-    }
+    func ends(_ what: String) -> Bool { ending[what] == true }
 
     /// What ending `items` does.
     static func message(_ items: [EndItem]) -> String {
-        let lines: [Said]? = SessionCore.ask(CoreCall("ends_say", ["ending": items.map(\.ending)]))
+        let lines: [Said]? = SessionCore.ask(CoreCall("ends_say", ["ending": items.map { CoreFields($0.ending) }]))
         return (lines ?? []).map(\.text).joined(separator: "\n")
     }
 

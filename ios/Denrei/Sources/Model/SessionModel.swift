@@ -314,7 +314,7 @@ final class SessionModel: Identifiable {
     /// What changed in a session.
     struct Changes: Decodable {
         let s: String
-        /// Of the fields: for a session that isn't here yet.
+        /// Of the fields: a session that isn't here yet is made of it.
         let summary: SessionSummary?
         fileprivate let set: CoreSet<SessionModel>?
         fileprivate let rows: [RowChange]
@@ -336,8 +336,9 @@ final class SessionModel: Identifiable {
         init(from decoder: any Decoder) throws {
             let o = try CoreObject(decoder)
             s = try o("s")
-            summary = try o.object("set")?.some("summary")
-            set = try o.some("set")
+            let fields = try o.object("set")
+            summary = try fields?.some("summary")
+            set = try fields.map(CoreSet.init)
             rows = try o.list("rows")
             layout = try o.list("layout")
             images = try o.some("images")
@@ -345,6 +346,7 @@ final class SessionModel: Identifiable {
     }
 
     func take(_ changes: Changes) {
+        if let summary = changes.summary { self.summary = summary }
         changes.set?.apply(to: self)
         if !changes.rows.isEmpty || !changes.layout.isEmpty { rows.take(changes, in: id) }
         guard let given = changes.images else { return }
@@ -387,7 +389,8 @@ final class SessionModel: Identifiable {
 extension SessionModel: CoreMirror {
     static func setter(_ name: CoreObject.Name, _ fields: CoreObject) throws -> Setter? {
         switch name.stringValue {
-        case "summary": try set(\.summary, name, fields)
+        // Read by the changes, and set with them.
+        case "summary": { _ in }
         case "section": try set(\.section, name, fields)
         case "may": try set(\.may, name, fields)
         case "runs": try { let runs = LaunchSettings(json: try fields(name)); return { $0.runs = runs } }()
