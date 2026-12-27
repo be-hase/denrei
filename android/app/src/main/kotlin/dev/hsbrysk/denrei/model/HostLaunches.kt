@@ -37,7 +37,7 @@ class Launching(private val host: HostConnection, private val kept: Kept) {
     /** Replayed bindings of launches this device knows of: they started, whatever came next. */
     private val replayedBound = mutableMapOf<String, Launch>()
 
-    /** The launches seen ended, the oldest first. */
+    /** The launches seen ended, the one seen so last at the end. */
     private val ended = linkedSetOf<String>()
 
     // Across restarts of the app, the latest of each
@@ -148,21 +148,21 @@ class Launching(private val host: HostConnection, private val kept: Kept) {
     fun caughtUp() {
         // One whose binding was replayed, and that isn't listed, started and has ended since, unless
         // the replay said how it ended.
-        for ((id, bound) in replayedBound) {
+        for ((id, bound) in replayedBound.toSortedMap()) {
             if (id in listed) {
                 if (id !in launches) launches[id] = bound
             } else if (id !in startedSince && launches[id]?.active != false) {
                 overrule(id)
                 inferred += id
                 launches[id] = bound.copy(state = Launch.ENDED)
-                ended += id
+                sawEnded(id)
             }
         }
         replayedBound.clear()
         // Active when last seen, but not any more, and the replay didn't say how it ended.
-        for (launch in launches.values.filter { it.active && it.id !in listed && it.id !in startedSince }) {
+        for (launch in launches.values.filter { it.active && it.id !in listed && it.id !in startedSince }.sortedBy { it.id }) {
             inferred += launch.id
-            ended += launch.id
+            sawEnded(launch.id)
             launches[launch.id] = if (launch.state == Launch.STARTING) {
                 launch.copy(state = Launch.FAILED, reason = MacText(tr("It ended while this device wasn't connected.")))
                     .also { if (unseenHere(it.id)) keepUnseen(unseen + (it.id to it)) }
@@ -189,7 +189,7 @@ class Launching(private val host: HostConnection, private val kept: Kept) {
         if (launch.state == Launch.FAILED && unseenHere(launch.id) && news) keepUnseen(unseen + (launch.id to launch))
         launches[launch.id] = launch
         if (!launch.active) {
-            ended += launch.id
+            sawEnded(launch.id)
             if (!host.replaying) trim()
         }
         settleCopies()
@@ -249,6 +249,15 @@ class Launching(private val host: HostConnection, private val kept: Kept) {
         if (id !in inferred) seen = seen + id
     }
 
+    /** A conversation resumed has one for each time: the one that runs, else the last seen ended. */
+    fun of(session: String): Launch? = launches.values.filter { it.session == session }
+        .maxWithOrNull(compareBy({ it.active }, { ended.indexOf(it.id) }, { it.id }))
+
+    private fun sawEnded(id: String) {
+        ended -= id
+        ended += id
+    }
+
     /** Keeps the latest launches that have ended, beside those still in use. */
     private fun trim() {
         ended.retainAll { launches[it]?.active == false }
@@ -290,6 +299,7 @@ class Launching(private val host: HostConnection, private val kept: Kept) {
             session != null -> launch.copy(state = Launch.BOUND, session = session.id, attachHint = session.summary.attachHint)
             resent && !host.replaying && id !in listed -> {
                 inferred += id
+                sawEnded(id)
                 launch.copy(state = Launch.ENDED, reason = MacText(notRunning))
             }
             else -> launch

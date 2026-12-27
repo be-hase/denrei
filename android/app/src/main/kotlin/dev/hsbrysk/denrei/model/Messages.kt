@@ -326,7 +326,7 @@ data class LaunchCandidate(val name: String, val path: String, val lastUsed: Lon
     }
 }
 
-fun fileName(path: String): String = path.trimEnd('/').substringAfterLast('/').ifEmpty { path }
+fun fileName(path: String): String = path.trimEnd('/').substringAfterLast('/').ifEmpty { "/" }
 
 /** What has a conversation at the Mac. */
 data class AtMac(
@@ -437,6 +437,9 @@ data class SessionSummary(
         const val CLOSED = "closed"
         const val LAUNCHED = "launched"
 
+        /** Where a launched conversation is, of the ones this version knows. */
+        private val places = setOf("daemon", "releasing", "released", "mac", "leftover")
+
         fun of(o: JsonObject): SessionSummary? {
             val launch = o.obj("launch") ?: JsonObject(emptyMap())
             return SessionSummary(
@@ -453,7 +456,7 @@ data class SessionSummary(
                 aside = o.isOn("aside"),
                 queue = o.int("queue") ?: 0,
                 attachHint = launch.str("attach_hint"),
-                held = launch.str("held"),
+                held = launch.str("held")?.takeIf { it in places },
                 mac = AtMac.of(launch.obj("mac")),
                 archived = launch.isOn("archived"),
                 launchId = launch.str("id"),

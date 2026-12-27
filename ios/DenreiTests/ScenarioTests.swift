@@ -1,0 +1,408 @@
+import DenreiKit
+import Foundation
+import Testing
+@testable import Denrei
+
+/// The scenarios of `protocol/scenarios`: what a Mac says and what the user does, step by step,
+/// and what the app has to show after each. Android's tests run the same ones
+/// (`protocol/scenarios/README.md` says how they are written).
+///
+/// `DENREI_SCENARIOS` names another directory to run, and `DENREI_SCENARIOS_OUT` one to write what
+/// came out to, in place of comparing it (`scripts/scenarios.py` sets both).
+@MainActor
+struct ScenarioTests {
+    nonisolated static let environment = ProcessInfo.processInfo.environment
+    nonisolated static let directory = environment["DENREI_SCENARIOS"].map { URL(fileURLWithPath: $0) }
+        ?? URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(path: "../../protocol/scenarios").standardized
+    nonisolated static let names: [String] = ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [])
+        .filter { $0.hasSuffix(".json") && !$0.hasSuffix(".expected.json") }.map { String($0.dropLast(5)) }.sorted()
+
+    @Test func thereAreScenarios() { #expect(!Self.names.isEmpty) }
+
+    @Test(arguments: names) func shows(_ name: String) throws {
+        let text = try String(contentsOf: Self.directory.appending(path: name + ".json"), encoding: .utf8)
+        let came = try ScenarioRun(text).run()
+        if let out = Self.environment["DENREI_SCENARIOS_OUT"] {
+            try JSONEncoder().encode(came).write(to: URL(fileURLWithPath: out).appending(path: name + ".json"))
+            return
+        }
+        let file = Self.directory.appending(path: name + ".expected.json")
+        let expected = try JSONDecoder().decode([JSONValue].self, from: Data(contentsOf: file))
+        #expect(came.count == expected.count)
+        for (n, (was, now)) in zip(expected, came).enumerated() where was != now {
+            // The first step that differs: the rest follow from it.
+            guard case .object(let a) = was, case .object(let b) = now else {
+                Issue.record("step \(n + 1) isn't written as changes")
+                break
+            }
+            for key in Set(a.keys).union(b.keys).sorted() where a[key] != b[key] {
+                Issue.record("step \(n + 1), \(key): expected \(Self.show(a[key])), got \(Self.show(b[key]))")
+            }
+            break
+        }
+    }
+
+    private static func show(_ value: JSONValue?) -> String { value?.prettyJSON ?? "no change" }
+}
+
+/// One scenario, played on a Mac's connection that has no channel.
+@MainActor
+final class ScenarioRun {
+    private struct Failed: Error, CustomStringConvertible { var description: String }
+
+    private let hosts = FakeHosts()
+    private var host: HostConnection { hosts.connection }
+    private let steps: [JSONValue]
+    /// What is shown is read after every step, or after every so many of a long one.
+    private let every: Int
+    /// The ids made here have names in a scenario, `{{c1}}`: those a step gives, or numbers.
+    private var ids: [String: String] = [:]
+    private var names: [String: String] = [:]
+    private var attempts: [String: (session: String, attempt: SessionModel.UnansweredPrompt)] = [:]
+    /// The ids the scenario itself has: they stay as they are.
+    private let written: Set<String>
+    private var shown: [String: JSONValue] = [:]
+
+    init(_ text: String) throws {
+        guard case .object(let o) = try JSONDecoder().decode(JSONValue.self, from: Data(text.utf8)), case .array(let steps)? = o["steps"]
+        else { throw Failed(description: "no steps") }
+        self.steps = steps
+        every = if case .integer(let n)? = o["every"] { Int(n) } else { 1 }
+        written = Set(text.matches(of: Self.uuid).map { String($0.output) })
+    }
+
+    func run() throws -> [JSONValue] {
+        var out: [JSONValue] = []
+        for (n, step) in steps.enumerated() {
+            try take(step)
+            guard (n + 1) % every == 0 || n == steps.count - 1 else { continue }
+            out.append(.object(changes()))
+        }
+        return out
+    }
+
+    // MARK: Ids and times
+
+    nonisolated(unsafe) private static let uuid = /[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/
+
+    private func name(_ real: String, _ name: String) {
+        guard names[real] == nil else { return }
+        names[real] = name
+        ids[name] = real
+    }
+
+    /// An id as a scenario names it.
+    private func said(_ id: String) -> String {
+        id.replacing(Self.uuid) { match in
+            let real = String(match.output)
+            if written.contains(real) { return real }
+            if names[real] == nil { name(real, "\(names.count + 1)") }
+            return "{{\(names[real]!)}}"
+        }
+    }
+
+    /// The time of an event, or that it was just now, by this device's clock.
+    private func said(_ date: Date) -> JSONValue {
+        abs(date.timeIntervalSinceNow) < 600 ? .string("now") : .integer(date.unixMilliseconds)
+    }
+
+    /// `value` with the names of ids, and `{{now}}`, filled in.
+    private func filled(_ value: JSONValue) -> JSONValue {
+        switch value {
+        case .string("{{now}}"): .integer(Date.now.unixMilliseconds)
+        case .string(let s) where s.contains("{{"):
+            .string(ids.reduce(s) { $0.replacingOccurrences(of: "{{\($1.key)}}", with: $1.value) })
+        case .array(let list): .array(list.map(filled))
+        case .object(let o): .object(o.mapValues(filled))
+        default: value
+        }
+    }
+
+    // MARK: Steps
+
+    private func take(_ step: JSONValue) throws {
+        guard case .object(let o) = filled(step) else { throw Failed(description: "a step is an object") }
+        if let message = o["mac"] {
+            // One given as text goes as it is written, to the last digit.
+            let raw: Data = if case .string(let raw) = message { Data(raw.utf8) } else { try JSONEncoder().encode(message) }
+            host.demo([raw])
+            return
+        }
+        func text(_ key: String) -> String? { if case .string(let s)? = o[key] { s } else { nil } }
+        func need(_ key: String) throws -> String {
+            guard let s = text(key) else { throw Failed(description: "no \(key) in \(o)") }
+            return s
+        }
+        func session() throws -> SessionModel {
+            guard let model = host.sessions[try need("s")] else { throw Failed(description: "no session in \(o)") }
+            return model
+        }
+        func attempt() throws -> (SessionModel, SessionModel.UnansweredPrompt) {
+            guard let sent = attempts[try need("as")], let model = host.sessions[sent.session] else { throw Failed(description: "nothing sent as \(o)") }
+            return (model, sent.attempt)
+        }
+        let on = o["on"] == .bool(true)
+        switch try need("do") {
+        case "write": try session().draft = need("text")
+        case "send":
+            // Send was tapped, and the channel took it.
+            let model = try session()
+            var attachments: [String] = []
+            if case .array(let list)? = o["attachments"] {
+                attachments = list.compactMap { if case .string(let s) = $0 { s } else { nil } }
+            }
+            let command = text("command").map { PromptCommand(name: $0, args: text("args") ?? "") }
+            let sent = try model.promptAttempt(text: need("text"), attachments: attachments, command: command)
+            name(sent.commandID, try need("as"))
+            attempts[try need("as")] = (model.id, sent)
+            model.promptHanded(sent, draft: text("draft"))
+        case "answered":
+            let (model, sent) = try attempt()
+            model.promptSettled(sent)
+        case "refused":
+            let (model, sent) = try attempt()
+            model.promptSettled(sent)
+            model.promptRefused(sent)
+        case "lost":
+            let (model, sent) = try attempt()
+            model.promptUnanswered(sent, draft: text("draft") ?? "")
+        case "cancel": try session().cancelBegan(need("id"))
+        case "cancel_answered": try session().cancelAnswered(need("id"))
+        case "send_again":
+            let model = try session(), id = try need("id")
+            if let row = model.items.last(where: { $0.commandID == id }) { model.requestResend(row) }
+            if let request = model.resendRequest { model.resending(request) }
+        case "conversation_title": try session().conversationTitle = text("text")
+        case "command": name(try session().sending(command: need("name"), args: text("args") ?? ""), try need("as"))
+        case "command_runs": try session().runningNotice(need("name"), need("id"))
+        case "command_taken": try session().commandTaken(need("id"))
+        case "command_failed": try session().commandFailed(need("id"), refused: on)
+        case "commands": try session().commandsLoaded(SlashCommand.list(data: o["data"]), unsupported: on)
+        case "commands_failed": try session().commandsFailed(need("why"))
+        case "settings_answered": try session().settingsAnswered(text("text").map { MacText($0, detail: o["detail"]) })
+        case "side_shown": try session().side.shown = on
+        case "side_unread": try session().side.openUnread()
+        case "side_write": try session().side.draft = need("text")
+        case "side_add": try session().side.addToDraft(need("text"))
+        case "side_ask":
+            let asked = try session().side.begin(need("text"))
+            name(asked.id, try need("as"))
+            name(asked.side, try need("as") + ".side")
+        case "side_failed": try session().side.failed(need("id"), need("why"))
+        case "side_remove": try session().side.remove(need("id"))
+        case "side_clear": _ = try session().side.clear()
+        case "side_cleared": try session().side.cleared(need("side"))
+        case "side_not_cleared": _ = try session().side.notCleared(need("side"))
+        case "launch_taken":
+            // The answer to a launch of this device's.
+            host.acceptedLaunch(
+                try Launch(id: need("launch"), agent: Agent(rawValue: need("agent")), path: need("path"), state: .starting), resent: on)
+        case "failure_seen": host.sawFailure(try need("launch"))
+        case "dismiss":
+            guard case .integer(let n)? = o["notice"] else { throw Failed(description: "no notice in \(o)") }
+            host.dismissNotice(n)
+        case let other: throw Failed(description: "unknown step \(other)")
+        }
+    }
+
+    // MARK: What is shown
+
+    /// What changed since the last time. Of a list, only what follows the part that stayed.
+    private func changes() -> [String: JSONValue] {
+        let now = seen()
+        var out: [String: JSONValue] = [:]
+        for key in Set(shown.keys).union(now.keys) where shown[key] != now[key] {
+            if case .array(let was)? = shown[key], case .array(let list)? = now[key] {
+                let same = zip(was, list).prefix { $0 == $1 }.count
+                out[key] = .object(["keep": .integer(Int64(same)), "then": .array(Array(list[same...]))])
+            } else {
+                out[key] = now[key] ?? .null
+            }
+        }
+        shown = now
+        return out
+    }
+
+    private func seen() -> [String: JSONValue] {
+        var out: [String: JSONValue] = [:]
+        out["mac"] = .string(host.hostName)
+        for (section, key) in [(SessionSection.needsYou, "needs_you"), (.running, "running"), (.idle, "idle"), (.ended, "ended")] {
+            let list = host.sessions(in: section)
+            if !list.isEmpty { out["list." + key] = .array(list.map { .string($0.id) }) }
+        }
+        for launch in host.launches.values {
+            out["launch " + launch.id] = object([
+                "agent": .string(launch.agent.rawValue), "path": .string(launch.path), "worktree": flag(launch.worktree),
+                "device": launch.device.isEmpty ? nil : .string(launch.device), "state": .string(launch.state.rawValue), "session": text(launch.session), "why": text(launch.reason?.userText),
+                "hint": text(launch.attachHint), "failure_unseen": flag(host.unseenFailures.contains(launch.id)),
+                "stop_failed": flag(host.stopFailures.contains(launch.id)),
+            ])
+        }
+        let notices = host.hostNotices.map {
+            object(["id": .integer($0.id), "level": .string($0.level.rawValue), "text": .string($0.text), "launch": text($0.launch)])
+        }
+        if !notices.isEmpty { out["notices"] = .array(notices) }
+        for id in host.sessions.keys.sorted() {
+            for (key, value) in session(host.sessions[id]!) { out[id + " " + key] = value }
+        }
+        return out
+    }
+
+    private func session(_ m: SessionModel) -> [String: JSONValue] {
+        var o: [String: JSONValue?] = [:]
+        o["title"] = .string(m.title)
+        o["directory"] = .string(m.directory)
+        o["worktree"] = text(SessionModel.worktreeName(of: m.summary.cwd))
+        o["status"] = .string(m.summary.status.rawValue)
+        o["turn"] = .string(m.summary.turn.rawValue)
+        o["rc"] = flag(m.summary.rc)
+        o["activity"] = text(m.activity?.text)
+        o["activity_spoken"] = text(m.activity?.spoken)
+        o["activity_since"] = m.activitySince.map(said)
+        o["turn_runs"] = flag(m.turnRuns)
+        o["turn_stopped"] = flag(m.turnStopped)
+        o["tool_shown_last"] = flag(m.toolShownLast)
+        o["stoppable"] = flag(m.stoppable)
+        o["stops_at_mac"] = flag(m.stopsAtMac)
+        if m.stoppable, case .turnStop(_, let gen) = m.stop { o["stop_gen"] = gen.map(JSONValue.integer) }
+        o["catching_up"] = flag(m.catchingUp)
+        o["approval"] = m.approval.map { a in
+            // Of a key given twice, it is up to the parser which value stays.
+            object([
+                "n": .integer(a.n), "tool": .string(a.tool), "summary": .string(a.summary), "input": a.exactNumbers ? a.input : nil, "command": text(a.command),
+                "cwd": text(a.cwd), "options": .array(a.options.map { .string($0.rawValue) }), "digest": text(a.digest),
+                "displayable": flag(a.displayable), "rules": a.sessionRules, "rules_partial": flag(a.sessionRulesPartial),
+                "diff": text(a.diff), "diff_partial": flag(a.diffPartial), "exact": flag(a.exactNumbers),
+                "answerable": flag(m.canAnswer(a)),
+            ])
+        }
+        o["draft"] = m.draft.isEmpty ? nil : .string(m.draft)
+        o["pending"] = list(m.pending.map { p in
+            object([
+                "id": .string(said(p.commandID)), "text": .string(p.text), "images": count(p.images), "delivery": .string(p.delivery.text),
+                "command": self.command(p.command), "failures": count(p.failures), "partial": flag(p.partial), "queued": flag(p.isQueued),
+                "cancelling": flag(m.cancelling.contains(p.commandID)),
+            ])
+        })
+        o["cancels"] = flag(m.cancelsPrompts)
+        o["unanswered"] = list(m.unansweredPrompts.map { .string(said($0.commandID)) })
+        o["dropped"] = list(attempts.sorted { $0.key < $1.key }.filter { m.dropped($0.value.attempt.commandID) }.map { .string($0.key) })
+        o["reply_live"] = m.latestReply.map { .string($0.id) }
+        o["last_reply"] = text(m.lastReply)
+        o["last_line"] = text(m.lastLine)
+        o["seq"] = .integer(m.lastSeq)
+        o["last_activity"] = m.lastActivity == .distantPast ? nil : said(m.lastActivity)
+        o["images"] = list(m.imageIDs.map(JSONValue.string))
+        o["unbegun"] = flag(m.unbegun)
+        o["palette"] = list(m.paletteCommands.map { .string($0.name + " " + $0.run.rawValue) })
+        o["palette_state"] = switch m.commandsState {
+        case .notLoaded: nil
+        case .loading: .string("loading")
+        case .loaded: .string("loaded")
+        case .unsupported: .string("unsupported")
+        case .failed(let why): .string("failed: " + why)
+        }
+        // What a device may do with it, and what it is told of that.
+        o["at_mac"] = m.atMac.map { .string(AtMac.label($0)) }
+        o["open_at_mac"] = flag(m.openAtMac)
+        o["elsewhere"] = m.elsewhere.map { .string(AtMac.label($0)) }
+        o["archived"] = flag(m.archived)
+        o["endable"] = flag(m.endable(in: host))
+        o["disconnectable"] = flag(m.disconnectable)
+        o["resumable"] = flag(m.resumable(in: host))
+        o["stays_at_mac"] = flag(m.staysAtMac(in: host))
+        o["end_asks"] = flag(m.endAsks(in: host))
+        o["end_says"] = m.endable(in: host) ? .string(m.endMessage(in: host)) : nil
+        o["disconnect_says"] = m.disconnectable ? .string(m.disconnectMessage(in: host)) : nil
+        o["ended_says"] = m.summary.section == .ended ? .string(m.endedText(in: host)) : nil
+        o["settings_blocked"] = m.hasSettings ? text(m.settingsBlocked(in: host)) : nil
+        o["has_settings"] = flag(m.hasSettings)
+        o["command_at_mac"] = text(m.commandAtMac(in: host))
+        let fresh = m.fresh(in: host)
+        o["fresh"] = .string(fresh.path + (fresh.worktree ? " worktree" : ""))
+        o["side"] = list(m.side.exchanges.map { e in
+            var out: [String: JSONValue?] = ["id": .string(said(e.id)), "side": .string(said(e.side)), "question": .string(e.question)]
+            switch e.state {
+            case .sending: out["state"] = .string("sending")
+            case .asking(let so): out["state"] = .string("asking"); out["text"] = text(so)
+            case .answered(let answer): out["state"] = .string("answered"); out["text"] = .string(answer)
+            case .failed(let why): out["state"] = .string("failed"); out["text"] = .string(why)
+            case .stopped: out["state"] = .string("stopped")
+            }
+            return object(out)
+        })
+        o["side_offered"] = flag(m.side.offered)
+        o["side_unread"] = flag(m.side.unread)
+        o["side_draft"] = m.side.draft.isEmpty ? nil : .string(m.side.draft)
+        o["side_clearing"] = text(m.side.clearing.map(said))
+        o["rows"] = list(m.items.map { row($0, m) })
+        o["layout"] = list(TimelineEntry.layout(m.items, running: m.turnRuns).map(entry))
+        return o.compactMapValues { $0 }
+    }
+
+    private func row(_ item: TimelineItem, _ m: SessionModel) -> JSONValue {
+        var o: [String: JSONValue?] = ["id": .string(said(item.id)), "at": said(item.at)]
+        switch item.kind {
+        case .user(let text, let origin, let attachments):
+            o["user"] = .string(text)
+            o["device"] = flag(origin == .device)
+            o["attachments"] = list(attachments.map { .string($0.id) })
+            o["command"] = command(item.command)
+            o["delivery"] = self.text(m.delivery(of: item)?.text)
+            o["failure"] = item.commandID.flatMap { m.failures[$0] }.map { f in
+                object([
+                    "why": self.text(f.reason), "count": count(f.count), "images": count(f.images), "partial": flag(f.partial),
+                    "resendable": flag(f.resendable),
+                ])
+            }
+        case .assistant(let markdown, let final):
+            o["assistant"] = .string(markdown)
+            o["final"] = flag(final)
+            o["files"] = item.files.map { f in
+                .array([.integer(f.seq)] + f.files.map {
+                    .string("\($0.path) \($0.kind == .page ? "page" : "image") \($0.bytes)")
+                })
+            }
+        case .tool(let tool):
+            o["tool"] = .string(tool.name)
+            o["about"] = .string(tool.about(under: m.summary.cwd))
+            o["input"] = tool.input == .null ? nil : tool.input
+            o["diff"] = text(tool.diff.map { MacText($0, detail: tool.diffDetail).userText })
+            o["state"] = .string(tool.denied ? "denied" : tool.untold ? "untold" : tool.ok.map { $0 ? "ok" : "failed" } ?? "running")
+            o["excerpt"] = text(tool.excerpt)
+            o["image"] = text(tool.image?.id)
+        case .notice(let text, let level):
+            o["notice"] = .string(text)
+            o["level"] = .string(level.rawValue)
+            if let detail = m.noticeDetails[item.id], let card = NoticeCard(detail: detail, item: item) {
+                o["card"] = object(["title": .string(card.title), "next": .string(card.next), "hint": self.text(card.hint)])
+            }
+        case .output(let name, let markdown, let title, let format):
+            o["output"] = .string(name)
+            o["text"] = .string(markdown)
+            o["title"] = text(title)
+            o["format"] = text(format)
+        }
+        return object(o)
+    }
+
+    private func entry(_ entry: TimelineEntry) -> JSONValue {
+        func ids(_ items: [TimelineItem]) -> String { items.map { said($0.id) }.joined(separator: ",") }
+        return switch entry {
+        case .item(let item): .string("row " + said(item.id))
+        case .notice(let item, let times): .string("notice \(said(item.id)) x\(times)")
+        case .tools(let items): .string("tools " + ids(items))
+        case .folded(let f):
+            .string("fold \(said(f.id)): \(ids(f.items)), \(f.tools) tools, \(f.files) files +\(f.added) -\(f.removed), "
+                + "\(f.failed) failed, \(f.denied) denied")
+        }
+    }
+
+    // What is absent, off or empty isn't said.
+    private func object(_ o: [String: JSONValue?]) -> JSONValue { .object(o.compactMapValues { $0 }) }
+    private func text(_ s: String?) -> JSONValue? { s.map(JSONValue.string) }
+    private func flag(_ on: Bool) -> JSONValue? { on ? .bool(true) : nil }
+    private func count(_ n: Int) -> JSONValue? { n == 0 ? nil : .integer(Int64(n)) }
+    private func list(_ l: [JSONValue]) -> JSONValue? { l.isEmpty ? nil : .array(l) }
+    private func command(_ c: PromptCommand?) -> JSONValue? { c.map { .string($0.args.isEmpty ? $0.name : $0.name + " " + $0.args) } }
+}

@@ -129,7 +129,7 @@ final class HostConnection: Identifiable {
     private var inferred: Set<String> = []
     /// When ended launches were first seen ended, in order, to keep only the latest
     /// (`trimLaunches`).
-    private var endedOrder: [String: Int] = [:]
+    private(set) var endedOrder: [String: Int] = [:]
     private var endedCount = 0
     /// Ended launches kept beyond those still in use.
     private static let keptEnded = 50
@@ -1015,7 +1015,7 @@ final class HostConnection: Identifiable {
             caughtUpHook?()
             // One whose binding was replayed, and that isn't listed, started and has ended since
             // (unless the replay said how it ended).
-            for (id, bound) in replayedBound
+            for (id, bound) in replayedBound.sorted(by: { $0.key < $1.key })
             where !welcomedLaunches.contains(id) && !startedSinceWelcome.contains(id) && launches[id]?.active != false {
                 overrule(id)
                 inferred.insert(id)
@@ -1029,7 +1029,7 @@ final class HostConnection: Identifiable {
             }
             replayedBound = [:]
             // Active when last seen, but not any more, and the replay didn't say how it ended.
-            for (id, launch) in launches
+            for (id, launch) in launches.sorted(by: { $0.key < $1.key })
             where launch.active && !welcomedLaunches.contains(id) && !startedSinceWelcome.contains(id) {
                 inferred.insert(id)
                 endedSeen(id)
@@ -1253,6 +1253,7 @@ final class HostConnection: Identifiable {
             launch.attachHint = s.summary.attachHint
         } else if resent, !replaying, !welcomedLaunches.contains(launch.id) {
             inferred.insert(launch.id)
+            endedSeen(launch.id)
             launch.state = .ended
             launch.reason = MacText(String(localized: "It isn't running on the Mac any more."))
         }

@@ -509,6 +509,12 @@ python3 scripts/internet-e2e.py daemon/target/e2e/debug/denrei --swift ios/Denre
 
 `DENREI_RTC_FEATURES` needs an output of its own, so the xcframework the app links never has the feature. With `--swift`, `denrei-swift-dev` plays the device. `--pair-over-internet` also pairs it over the internet path, with a `pair.offer` under the link's pairing grant, which needs a daemon that answers pairing offers.
 
+### The two apps against each other
+
+The iPhone's app and Android's make the same of what a Mac says. The scenarios in [protocol/scenarios](../../protocol/scenarios/README.md) hold them to it: each is a conversation as a list of messages and of what the user does, with what has to show after each step, and both apps' unit tests play them.
+
+`scripts/scenarios.py compare` goes further than what somebody thought of. It makes random scenarios, plays them in both apps and compares what they show after every step; with `--log` it also plays the events this Mac's Denrei has stored, from a copy that is deleted afterwards, and says only where the apps differ. `scripts/scenarios.py record` writes what the scenarios expect, from the iPhone's app.
+
 ## Releasing
 
 The official builds ([ADR-0011](../adr/0011-official-builds-and-push-gateway.md)) are made with two scripts, from a clean checkout with the setup of [Building it yourself](#building-it-yourself). Each one refuses to run without the values it needs, and refuses the examples in the repository (the team `ABCDE12345`, bundle IDs under `com.example`, gateways under `example` or `.invalid`).

@@ -106,7 +106,7 @@ Then restart the sessions that run ([08-setup-and-operations](docs/spec/08-setup
 | [ios/](ios/) | iOS app (`Denrei`) with its extensions, the protocol package [`DenreiKit`](ios/DenreiKit/README.md), and the [App Store record](ios/AppStore/README.md) |
 | [android/](android/README.md) | The Android app |
 | [gateway/](gateway/README.md) | The gateway and its relay (Cloudflare Worker, deployed with the `cf` CLI) |
-| [protocol/](protocol/) | Cross-language test vectors and the fingerprint word list |
+| [protocol/](protocol/) | Cross-language test vectors, the scenarios both apps play in their tests, and the fingerprint word list |
 | [scripts/](scripts/) | End-to-end checks, the build of `denrei-rtc` for the iOS app, and the release build check |
 | [site/](site/) | The website (GitHub Pages), with the Mac app's appcast |
 

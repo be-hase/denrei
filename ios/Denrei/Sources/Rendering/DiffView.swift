@@ -57,8 +57,9 @@ enum UnifiedDiff {
     /// A diff split by file, at each `diff --git` line (one part when there is none). The path
     /// is the new side's (`+++ b/…`), or the old one's for a deleted file.
     static func files(_ diff: String) -> [File] {
-        var parts: [[Substring]] = []
-        for line in diff.split(separator: "\n", omittingEmptySubsequences: false) {
+        var parts: [[String]] = []
+        // Not `split`: to it, the end of a line of a file with CRLF line ends is another character.
+        for line in diff.components(separatedBy: "\n") {
             if line.hasPrefix("diff --git ") || parts.isEmpty { parts.append([]) }
             parts[parts.count - 1].append(line)
         }

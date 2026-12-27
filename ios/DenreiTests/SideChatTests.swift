@@ -217,5 +217,6 @@ struct SideChatTests {
 
     @Test func anAnswerIsQuoted() {
         #expect(SideChat.quote("One.\n\nTwo.\n") == "> One.\n>\n> Two.\n\n")
+        #expect(SideChat.quote("One.\r\nTwo.") == "> One.\n> Two.\n\n")
     }
 }

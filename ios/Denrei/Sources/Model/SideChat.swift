@@ -196,7 +196,7 @@ final class SideChat {
 
     /// An answer as a quote, for the session's composer.
     static func quote(_ answer: String) -> String {
-        answer.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "\n", omittingEmptySubsequences: false)
+        answer.trimmingCharacters(in: .whitespacesAndNewlines).split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
             .map { $0.isEmpty ? ">" : "> " + $0 }.joined(separator: "\n") + "\n\n"
     }
 }

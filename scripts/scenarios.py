@@ -1,0 +1,476 @@
+#!/usr/bin/env python3
+"""Plays scenarios (protocol/scenarios) in the iPhone's app and in Android's, and compares.
+
+    scripts/scenarios.py record               write what the iPhone's app shows as what is expected
+    scripts/scenarios.py compare              play random scenarios in both, and compare them
+    scripts/scenarios.py compare --log        and what this Mac's Denrei has stored
+
+Each app's own tests check the scenarios of the repository. This is for what they don't: `record`
+after a scenario was added or something was changed on purpose (look at the diff before it is
+committed), and `compare` for sequences nobody thought of. A random scenario that differs is written
+to a directory this names; `--seed` makes the same ones again.
+
+`--log` reads the events in ~/Library/Application Support/denrei/denrei.db, and changes nothing there.
+They are your conversations: they go to a temporary directory that is deleted at the end, and what is
+printed says where the apps differ, never what is said there.
+
+Needs Xcode with the simulator (--simulator, "iPhone 17 Pro"), the app's build (scripts/
+build-rtc-xcframework.sh first) and the Android SDK (ANDROID_HOME, JAVA_HOME).
+"""
+
+import argparse
+import json
+import os
+import random
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SCENARIOS = ROOT / "protocol" / "scenarios"
+LOG = Path.home() / "Library" / "Application Support" / "denrei" / "denrei.db"
+T = 1_765_700_000_000
+
+
+def scenarios(directory):
+    return sorted(p for p in directory.glob("*.json") if not p.name.endswith(".expected.json"))
+
+
+# Playing them
+
+
+def run(name, command, cwd, env, private):
+    done = subprocess.run(command, cwd=cwd, env={**os.environ, **env}, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    if done.returncode != 0:
+        if private:
+            # A failed test may quote what it was given.
+            sys.exit(f"{name} didn't play them. Without --log this says why.")
+        lines = [l for l in (done.stdout + done.stderr).splitlines() if any(w in l for w in ("error:", "e: ", "✘", "AssertionError", "FAILED"))]
+        sys.exit("\n".join([f"{name} didn't play them:"] + (lines or (done.stdout + done.stderr).splitlines())[-20:]))
+
+
+def play_ios(source, out, simulator, private=False):
+    subprocess.run(["xcodegen", "generate", "-q"], cwd=ROOT / "ios", check=True)
+    run("The iPhone's app", [
+        "xcodebuild", "-project", "Denrei.xcodeproj", "-scheme", "Denrei", "-destination", f"platform=iOS Simulator,name={simulator}",
+        "-derivedDataPath", "build/dd-test", "-only-testing:DenreiTests/ScenarioTests", "test",
+    ], ROOT / "ios", {"TEST_RUNNER_DENREI_SCENARIOS": str(source), "TEST_RUNNER_DENREI_SCENARIOS_OUT": str(out)}, private)
+
+
+def play_android(source, out, private=False):
+    run("Android's app", ["./gradlew", ":app:testDebugUnitTest", "--tests", "*ScenarioTest*"], ROOT / "android",
+        {"DENREI_SCENARIOS": str(source), "DENREI_SCENARIOS_OUT": str(out)}, private)
+
+
+def came(out, name):
+    """What came out of one, after making sure that it did."""
+    file = out / name
+    if not file.exists():
+        sys.exit(f"{name} wasn't played in {out.name}")
+    return plain(json.loads(file.read_text()))
+
+
+def plain(x):
+    """Numbers as one kind, so that 1.0 is 1."""
+    if isinstance(x, float) and x.is_integer() and abs(x) < 9e18:
+        return int(x)
+    if isinstance(x, list):
+        return [plain(i) for i in x]
+    if isinstance(x, dict):
+        return {k: plain(v) for k, v in x.items()}
+    return x
+
+
+# Comparing
+
+
+def take(shown, changes):
+    for key, value in changes.items():
+        if value is None:
+            shown.pop(key, None)
+        elif isinstance(value, dict) and value.keys() == {"keep", "then"}:
+            shown[key] = shown[key][: value["keep"]] + value["then"]
+        else:
+            shown[key] = value
+
+
+def differences(a, b):
+    """The first step after which the two show something else, and what."""
+    one, other = {}, {}
+    for n, (x, y) in enumerate(zip(a, b), 1):
+        take(one, x)
+        take(other, y)
+        keys = sorted(k for k in one.keys() | other.keys() if not same(one.get(k), other.get(k)))
+        if keys:
+            return n, [(k, *narrowed(one.get(k), other.get(k))) for k in keys]
+    return (min(len(a), len(b)), [("steps", len(a), len(b))]) if len(a) != len(b) else None
+
+
+def same(a, b):
+    """`==`, but true isn't 1."""
+    return a == b and json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
+
+
+def narrowed(a, b):
+    """Of two lists, the first entries that differ."""
+    if isinstance(a, list) and isinstance(b, list):
+        at = next((i for i, (x, y) in enumerate(zip(a, b)) if not same(x, y)), min(len(a), len(b)))
+        return a[at : at + 1], b[at : at + 1]
+    return a, b
+
+
+def report(name, found, private, every):
+    n, facts = found
+    print(f"{name}, step {n}:" if every == 1 else f"{name}, steps {(n - 1) * every + 1} to {n * every}:")
+    for key, ios, android in facts:
+        if private:
+            # A session's id and a launch's are left out too.
+            what = key.split(" ")[-1] if " " in key and not key.startswith("launch") else key.split(" ")[0]
+            print(f"  {what}{inside(ios, android)}")
+        else:
+            print(f"  {key}\n    iPhone  {json.dumps(ios, ensure_ascii=False)[:400]}\n    Android {json.dumps(android, ensure_ascii=False)[:400]}")
+
+
+def inside(a, b):
+    """The fields that differ in the first entry of a list that does, by their names."""
+    if not (isinstance(a, list) and isinstance(b, list)):
+        return ""
+    if not a or not b or not isinstance(a[0], dict) or not isinstance(b[0], dict):
+        return ": an entry more" if len(a) != len(b) else ""
+    return ": " + ", ".join(sorted(k for k in a[0].keys() | b[0].keys() if not same(a[0].get(k), b[0].get(k))))
+
+
+# Random ones
+
+
+class Random:
+    """What a Mac could say, and a user do, in any order. Few ids, so that they are about each other."""
+
+    TEXTS = ["go on", "run it", "", " ", "one\ntwo", "**done**", "日本語です。", "/review 42", "a\r\nb\r\n", "```\ncode\n```"]
+    REASONS = [None, {"code": "attachment_gone"}, {"code": "cancelled"}, {"code": "codex_open_in_app"}, {"code": "codex_archived"},
+               {"code": "session_ended"}, {"code": "rc_turned_off", "reason": {"code": "turned_off_at_pc"}}, {"code": "later"}]
+
+    def __init__(self, seed):
+        self.r = random.Random(seed)
+        self.steps = []
+        self.seq = {}
+        self.sent = {}
+        self.commands = {}
+        self.asked = {}
+
+    def pick(self, *of):
+        return self.r.choice(of)
+
+    def maybe(self, chance=0.5):
+        return self.r.random() < chance
+
+    def mac(self, **message):
+        self.steps.append({"mac": message})
+
+    def do(self, what, **fields):
+        self.steps.append({"do": what, **fields})
+
+    def event(self, s, kind, **fields):
+        n = self.seq[s] = self.seq.get(s, 0) + self.pick(1, 1, 1, 2)
+        if self.maybe(0.02):
+            n -= 3
+        self.mac(t="event", s=s, seq=max(n, 1), at=T + n * 1000, kind=kind, **{k: v for k, v in fields.items() if v is not None})
+
+    def summary(self, s):
+        agent = s.split(":")[0]
+        launch = {"id": f"l-{s[-1]}"}
+        if agent == "claude":
+            launch["held"] = self.pick("daemon", "daemon", "released", "releasing", "mac", "leftover")
+        if self.maybe(0.2) or launch.get("held") == "mac":
+            launch["mac"] = {"place": self.pick("terminal", "claude_app", "codex_app", "codex"), "state": self.pick("idle", "busy", "waiting"),
+                             "since": T, "copy": self.maybe()}
+        if self.maybe(0.05):
+            launch["archived"] = True
+        out = {"id": s, "agent": agent, "cwd": self.pick("/src/shop", "/src/shop/.claude/worktrees/odd-name", "/Users/me/.codex/worktrees/k3/shop"),
+               "surface": self.pick("launched", "launched", "launched", "terminal"), "rc": self.maybe(0.95), "status": "active",
+               "turn": self.pick("idle", "running", "running", "awaiting_approval", "stopping"), "queue": self.pick(0, 0, 1, 2), "launch": launch}
+        for key, value, chance in (("title", self.pick("shop", "Fix the cart"), 0.3), ("label", "Mine", 0.1), ("aside", True, 0.05),
+                                   ("turn_at_mac", True, 0.1), ("turn_gen", self.r.randint(1, 4), 0.5),
+                                   ("background", [{"id": "b", "kind": self.pick("shell", "schedule"), "by": self.pick("mac", "device")}], 0.1),
+                                   ("subagents", [{"id": "s"}], 0.05)):
+            if self.maybe(chance):
+                out[key] = value
+        return out
+
+    def welcome(self):
+        listed = [s for s in ("claude:a", "codex:b") if self.maybe(0.9)] or ["claude:a"]
+        message = {"t": "welcome", "host": {"name": "Desk", "side_chat": True, "prompt_cancel": self.maybe()},
+                   "sessions": [self.summary(s) for s in listed]}
+        if self.maybe(0.15) and self.seq:
+            gap = self.pick("trimmed", "reset")
+            message["gaps"] = {listed[0]: gap}
+            if gap == "reset":
+                self.seq[listed[0]] = 0
+        if self.maybe(0.4):
+            message["launches"] = [self.launch()]
+        self.mac(**message)
+
+    def launch(self):
+        n = self.pick("a", "b", "1", "2")
+        state = self.pick("starting", "bound", "failed", "ended")
+        out = {"launch": f"l-{n}", "agent": "claude", "path": "/src/shop", "state": state}
+        if state in ("bound", "ended"):
+            out["session"] = self.pick("claude:a", "codex:b", "claude:c")
+        if state == "failed":
+            out["reason"] = "It couldn't start."
+        return out
+
+    def command(self, s):
+        """An instruction sent from here, or from elsewhere."""
+        mine = [a for a, its in self.sent.items() if its == s]
+        return "{{" + self.r.choice(mine) + "}}" if mine and self.maybe(0.85) else self.pick("o1", "o2")
+
+    def said(self):
+        s = self.pick("claude:a", "claude:a", "codex:b")
+        kind = self.r.choices(
+            ["message.user", "message.assistant", "tool.started", "tool.finished", "turn.updated", "session.updated", "prompt.state",
+             "approval.requested", "approval.resolved", "notice", "command.output", "side.updated", "session.connected",
+             "session.disconnected", "launch.updated", "side.partial"],
+            [6, 9, 14, 12, 8, 6, 16, 3, 3, 5, 2, 5, 1, 1, 3, 1])[0]
+        tool = f"t{self.r.randint(1, 5)}"
+        if kind == "message.user":
+            device = self.maybe()
+            self.event(s, kind, origin="device" if device else "pc", text=self.pick(*self.TEXTS), command_id=self.command(s) if device else None,
+                       attachments=[{"id": "i1", "mime": "image/png", "bytes": 1}] if self.maybe(0.1) else None)
+        elif kind == "message.assistant":
+            self.event(s, kind, final=self.maybe(), markdown=self.pick(*self.TEXTS),
+                       files=[{"path": "/src/shop/a.html", "mime": "text/html", "bytes": 1}] if self.maybe(0.1) else None)
+        elif kind == "tool.started":
+            name = self.pick("Bash", "Read", "Edit")
+            self.event(s, kind, tool_use_id=None if self.maybe(0.05) else tool, name=name, summary=f"{name} /src/shop/{tool}", input={"x": tool},
+                       diff="@@ -1 +1,2 @@\n-a\n+b\n+c\n" if name == "Edit" else None)
+        elif kind == "tool.finished":
+            self.event(s, kind, tool_use_id=None if self.maybe(0.05) else tool, ok=self.maybe(0.8), excerpt=self.pick(None, "out"),
+                       lost=True if self.maybe(0.05) else None, image={"id": "i2", "mime": "image/png", "bytes": 1} if self.maybe(0.05) else None)
+        elif kind == "turn.updated":
+            self.event(s, kind, state=self.pick("running", "running", "idle", "idle", "awaiting_approval", "stopping"), gen=self.r.randint(1, 4))
+        elif kind == "session.updated":
+            new = s if self.maybe(0.95) else "claude:c"
+            self.event(new, kind, **self.summary(new))
+        elif kind == "prompt.state":
+            state = self.pick("queued", "queued", "sent", "delivered", "delivered", "discarded", "rejected", "unknown")
+            over = state in ("discarded", "rejected")
+            detail = self.pick(*self.REASONS) if over else None
+            told = state == "queued" and self.maybe(0.3)
+            self.event(s, kind, command_id=self.command(s), state=state, position=self.r.randint(1, 3) if state == "queued" else None,
+                       reason="a reason" if detail or over and self.maybe() else None, detail=detail,
+                       text=self.pick(*self.TEXTS) if told else None, partial=True if told and self.maybe(0.3) else None,
+                       images=self.pick(None, 1) if told else None)
+        elif kind == "approval.requested":
+            n = self.r.randint(1, 3)
+            self.event(s, kind, n=n, tool="Bash", summary="Bash: ls", input={"command": "ls"}, options=["allow", "deny"], displayable=True, digest=f"d{n}")
+        elif kind == "approval.resolved":
+            self.event(s, kind, n=self.r.randint(1, 3), decision=self.pick("allow", "allow_session", "deny", "expired", "pc", "handed_back"))
+        elif kind == "notice":
+            code = self.pick("turn.stopped", "launch.settings_changed", "launch.settings_changed", "command.failed", "command.compacted", "other")
+            mine = [c for c, (its, _) in self.commands.items() if its == s]
+            self.event(s, kind, level=self.pick("info", "warn"), code=code, text=self.pick("Said", "Said again"),
+                       command_id="{{" + self.r.choice(mine) + "}}" if mine and self.maybe() else None,
+                       detail=self.pick(None, {"code": "command_failed", "name": "compact"}, {"code": "claude_not_resumed", "hint": "claude"}))
+        elif kind == "command.output":
+            mine = [(c, name) for c, (its, name) in self.commands.items() if its == s]
+            command, name = self.r.choice(mine) if mine else (None, "context")
+            self.event(s, kind, command_id="{{" + command + "}}" if command and self.maybe(0.8) else None, name=name, args=self.pick(None, "why?"), text="out")
+        elif kind in ("side.updated", "side.partial"):
+            mine = [a for a, its in self.asked.items() if its == s]
+            asked, side = self.pick(("x1", "s1"), ("x2", "s2"))
+            if mine and self.maybe(0.7):
+                one = self.r.choice(mine)
+                asked, side = "{{" + one + "}}", "{{" + one + ".side}}"
+            if kind == "side.partial":
+                self.mac(t=kind, s=s, side=side, command_id=asked, text="So far")
+            else:
+                self.event(s, kind, side=side, command_id=asked, state=self.pick("asking", "asking", "answered", "answered", "failed", "cancelled", "cleared"),
+                           question="Why?", answer="Because.", reason="It failed")
+        elif kind == "launch.updated":
+            n = self.seq[""] = self.seq.get("", 0) + 1
+            self.mac(t="event", s="", seq=n, at=T + n, kind=kind, **self.launch())
+        else:
+            self.event(s, kind, by=self.pick("pc", "device"), reason="ended")
+
+    def done(self, here):
+        s = self.r.choice(here)
+        mine = [a for a, its in self.sent.items() if its == s]
+        what = self.r.choices(["write", "send", "answer", "cancel", "again", "command", "command_end", "side", "side_end", "title", "launch"],
+                              [5, 10, 8, 5, 4, 3, 3, 4, 3, 1, 1])[0]
+        if what == "write":
+            self.do("write", s=s, text=self.pick(*self.TEXTS))
+        elif what == "send":
+            text = self.pick("go on", "run it", "one\ntwo", "look")
+            name = f"c{len(self.sent) + 1}"
+            self.sent[name] = s
+            fields = {"attachments": ["i1"]} if self.maybe(0.15) else {}
+            if self.maybe(0.7):
+                self.do("write", s=s, text=text)
+            self.do("send", s=s, text=text, **{"as": name}, **fields)
+        elif what == "answer" and mine:
+            how = self.pick("answered", "answered", "refused", "lost")
+            self.do(how, **{"as": self.r.choice(mine[-3:])}, **({"draft": self.pick("go on", "run it")} if how == "lost" else {}))
+        elif what == "cancel" and mine:
+            self.do(self.pick("cancel", "cancel", "cancel_answered"), s=s, id="{{" + self.r.choice(mine[-3:]) + "}}")
+        elif what == "again" and mine:
+            self.do("send_again", s=s, id="{{" + self.r.choice(mine) + "}}")
+        elif what == "command":
+            name, command = f"k{len(self.commands) + 1}", self.pick("compact", "context", "btw")
+            self.commands[name] = (s, command)
+            args = self.pick("", "why?")
+            self.do("write", s=s, text=f"/{command} {args}".strip())
+            self.do("command", s=s, name=command, args=args, **{"as": name})
+            self.do("command_runs", s=s, name=command, id="{{" + name + "}}")
+        elif what == "command_end":
+            of = [c for c, (its, _) in self.commands.items() if its == s]
+            if of:
+                self.do(self.pick("command_taken", "command_failed"), s=s, id="{{" + self.r.choice(of) + "}}", on=self.maybe())
+        elif what == "side":
+            name = f"q{len(self.asked) + 1}"
+            self.asked[name] = s
+            self.do("side_ask", s=s, text="Why?", **{"as": name})
+        elif what == "side_end":
+            of = [a for a, its in self.asked.items() if its == s]
+            how = self.pick("side_shown", "side_unread", "side_clear", "side_add") if not of or self.maybe() else self.pick("side_failed", "side_remove", "side_cleared", "side_not_cleared")
+            one = self.r.choice(of) if of else ""
+            fields = {"side_shown": {"on": self.maybe()}, "side_add": {"text": "And?"}, "side_failed": {"id": "{{" + one + "}}", "why": "offline"},
+                      "side_remove": {"id": "{{" + one + "}}"}, "side_cleared": {"side": "{{" + one + ".side}}"},
+                      "side_not_cleared": {"side": "{{" + one + ".side}}"}}.get(how, {})
+            self.do(how, s=s, **fields)
+        elif what == "title":
+            self.do("conversation_title", s=s, text="From the history")
+        elif what == "launch":
+            self.do("launch_taken", launch=self.pick("l-1", "l-2"), agent="claude", path="/src/shop", on=self.maybe())
+
+    def scenario(self, length):
+        # Both sessions are there from the start: a step needs the one it is of.
+        self.mac(t="welcome", host={"name": "Desk", "side_chat": True, "prompt_cancel": True}, sessions=[self.summary("claude:a"), self.summary("codex:b")])
+        while len(self.steps) < length:
+            if self.maybe(0.03):
+                self.welcome()
+            elif self.maybe(0.08):
+                self.mac(t="caught_up")
+            elif self.maybe(0.7):
+                self.said()
+            else:
+                self.done(["claude:a", "codex:b"])
+        return {"steps": self.steps}
+
+
+# This Mac's log
+
+
+def from_log(directory):
+    """Each session's events as they were stored: once live, once with the first half replayed."""
+    db = sqlite3.connect(f"file:{LOG}?mode=ro", uri=True)
+    sessions = {}
+    # Not the last hour's: the apps read the clock one after the other, and say "now" of what just was.
+    old = "SELECT session_id, seq, created_at, body_json FROM events WHERE created_at < ? ORDER BY session_id, seq"
+    now = time.time() * 1000
+    for s, seq, at, text in db.execute(old, [now - 3600_000]):
+        body = json.loads(text)
+        # A notice is shown for a day: not one that gets a day old between the two apps.
+        if not s and abs(now - body.get("at", at) - 24 * 3600_000) < 3600_000:
+            continue
+        # The stored text itself goes in, for its numbers and for keys given twice.
+        head = {k: v for k, v in {"t": "event", "s": s, "seq": seq, "at": at}.items() if k not in body}
+        text = json.dumps(head, ensure_ascii=False)[:-1] + ", " + text.lstrip()[1:]
+        sessions.setdefault(s, []).append((body, {"mac": text}))
+    db.close()
+    host = sessions.pop("", [])
+    caught_up = {"mac": {"t": "caught_up"}}
+    about = {"name": "Mac", "side_chat": True, "prompt_cancel": True}
+
+    def write(name, steps):
+        # Read every so often: a long conversation has thousands of rows.
+        (directory / f"{name}.json").write_text(json.dumps({"every": max(1, len(steps) // 150), "steps": steps}))
+
+    for n, (s, events) in enumerate(sessions.items()):
+        first = next((body for body, _ in events if body["kind"] == "session.updated"), None)
+        if first is None:
+            continue
+        summary = {k: v for k, v in first.items() if k not in ("s", "seq", "at", "kind")} | {"turn": "idle", "rc": True, "status": "active"}
+        welcome = {"mac": {"t": "welcome", "host": about, "sessions": [summary]}}
+        launch = (first.get("launch") or {}).get("id")
+        launches = [step for body, step in host if launch is not None and body.get("launch") == launch]
+        events = [step for _, step in events]
+        half = len(events) // 2
+        write(f"log-live-{n:03}", [welcome, caught_up, *launches, *events])
+        write(f"log-replayed-{n:03}", [welcome, *launches, *events[:half], caught_up, *events[half:]])
+    write("log-host", [{"mac": {"t": "welcome", "host": about, "sessions": []}}, caught_up, *(step for _, step in host)])
+    return len(sessions), len(host) + sum(map(len, sessions.values()))
+
+
+# Commands
+
+
+def record(args):
+    with tempfile.TemporaryDirectory() as temp:
+        out = Path(temp)
+        play_ios(SCENARIOS, out, args.simulator)
+        for file in scenarios(SCENARIOS):
+            steps = [json.dumps(step, ensure_ascii=False, sort_keys=True) for step in came(out, file.name)]
+            expected = "[\n" + ",\n".join(steps) + "\n]\n"
+            to = file.with_name(file.stem + ".expected.json")
+            if not to.exists() or to.read_text() != expected:
+                to.write_text(expected)
+                print(f"wrote {to.relative_to(ROOT)}")
+
+
+def compare(args):
+    with tempfile.TemporaryDirectory(prefix="denrei-scenarios-") as temp:
+        source, ios, android = (Path(temp) / name for name in ("source", "iPhone", "Android"))
+        for directory in (source, ios, android):
+            directory.mkdir()
+        seed = args.seed if args.seed is not None else random.randrange(1_000_000)
+        for n in range(args.random):
+            (source / f"random-{seed + n}.json").write_text(json.dumps(Random(seed + n).scenario(args.length), ensure_ascii=False))
+        print(f"{args.random} random scenarios of {args.length} steps, --seed {seed}")
+        if args.log:
+            print("{} sessions with {} events from this Mac's log".format(*from_log(source)))
+        with ThreadPoolExecutor() as pool:
+            for done in [pool.submit(play_ios, source, ios, args.simulator, args.log), pool.submit(play_android, source, android, args.log)]:
+                done.result()
+        wrong = []
+        for file in scenarios(source):
+            found = differences(came(ios, file.name), came(android, file.name))
+            if found:
+                wrong.append(file)
+                private = file.name.startswith("log-")
+                if len(wrong) <= args.show:
+                    report(file.stem, found, private, json.loads(file.read_text()).get("every", 1))
+        if not wrong:
+            print("Both apps show the same.")
+            return
+        random_ones = [f for f in wrong if not f.name.startswith("log-")]
+        if random_ones:
+            kept = Path(tempfile.mkdtemp(prefix="denrei-scenarios-that-differ-"))
+            for file in random_ones:
+                shutil.copy(file, kept)
+            print(f"The random ones that differ are in {kept}")
+        sys.exit(f"{len(wrong)} of {len(scenarios(source))} differ.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--simulator", default="iPhone 17 Pro")
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("record")
+    c = commands.add_parser("compare")
+    c.add_argument("--random", type=int, default=200, help="how many random scenarios")
+    c.add_argument("--length", type=int, default=120, help="their steps")
+    c.add_argument("--seed", type=int)
+    c.add_argument("--log", action="store_true", help="also this Mac's own events, which stay private")
+    c.add_argument("--show", type=int, default=5, help="how many that differ are described")
+    args = parser.parse_args()
+    {"record": record, "compare": compare}[args.command](args)
+
+
+if __name__ == "__main__":
+    main()

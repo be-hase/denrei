@@ -1,0 +1,37 @@
+# Scenarios
+
+What a Mac says and what the user does, step by step, and what an app has to show after each step. The iPhone's app and Android's play the same ones in their tests (`ScenarioTests.swift`, `ScenarioTest.kt`), without a connection: the messages go in as they would come from the channel, and what is read is what the screens are made of (names, the list, the timeline's rows and how they fold, deliveries, the approval, the composer, the side chat, launches, what a session's menu offers and says).
+
+`<name>.json` has the steps, and `<name>.expected.json` what the iPhone's app shows: one line for each step, with what changed.
+
+## Steps
+
+A step with `mac` is a message of the Mac's ([05-protocol](../../docs/spec/05-protocol.md#application-messages)). Given as text rather than as an object, it goes to the app exactly as it is written, which matters for numbers and for keys given twice.
+
+A step with `do` is something the user, or the app for them, does in session `s`:
+
+| `do` | What |
+| --- | --- |
+| `write` | The composer has `text` |
+| `send` | An instruction is handed to the channel: `text`, with `attachments`, and `command` and `args` for a slash command, of which `draft` was written |
+| `answered`, `refused`, `lost` | What became of the one sent `as` a name: the Mac took it, refused it, or the connection was lost before it answered (`draft` is what the composer had) |
+| `cancel`, `cancel_answered` | Cancel was tapped for the queued instruction `id`, and the Mac answered |
+| `send_again` | Send Again on the row of `id` |
+| `command`, `command_runs`, `command_taken`, `command_failed` | A command the Mac runs: sent `as` a name, its row shown, taken, or failed (with `on`, refused) |
+| `commands`, `commands_failed`, `settings_answered`, `conversation_title` | Answers of the Mac to what the app asked |
+| `side_…` | The side chat: its sheet shown (`on`) or not, a question asked `as` a name, and so on |
+| `launch_taken`, `failure_seen`, `dismiss` | The Mac took a launch (`on`: one sent again), its failure was seen, a notice dismissed |
+
+An id the app makes gets the name in `as`, and is written `{{name}}` in later steps and in what is expected; one without a name gets a number. `"{{now}}"` is the time of the test, and a time within ten minutes of it reads as `now`.
+
+## What is expected
+
+Each entry has only what changed since the one before. A key is a fact of the Mac's (`list.running`), or of a session's (`claude:a title`); null means that it is gone. Of a list, `keep` says how many of its first entries stayed, and `then` has the rest. What is off, empty or absent isn't said. Nor is the input of an approval that the app couldn't read exactly: it can't be allowed there, and what is left of it is up to the parser.
+
+What the iPhone's app does is what is expected, so `scripts/scenarios.py record` writes these files. Run it after a scenario was added or changed, or after a change of what the apps do on purpose, and read the diff before it is committed: each line of it is something a user sees differently.
+
+`scripts/scenarios.py compare` plays random scenarios in both apps, and with `--log` also what this Mac's Denrei has stored, which stays on the Mac.
+
+## What they don't cover
+
+How it looks on the screen, images being uploaded, a connection that is made and lost, New Session's form, background tasks, and voice.

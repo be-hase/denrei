@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.hsbrysk.denrei.tr
+import java.text.BreakIterator
 
 /** The sections of the session list. */
 enum class Section {
@@ -264,7 +265,7 @@ class SessionModel(summary: SessionSummary, val host: HostConnection? = null) {
 
     fun delivery(item: TimelineItem) = item.commandId?.let { deliveries[it] }
 
-    fun failure(item: TimelineItem) = item.commandId?.takeIf { item.id.startsWith("failed-") }?.let { failures[it] }
+    fun failure(item: TimelineItem) = item.commandId?.let { failures[it] }
 
     /** The command for this instruction: the unanswered one if it is the same, else a new one. */
     fun attempt(text: String, attachments: List<String>, command: PromptCommand? = null): PromptAttempt {
@@ -703,7 +704,7 @@ class SessionModel(summary: SessionSummary, val host: HostConnection? = null) {
             append(TimelineItem(row, event.at, TimelineItem.Assistant(body.markdown, body.final), files = files))
         }
         if (live && body.final) latestReply = row to body.markdown
-        body.markdown.lineSequence().lastOrNull { it.isNotBlank() }?.let { lastLine = it }
+        body.markdown.split(lineEnd).lastOrNull { it.isNotBlank() }?.let { lastLine = it }
     }
 
     private fun finished(id: String, at: Long, body: Event.ToolFinished) {
@@ -840,12 +841,16 @@ class SessionModel(summary: SessionSummary, val host: HostConnection? = null) {
     }
 
     private fun name(prompt: String, command: PromptCommand?): String? {
-        val line = (command?.text(summary.agent) ?: prompt).lineSequence().map { it.trim() }.find { it.isNotEmpty() }
-        return line?.let { if (it.length > 80) it.take(80) + "…" else it }
+        val line = (command?.text(summary.agent) ?: prompt).splitToSequence(lineEnd).map { it.trim() }.find { it.isNotEmpty() } ?: return null
+        // By characters as they are seen: an emoji isn't cut in two.
+        val ends = BreakIterator.getCharacterInstance().apply { setText(line) }
+        val end = ends.next(80)
+        return if (end == BreakIterator.DONE || end == line.length) line else line.take(end) + "…"
     }
 
     companion object {
         const val DEVICE = "device"
+        private val lineEnd = Regex("\\R")
         internal const val CLAUDE_WORKTREES = "/.claude/worktrees/"
         internal const val CODEX_WORKTREES = "/.codex/worktrees/"
 

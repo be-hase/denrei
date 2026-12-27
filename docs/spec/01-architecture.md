@@ -440,7 +440,7 @@ ios/                     Xcode project (generated from project.yml with XcodeGen
 android/                 Gradle project
   app/                   the Android app (Kotlin); builds denrei-device for it
   strings/               the texts of the Android app alone
-protocol/                test vectors used by both Rust and Swift tests, and the fingerprint word list
+protocol/                test vectors used by both Rust and Swift tests, the scenarios both apps play, and the fingerprint word list
 scripts/                 end-to-end tests and build checks
 site/                    the website (GitHub Pages), with the Mac app's appcast
 docs/model/              Quint model of the session lifecycle, ProVerif models, Kani proofs

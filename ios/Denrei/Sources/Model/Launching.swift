@@ -417,7 +417,10 @@ extension HostConnection {
 
     /// The launch that started `session`, if this device knows it.
     func launch(of session: String) -> Launch? {
-        launches.values.first { $0.session == session }
+        // A conversation resumed has one for each time: the one that runs, else the last seen ended.
+        launches.values.filter { $0.session == session }.max {
+            ($0.active ? 1 : 0, endedOrder[$0.id, default: 0], $0.id) < ($1.active ? 1 : 0, endedOrder[$1.id, default: 0], $1.id)
+        }
     }
 }
 

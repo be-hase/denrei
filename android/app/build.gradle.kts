@@ -211,4 +211,10 @@ tasks.withType<Test>().configureEach {
     dependsOn(strings)
     systemProperty("denrei.strings", layout.buildDirectory.file("generated/strings/strings.json").get().asFile.path)
     systemProperty("denrei.sources", layout.projectDirectory.dir("src/main/kotlin").asFile.path)
+    // The scenarios both apps play (protocol/scenarios), or those of scripts/scenarios.py.
+    val scenarios = System.getenv("DENREI_SCENARIOS") ?: rootProject.file("../protocol/scenarios").canonicalPath
+    inputs.dir(scenarios).withPropertyName("scenarios").withPathSensitivity(PathSensitivity.RELATIVE)
+    systemProperty("denrei.scenarios", scenarios)
+    val written = System.getenv("DENREI_SCENARIOS_OUT")
+    outputs.upToDateWhen { written == null }
 }

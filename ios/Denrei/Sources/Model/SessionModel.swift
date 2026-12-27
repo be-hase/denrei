@@ -723,7 +723,7 @@ final class SessionModel: Identifiable {
 
     /// The first line of an instruction, as a name: at most 80 characters of it.
     private static func name(of prompt: String, command: PromptCommand?, agent: Agent) -> String? {
-        let text = command.map { (agent == .codex ? "$" : "/") + $0.name + ($0.args.isEmpty ? "" : " " + $0.args) } ?? prompt
+        let text = command?.text(for: agent) ?? prompt
         let line = text.split(whereSeparator: \.isNewline).lazy
             .map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty }
         return line.map { $0.count > 80 ? $0.prefix(80) + "…" : $0 }
@@ -938,7 +938,7 @@ final class SessionModel: Identifiable {
                 append(TimelineItem(id: id, at: at, kind: .assistant(markdown: markdown, final: final), files: files))
             }
             if live, final { latestReply = Reply(id: id, markdown: markdown) }
-            if let line = markdown.split(separator: "\n").last(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) {
+            if let line = markdown.split(whereSeparator: \.isNewline).last(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) {
                 lastLine = String(line)
             }
         case .toolStarted(let t):

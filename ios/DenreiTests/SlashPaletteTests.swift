@@ -375,6 +375,9 @@ struct AppCommandsTests {
         #expect(files.map(\.path) == ["src/a.ts", "old.txt"])
         #expect(files[1].diff == "@@ -1 +0,0 @@\n-gone")
         #expect(UnifiedDiff.files("--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b").map(\.path) == ["x"])
+        // Files with CRLF line ends.
+        let crlf = "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\r\n+b\r\ndiff --git a/y b/y\n--- a/y\n+++ b/y\n@@ -1 +1 @@\n-c\r\n+d\r\n"
+        #expect(UnifiedDiff.files(crlf).map(\.path) == ["x", "y"])
     }
 
     private func model() throws -> SessionModel {

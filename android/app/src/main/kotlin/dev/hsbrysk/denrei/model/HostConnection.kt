@@ -480,7 +480,7 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
     val stopFailures: Set<String> get() = launching.stopFailures
 
     /** The launch that started [session], if this device knows it. */
-    fun launchOf(session: String): Launch? = launches.values.find { it.session == session }
+    fun launchOf(session: String): Launch? = launching.of(session)
 
     /** Whether [request] fits in one channel message. */
     fun fits(request: LaunchRequest) =
