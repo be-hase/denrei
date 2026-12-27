@@ -81,7 +81,7 @@ struct BackgroundTasksTests {
 
     /// A subagent's page is read on from what may still change, and shows its calls together.
     @Test func aSubagentsLogIsReadOn() async throws {
-        var asked: [DenreiKit.SubagentLog.Asked] = []
+        var asked: [DenreiKit.Command.Op.LogPart] = []
         let call = #"{"id":"2","kind":"tool","name":"Grep","summary":"Grep x","input":{"pattern":"x"}"#
         let (host, model) = try host(session) { op in
             guard case let .taskLog(_, "a1", page) = op else { return #"{"t":"result","ok":false,"code":"unavailable","message":"x"}"# }

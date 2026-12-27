@@ -305,7 +305,7 @@ struct AttachmentTests {
         }
     }
 
-    @Test func commandsAndEventsReadAsTheProtocolSays() throws {
+    @Test func commandsAndImagesReadAsTheProtocolSays() throws {
         func json(_ op: Command.Op) throws -> [String: JSONValue] {
             try JSONDecoder().decode([String: JSONValue].self, from: JSONEncoder().encode(Command(op)))
         }
@@ -335,23 +335,11 @@ struct AttachmentTests {
                                 host: "h", session: "s", summary: "")
         }
 
-        let user = try JSONDecoder().decode(ServerMessage.self, from: Data(#"""
-            {"t":"event","s":"claude:s","seq":1,"at":1,"kind":"message.user","origin":"device","text":"",
-             "attachments":[{"id":"a1","mime":"image/jpeg","bytes":10,"width":4,"height":3,"thumb":"dA=="},{"mime":"x"}]}
-            """#.utf8))
-        guard case .event(let e) = user, case let .messageUser(_, _, _, text, attachments) = e.body else {
-            Issue.record("message.user"); return
-        }
-        #expect(text.isEmpty && attachments == [Attachment(id: "a1", mime: "image/jpeg", bytes: 10, width: 4, height: 3,
-                                                            thumb: Data("t".utf8))])
-        let tool = try JSONDecoder().decode(ServerMessage.self, from: Data(#"""
-            {"t":"event","s":"claude:s","seq":2,"at":1,"kind":"tool.finished","ok":true,
-             "image":{"id":"a2","mime":"image/png","bytes":5,"width":1,"height":1}}
-            """#.utf8))
-        guard case .event(let t) = tool, case let .toolFinished(_, _, _, image) = t.body else {
-            Issue.record("tool.finished"); return
-        }
-        #expect(image?.id == "a2" && image?.thumb == nil)
+        func attachment(_ json: String) throws -> DenreiKit.Attachment { try JSONDecoder().decode(DenreiKit.Attachment.self, from: Data(json.utf8)) }
+        #expect(try attachment(#"{"id":"a1","mime":"image/jpeg","bytes":10,"width":4,"height":3,"thumb":"dA=="}"#)
+            == DenreiKit.Attachment(id: "a1", mime: "image/jpeg", bytes: 10, width: 4, height: 3, thumb: Data("t".utf8)))
+        #expect(try attachment(#"{"id":"a2","mime":"image/png","bytes":5,"width":1,"height":1}"#).thumb == nil)
+        #expect(throws: (any Error).self) { try attachment(#"{"mime":"x"}"#) }
 
         let vocab = Vocabulary(data: .object([
             "terms": .array([.string("main"), .string(""), .integer(3), .string("HostConnection")]), "partial": .bool(true),

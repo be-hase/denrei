@@ -32,12 +32,6 @@ public struct Attachment: Decodable, Sendable, Equatable, Hashable, Identifiable
         height = c.get("height", 0)
         thumb = (c.opt("thumb") as String?).flatMap { Data(base64Encoded: $0) }
     }
-
-    /// One of a list: an entry that doesn't read as an attachment is left out, not the list.
-    struct Lenient: Decodable {
-        var attachment: Attachment?
-        init(from decoder: any Decoder) throws { attachment = try? Attachment(from: decoder) }
-    }
 }
 
 /// Uploading and downloading attachments over a channel, in chunks

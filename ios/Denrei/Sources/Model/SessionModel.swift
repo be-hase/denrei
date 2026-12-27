@@ -309,11 +309,6 @@ final class SessionModel: Identifiable {
         return (String(cwd[..<made.lowerBound] + below), true)
     }
 
-    /// The name Claude Code made up for the worktree `cwd` is in.
-    static func worktreeName(of cwd: String) -> String? {
-        cwd.range(of: "/.claude/worktrees/").map { String(cwd[$0.upperBound...].prefix { $0 != "/" }) }
-    }
-
     // What the core says
 
     /// What changed in a session.

@@ -35,12 +35,6 @@ public struct NamedFile: Decodable, Sendable, Equatable, Hashable {
         default: nil
         }
     }
-
-    /// One of a list: an entry that doesn't read is left out, not the list.
-    struct Lenient: Decodable {
-        var file: NamedFile?
-        init(from decoder: any Decoder) throws { file = try? NamedFile(from: decoder) }
-    }
 }
 
 /// Fetching the files that a reply names, part by part (`file.get`).

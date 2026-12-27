@@ -243,136 +243,9 @@ import Testing
         guard case .welcome(let w) = msg else { Issue.record("not welcome"); return }
         #expect(w.host.name == "mac" && w.host.agents == ["claude": "2.1"] && w.clock == 7)
         #expect(w.host.discoveryKey == nil)
-        #expect(w.sessions.count == 1, "a summary without an id is skipped")
-        let s = try #require(w.sessions.first)
-        #expect(s.id == "claude:a" && s.agent == .claude && s.turn == .awaitingApproval && s.rc && s.queue == 1)
-        #expect(s.lastSeq == 9 && s.attachHint == "claude attach a" && s.label == nil)
-        #expect(w.gaps == ["claude:a": "truncated"])
     }
 
-    @Test func launching() throws {
-        guard case .welcome(let bare) = try decode(#"{"t":"welcome","host":{"name":"mac","version":"1"},"clock":1}"#) else {
-            Issue.record("not welcome"); return
-        }
-        #expect(bare.launches.isEmpty, "absent when there are none")
-        guard case .welcome(let w) = try decode("""
-            {"t":"welcome","host":{"name":"mac","version":"1"},"clock":1,
-             "sessions":[{"id":"claude:n","agent":"claude","surface":"launched","launch":{"id":"k3","attach_hint":"claude attach n"}}],
-             "launches":[{"launch":"k3","agent":"claude","path":"/w/r","worktree":true,"state":"bound","device":"phone",
-                          "session":"claude:n","attach_hint":"claude attach n","later":1},
-                         {"launch":"k4","agent":"codex","path":"/w/s","state":"starting","device":"pad"},
-                         {"agent":"codex"}]}
-            """) else { Issue.record("not welcome"); return }
-        #expect(w.launches.count == 2, "one without an id is skipped")
-        #expect(w.launches[0] == Launch(
-            id: "k3", agent: .claude, path: "/w/r", worktree: true, state: .bound, device: "phone",
-            session: "claude:n", attachHint: "claude attach n"))
-        #expect(w.launches[0].active && w.launches[1].active && w.launches[1].state == .starting && !w.launches[1].worktree)
-        #expect(w.sessions.first?.launchID == "k3" && w.sessions.first?.surface == .launched)
-
-        guard case .event(let e) = try decode(#"""
-            {"t":"event","s":"","seq":5,"at":10,"kind":"launch.updated","launch":"k4","agent":"codex","path":"/w/s",
-             "state":"failed","device":"pad","reason":"not confirmed in time","detail":{"code":"not_confirmed"},"command_id":"c4"}
-            """#), case .launchUpdated(let l) = e.body
-        else { Issue.record("launch.updated"); return }
-        #expect(e.s.isEmpty && l.id == "k4" && l.state == .failed && l.reason?.english == "not confirmed in time" && !l.active)
-        #expect(l.reason?.code == "not_confirmed")
-        #expect(l.commandID == "c4")
-        guard case .event(let n) = try decode(#"""
-            {"t":"event","s":"","seq":7,"at":10,"kind":"notice","level":"info","code":"launch.stopped","text":"stopped","launch":"k4"}
-            """#), case .notice(let level, let code, _, let launch, _) = n.body
-        else { Issue.record("notice"); return }
-        #expect(level == .info && code == "launch.stopped" && launch == "k4")
-        guard case .event(let odd) = try decode(#"{"t":"event","s":"","seq":6,"at":10,"kind":"launch.updated","state":"x"}"#),
-              case .unknown = odd.body
-        else { Issue.record("a launch.updated without an id is unknown"); return }
-
-        let page = LaunchCandidates(data: .object([
-            "candidates": .array([
-                .object(["name": .string("r"), "path": .string("/w/r"), "last_used": .integer(1765700000123), "git": .bool(true)]),
-                .object(["path": .string("/w/plain")]),
-                .object(["name": .string("no path")]),
-            ]),
-            "cursor": .string("50"),
-        ]))
-        #expect(page.candidates == [
-            LaunchCandidate(name: "r", path: "/w/r", lastUsed: 1765700000123, git: true),
-            LaunchCandidate(name: "plain", path: "/w/plain", lastUsed: 0, git: false),
-        ])
-        #expect(page.cursor == "50")
-        #expect(LaunchCandidates(data: .object(["candidates": .array([])])) == LaunchCandidates(data: nil))
-    }
-
-    @Test func launchSettingsAreReadAndChecked() throws {
-        #expect(LaunchSettings(json: nil).isDefault)
-        #expect(LaunchSettings(json: .object(["model": .string("opus"), "effort": .number(3), "mode": .string("plan")]))
-            == LaunchSettings(model: "opus", mode: "plan"))
-        for good in ["opus", "gpt-5.2-codex", "claude-opus-4-1[1m]", "a:b_c", String(repeating: "a", count: 64)] {
-            #expect(LaunchSettings.validModel(good), "\(good)")
-        }
-        for bad in ["", "-opus", "op us", "opus;", "モデル", String(repeating: "a", count: 65)] {
-            #expect(!LaunchSettings.validModel(bad), "\(bad)")
-        }
-        #expect(!LaunchSettings.modes(.claude).contains("bypassPermissions") && LaunchSettings.modes(.codex).isEmpty)
-        #expect(LaunchSettings.efforts(.codex) == ["minimal", "low", "medium", "high", "xhigh"])
-    }
-
-    @Test func catalogModelsAreRead() throws {
-        for good in ["low", "persistent", "x-1_2", String(repeating: "a", count: 32)] {
-            #expect(LaunchSettings.validEffort(good), "\(good)")
-        }
-        for bad in ["", "-x", "High", "a b", "a\"", "a.b", "é", String(repeating: "a", count: 33)] {
-            #expect(!LaunchSettings.validEffort(bad), "\(bad)")
-        }
-        let data: JSONValue = .object(["models": .array([
-            .object(["model": .string("gpt-a"), "name": .string("GPT-A"), "default_effort": .string("medium"),
-                     "efforts": .array([.string("low"), .string("medium"), .string("BAD"), .number(1), .string("low"),
-                                        .string("persistent")])]),
-            // No name: the model is shown; a default not among its levels is dropped.
-            .object(["model": .string("gpt-b"), "name": .string(" "), "default_effort": .string("max"),
-                     "efforts": .array([.string("low")])]),
-            .object(["model": .string("-x"), "name": .string("flag")]),
-            .object(["name": .string("no model")]),
-            .string("odd"),
-            .object(["model": .string("gpt-a"), "name": .string("again")]),
-            .object(["model": .string("gpt-c")]),
-        ])])
-        #expect(AgentModel.list(data: data) == [
-            AgentModel(model: "gpt-a", name: "GPT-A", defaultEffort: "medium", efforts: ["low", "medium", "persistent"]),
-            AgentModel(model: "gpt-b", name: "gpt-b", efforts: ["low"]),
-            AgentModel(model: "gpt-c", name: "gpt-c"),
-        ])
-        #expect(AgentModel.list(data: nil).isEmpty)
-        #expect(AgentModel.list(data: .object(["models": .string("x")])).isEmpty)
-        // The default mark: only the first model marked keeps it; anything but true is none.
-        let marked = AgentModel.list(data: .object(["models": .array([
-            .object(["model": .string("a"), "default": .string("yes")]),
-            .object(["model": .string("b"), "default": .bool(true)]),
-            .object(["model": .string("c"), "default": .bool(true)]),
-        ])]))
-        #expect(marked.map(\.isDefault) == [false, true, false])
-        #expect(AgentModel.defaultModel(in: marked)?.model == "b")
-        #expect(AgentModel.defaultModel(in: []) == nil)
-        #expect(try json(Command(.launchModels(agent: .codex), id: "1", commandID: "c", sentAt: Date(timeIntervalSince1970: 5)))
-            as NSDictionary == ["t": "cmd", "id": "1", "command_id": "c", "sent_at": 5000, "op": "launch.models",
-                                "agent": "codex"] as NSDictionary)
-        #expect(Command.Op.launchModels(agent: .codex).channelOnly && Command.channelOnlyOps.contains("launch.models"))
-    }
-
-    @Test func slashCommandsAreReadLeniently() throws {
-        let data = JSONValue.object(["commands": .array([
-            .object(["name": .string("a"), "run": .string("agent")]),
-            .object(["name": .string("b"), "run": .string("later"), "kind": .string("skill")]),
-            .object(["name": .string("a"), "run": .string("daemon")]),
-            .object(["run": .string("agent")]),
-            .string("c"),
-        ])])
-        #expect(SlashCommand.list(data: data) == [
-            SlashCommand(name: "a", run: .agent), SlashCommand(name: "b", kind: "skill", run: .none),
-        ])
-        #expect(SlashCommand.list(data: nil).isEmpty && SlashCommand.freshAt(data: data) == nil)
-        #expect(SlashCommand.fallback(launched: true).map(\.name) == ["model"])
-        #expect(SlashCommand.fallback(launched: false).isEmpty)
+    @Test func commandsOfASession() throws {
         let at = Date(timeIntervalSince1970: 5)
         #expect(try json(Command(.sessionCommand(session: "claude:x", name: "usage"), id: "1", commandID: "c", sentAt: at))
             as NSDictionary == ["t": "cmd", "id": "1", "command_id": "c", "sent_at": 5000, "op": "session.command",
@@ -413,56 +286,11 @@ import Testing
         #expect(defaults["model"] == nil && defaults["effort"] == nil && defaults["mode"] == nil)
         #expect(Command.Op.launchCandidates(agent: .claude).channelOnly && Command.Op.sessionEnd(.launch("k")).channelOnly)
         #expect(!Command.Op.turnStop(session: "s").channelOnly)
+        #expect(Command.Op.launchModels(agent: .codex).channelOnly && Command.channelOnlyOps.contains("launch.models"))
         // Never in the outbox: it goes only on a channel.
         #expect(throws: OutboxEntry.ChannelOnly.self) {
             try OutboxEntry(command: Command(.sessionEnd(.session("claude:n"))), host: "h", session: "claude:n", summary: "End")
         }
-    }
-
-    @Test func events() throws {
-        func event(_ fields: String) throws -> Event {
-            guard case .event(let e) = try decode(#"{"t":"event","s":"claude:a","seq":3,"at":10,"# + fields + "}") else {
-                throw DenreiError.malformed("not an event")
-            }
-            return e
-        }
-        guard case .messageAssistant(true, "done", []) = try event(#""kind":"message.assistant","final":true,"markdown":"done""#).body
-        else { Issue.record("message.assistant"); return }
-        guard case .sessionUpdated(let s) = try event(#""kind":"session.updated","id":"claude:a","agent":"codex","turn":"new_state""#).body,
-              s.agent == .codex, s.turn.rawValue == "new_state"
-        else { Issue.record("session.updated"); return }
-        guard case .approvalRequested(let a) = try event(#"""
-            "kind":"approval.requested","n":4,"tool":"Bash","summary":"ls","input":{"command":"ls","n":[1,null]},
-            "command":"ls","cwd":"/Users/u/work","options":["allow","deny","maybe"],"wait_until":99,"displayable":true,"digest":"d1"
-            """#).body
-        else { Issue.record("approval.requested"); return }
-        #expect(a.n == 4 && a.options == [.allow, .deny, "maybe"] && a.command == "ls" && a.displayable)
-        #expect(a.cwd == "/Users/u/work")
-        #expect(!a.runsOutside("/Users/u/work") && !a.runsOutside("/Users/u/work/") && !a.runsOutside("/Users/u"))
-        #expect(!a.runsOutside(nil) && !a.runsOutside(""))
-        #expect(a.runsOutside("/Users/u/work/app") && a.runsOutside("/Users/u/wor") && a.runsOutside("/Users/u/other"))
-        var b = a
-        b.cwd = "/Users/u/work/../other"
-        #expect(b.runsOutside("/Users/u/work"))
-        #expect(a.digest == "d1")
-        #expect(a.input == .object(["command": .string("ls"), "n": .array([.integer(1), .null])]))
-        guard case .promptState("c1", .queued, nil, 2) = try event(#""kind":"prompt.state","command_id":"c1","state":"queued","position":2"#).body
-        else { Issue.record("prompt.state"); return }
-        guard case .promptState("c2", .sent, nil, nil) = try event(#""kind":"prompt.state","command_id":"c2","state":"sent""#).body
-        else { Issue.record("prompt.state sent"); return }
-        guard case .turnUpdated(.running, 5, .device) = try event(#""kind":"turn.updated","state":"running","gen":5,"origin":"device""#).body
-        else { Issue.record("turn.updated"); return }
-
-        // Unknown kinds, and known kinds without their required fields, are kept as unknown.
-        let future = try event(#""kind":"future.kind","x":1"#)
-        #expect(future.kind == "future.kind")
-        guard case .unknown = future.body else { Issue.record("future.kind"); return }
-        guard case .unknown = try event(#""kind":"message.user","origin":"pc""#).body else {
-            Issue.record("message.user without text"); return
-        }
-        // Optional fields of an unexpected type read as absent.
-        guard case .toolFinished(nil, true, nil, nil) = try event(#""kind":"tool.finished","ok":true,"excerpt":5"#).body
-        else { Issue.record("tool.finished"); return }
     }
 
     @Test func jsonValuesKeepIntegersExact() throws {
@@ -486,7 +314,14 @@ import Testing
         guard case .unknown(type: "rtc.offer") = try decode(#"{"t":"rtc.offer","sdp":""}"#) else {
             Issue.record("unknown"); return
         }
-        #expect(throws: (any Error).self) { try decode(#"{"t":"event","s":"x"}"#) }
+        // An entry of a log is the core's to read, once it is one.
+        guard case .event = try decode(#"{"t":"event","s":"x","seq":1,"kind":"future.kind"}"#) else {
+            Issue.record("event"); return
+        }
+        for part in [#""s":"x""#, #""s":"x","seq":1"#, #""seq":1,"kind":"notice""#] {
+            #expect(throws: (any Error).self) { try decode(#"{"t":"event","# + part + "}") }
+        }
+        #expect(throws: (any Error).self) { try decode(#"{"t":"side.partial","s":"x","side":"y","command_id":"c"}"#) }
     }
 
     /// What a newer Mac adds without a new revision: fields, and result codes, which read

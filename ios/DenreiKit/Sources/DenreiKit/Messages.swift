@@ -137,25 +137,6 @@ public struct LaunchCandidate: Sendable, Equatable, Identifiable, Decodable {
     }
 }
 
-/// A page of `launch.candidates`: newest first, with the cursor of the next page if any.
-public struct LaunchCandidates: Sendable, Equatable {
-    public var candidates: [LaunchCandidate]
-    public var cursor: String?
-
-    /// From a result's `data`; an entry that can't be read is skipped.
-    public init(data: JSONValue?) {
-        guard case .object(let fields)? = data else {
-            candidates = []
-            cursor = nil
-            return
-        }
-        let list = fields["candidates"].flatMap { try? JSONEncoder().encode($0) }
-            .flatMap { try? JSONDecoder().decode([Lenient<LaunchCandidate>].self, from: $0) } ?? []
-        candidates = list.compactMap(\.value)
-        if case .string(let c)? = fields["cursor"] { cursor = c } else { cursor = nil }
-    }
-}
-
 public struct SessionStatus: OpenEnum {
     public let rawValue: String
     public init(rawValue: String) { self.rawValue = rawValue }
@@ -191,18 +172,6 @@ public struct Decision: OpenEnum {
     public static let expired: Self = "expired"
     public static let pc: Self = "pc"
     public static let handedBack: Self = "handed_back"
-}
-
-public struct PromptState: OpenEnum {
-    public let rawValue: String
-    public init(rawValue: String) { self.rawValue = rawValue }
-    public static let queued: Self = "queued"
-    /// Handed to Codex's Stop hook; `delivered` follows once Codex goes on with it.
-    public static let sent: Self = "sent"
-    public static let delivered: Self = "delivered"
-    public static let discarded: Self = "discarded"
-    public static let rejected: Self = "rejected"
-    public static let unknown: Self = "unknown"
 }
 
 public struct NoticeLevel: OpenEnum {
@@ -259,89 +228,10 @@ public enum JSONValue: Codable, Hashable, Sendable {
     }
 }
 
-/// Whether JSON text reads back as written, so what is shown from it is what was sent:
-/// every number an integer that fits in 64 bits, or another number a `Double` holds exactly
-/// enough that it shows with the same value (not `18446744073709551616`,
-/// `0.10000000000000000001` or `-0`), and no object with two keys that read as the same
-/// string (Swift compares strings by canonical equivalence, so one would replace the other).
-/// An approval that doesn't read back isn't allowed from a summary of it.
-public enum JSONReadBack {
-    public static func exact(_ json: Data) -> Bool {
-        var inString = false
-        var escaped = false
-        var token: [UInt8] = []
-        /// Per open container: the keys of an object (nil for an array), and whether the next
-        /// string is a key.
-        var containers: [(keys: Set<String>?, expectKey: Bool)] = []
-        var stringBytes: [UInt8] = []
-        var stringIsKey = false
-        func check() -> Bool {
-            defer { token.removeAll(keepingCapacity: true) }
-            return token.isEmpty || exact(token: String(decoding: token, as: UTF8.self))
-        }
-        for byte in json {
-            if inString {
-                if escaped {
-                    escaped = false
-                } else if byte == UInt8(ascii: "\\") {
-                    escaped = true
-                } else if byte == UInt8(ascii: "\"") {
-                    inString = false
-                    if stringIsKey {
-                        // The key as it decodes.
-                        guard let key = try? JSONDecoder().decode(String.self, from: Data([UInt8(ascii: "\"")] + stringBytes + [byte])),
-                              containers[containers.count - 1].keys?.insert(key).inserted == true
-                        else { return false }
-                    }
-                    continue
-                }
-                if stringIsKey { stringBytes.append(byte) }
-                continue
-            }
-            // A number starts with a digit or a minus (not the e of true or false).
-            let starts = (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte) || byte == UInt8(ascii: "-")
-            let goesOn = [UInt8(ascii: "+"), UInt8(ascii: "."), UInt8(ascii: "e"), UInt8(ascii: "E")].contains(byte)
-            if starts || (goesOn && !token.isEmpty) {
-                token.append(byte)
-                continue
-            }
-            guard check() else { return false }
-            switch byte {
-            case UInt8(ascii: "\""):
-                inString = true
-                stringIsKey = containers.last.map { $0.keys != nil && $0.expectKey } ?? false
-                stringBytes.removeAll(keepingCapacity: true)
-            case UInt8(ascii: "{"):
-                containers.append((keys: [], expectKey: true))
-            case UInt8(ascii: "["):
-                containers.append((keys: nil, expectKey: false))
-            case UInt8(ascii: "}"), UInt8(ascii: "]"):
-                guard !containers.isEmpty else { return false }
-                containers.removeLast()
-            case UInt8(ascii: ","):
-                if !containers.isEmpty, containers[containers.count - 1].keys != nil {
-                    containers[containers.count - 1].expectKey = true
-                }
-            case UInt8(ascii: ":"):
-                if !containers.isEmpty { containers[containers.count - 1].expectKey = false }
-            default:
-                break
-            }
-        }
-        return check()
-    }
-
-    static func exact(token: String) -> Bool {
-        // A negative zero shows as 0.
-        if token.hasPrefix("-"), let value = Double(token), value == 0 { return false }
-        if !token.contains(where: { $0 == "." || $0 == "e" || $0 == "E" }) { return Int64(token) != nil }
-        guard let value = Double(token), value.isFinite else { return false }
-        // More significant digits than a Double keeps can't all be kept.
-        let mantissa = token.prefix { $0 != "e" && $0 != "E" }.filter(\.isNumber)
-        let significant = mantissa.drop { $0 == "0" }.reversed().drop { $0 == "0" }
-        guard significant.count <= 17 else { return false }
-        guard let written = Decimal(string: token), let shown = Decimal(string: "\(value)") else { return false }
-        return written == shown
+extension JSONValue {
+    var text: String? {
+        if case .string(let s) = self { return s }
+        return nil
     }
 }
 
@@ -436,16 +326,6 @@ public struct Command: Encodable, Sendable {
             session: String, text: String, attachments: [String] = [], epoch: Int64? = nil, afterSeq: Int64? = nil,
             command: PromptCommand? = nil)
 
-        /// An instruction that runs `command` in a session of `agent`, its `text` being what
-        /// a Mac that doesn't know `command` delivers (`PromptCommand.text(for:)`).
-        public static func promptCommand(
-            session: String, agent: Agent, command: PromptCommand, attachments: [String] = [], epoch: Int64? = nil,
-            afterSeq: Int64? = nil
-        ) -> Op {
-            .promptSend(
-                session: session, text: command.text(for: agent), attachments: attachments, epoch: epoch,
-                afterSeq: afterSeq, command: command)
-        }
         /// `digest`, from `approval.requested`, binds the decision to the exact input
         /// (required in sealed messages).
         case approvalDecide(session: String, n: Int64, decision: Decision, reason: String? = nil, digest: String? = nil)
@@ -509,22 +389,20 @@ public struct Command: Encodable, Sendable {
         case fileGet(session: String, seq: Int64, path: String, asset: String? = nil, offset: Int = 0)
         /// Words for speech recognition, for a session or a launch candidate's path.
         case vocabGet(VocabSource)
-        /// The slash commands a session offers: `data` reads with `SlashCommand.list(data:)`.
-        /// A daemon too old for it answers `unsupported`.
+        /// The slash commands a session offers: A daemon too old for it
+        /// answers `unsupported`.
         case commandsList(session: String)
-        /// Runs a command the daemon runs (`SlashCommand.Run.daemon`): `context` and `usage`
+        /// Runs a command the daemon runs (`run: daemon`): `context` and `usage`
         /// answer with a `command.output` event; `compact` compacts a launched session's
         /// conversation (Claude Code's as an instruction, Codex's on its app-server).
         case sessionCommand(session: String, name: String, args: String? = nil)
         /// What runs in the background of a session, what is scheduled in it and what ended
-        /// last: `data` reads with `SessionTask.list(data:)`. A Mac too old for it answers
-        /// `unsupported`.
+        /// last. A Mac too old for it answers `unsupported`.
         case tasksList(session: String)
-        /// The end of what `task` wrote, running or ended: `data` reads as
-        /// `SessionTaskOutput`.
+        /// The end of what `task` wrote, running or ended.
         case taskOutput(session: String, task: String)
-        /// What subagent `task` was told, did and said: `data` reads as `SubagentLog.Page`.
-        case taskLog(session: String, task: String, page: SubagentLog.Asked = .latest(after: nil))
+        /// What subagent `task` was told, did and said.
+        case taskLog(session: String, task: String, page: LogPart = .latest(after: nil))
         /// Ends `task`, or without one all that run and are the session's. One started at the
         /// Mac, or that may have been, ends only by itself, with `mac`.
         case taskStop(session: String, task: String? = nil, mac: Bool = false)
@@ -544,13 +422,21 @@ public struct Command: Encodable, Sendable {
         /// For a Mac whose `welcome` says so (`Welcome.Host.promptCancel`).
         case promptCancel(session: String, prompt: String)
         /// Asks in a side chat of the session, whose id this device makes: answered beside the
-        /// conversation, as `side.updated` says (`SideUpdate`). For a Mac whose `welcome` says
+        /// conversation, as `side.updated` says. For a Mac whose `welcome` says
         /// so (`Welcome.Host.sideChat`).
         case sideAsk(session: String, side: String, text: String)
         /// Gives up question `asked` (its command) of the side chat, if it is still on its way.
         case sideCancel(session: String, side: String, asked: String)
         /// Has the Mac forget the side chat.
         case sideClear(session: String, side: String)
+
+        /// Which part of a subagent's log the Mac is asked for.
+        public enum LogPart: Sendable, Equatable {
+            /// The latest, or only what comes after an item.
+            case latest(after: String?)
+            /// What comes right before an item.
+            case before(String)
+        }
 
         /// What `vocab.get` is for: exactly one of the two.
         public enum VocabSource: Sendable, Equatable {
@@ -798,26 +684,22 @@ public enum ServerMessage: Decodable, Sendable {
     case caughtUp
     /// Host details that changed while the channel is open.
     case host(HostUpdate)
-    case event(Event)
+    /// An entry of a session's event log, or of the Mac's own: what it says is the app core's to
+    /// read (daemon/crates/denrei-app).
+    case event
     case result(CommandResult)
     /// The answer to the device's `{"t":"unpaired"}`: the Mac removed it, as of the
     /// enrollment named.
     case unpairedAck(enrollment: Int64?)
     /// In place of `welcome`: the daemon doesn't serve this device, and says why.
     case refused(Refused)
-    /// The answer to a side question so far.
-    case sidePartial(SidePartial)
+    /// The answer to a side question so far, which the app core reads too.
+    case sidePartial
     /// A message type this version doesn't know.
     case unknown(type: String)
 
     public init(json: Data) throws {
         self = try JSONDecoder().decode(Self.self, from: json)
-        // Whether the request shows as it was sent: only then may it be allowed.
-        if case .event(var event) = self, case .approvalRequested(var request) = event.body {
-            request.exactNumbers = JSONReadBack.exact(json)
-            event.body = .approvalRequested(request)
-            self = .event(event)
-        }
     }
 
     public init(from decoder: any Decoder) throws {
@@ -826,11 +708,15 @@ public enum ServerMessage: Decodable, Sendable {
         case "welcome": self = .welcome(try Welcome(from: decoder))
         case "caught_up": self = .caughtUp
         case "host": self = .host(try HostUpdate(from: decoder))
-        case "event": self = .event(try Event(from: decoder))
+        case "event":
+            _ = (try c.req("s") as String, try c.req("seq") as Int64, try c.req("kind") as String)
+            self = .event
         case "result": self = .result(try CommandResult(from: decoder))
         case "unpaired.ack": self = .unpairedAck(enrollment: try c.decodeIfPresent(Int64.self, forKey: JSONKey("enrollment")))
         case "refused": self = .refused(try Refused(from: decoder))
-        case "side.partial": self = .sidePartial(try SidePartial(from: decoder))
+        case "side.partial":
+            for field in ["s", "side", "command_id", "text"] { _ = try c.req(field) as String }
+            self = .sidePartial
         case let t: self = .unknown(type: t)
         }
     }
@@ -907,6 +793,8 @@ public struct DiscoveryKey: Sendable, Equatable {
     }
 }
 
+/// What of `welcome` is about the Mac and the connection; its sessions and launches are the app
+/// core's to read.
 public struct Welcome: Decodable, Sendable {
     public struct Host: Decodable, Sendable {
         public var name: String
@@ -959,21 +847,12 @@ public struct Welcome: Decodable, Sendable {
     public var clock: Int64
     /// The revisions the daemon speaks.
     public var revisions: Revisions
-    public var sessions: [SessionSummary]
-    /// Sessions whose resume cursor is older than the retained log: earlier history is gone.
-    public var gaps: [String: String]
-    /// Launches starting, and those bound whose session has remote control on.
-    public var launches: [Launch]
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: JSONKey.self)
         host = try c.req("host")
         clock = c.get("clock", 0)
         revisions = try Revisions(c)
-        // A summary this version can't read is skipped, not fatal.
-        sessions = (c.opt("sessions") as [Lenient<SessionSummary>]?)?.compactMap(\.value) ?? []
-        gaps = c.get("gaps", [:])
-        launches = (c.opt("launches") as [Lenient<Launch>]?)?.compactMap(\.value) ?? []
     }
 }
 
@@ -1098,25 +977,13 @@ public struct SessionSummary: Decodable, Sendable, Identifiable {
     public var cwd: String
     /// The user's name for it (`session.rename`).
     public var label: String?
-    /// The agent's own title for it: Claude Code's session title, or a launch's own.
-    public var title: String?
     public var surface: Surface
     /// Whether the session is connected to devices (remote control on).
     public var rc: Bool
     public var status: SessionStatus
     public var turn: TurnState
-    /// The turn's generation, which a stop of it names. Nil from a Mac that doesn't say.
-    public var turnGen: Int64?
-    /// `turn` only shows that a background subagent asks for something: no turn runs, and there
-    /// is none to stop.
-    public var aside = false
-    public var synced: Bool
     /// Instructions waiting for delivery.
     public var queue: Int
-    /// Highest event sequence number of this session.
-    public var lastSeq: Int64
-    /// For launched sessions: the command that continues it at the PC.
-    public var attachHint: String?
     /// For a launched Claude Code session: where its conversation is. `daemon` (the Mac's
     /// denrei runs it), `released` (nothing runs it; the next instruction starts it again)
     /// or `mac` (it is open at the Mac, and instructions wait). Nil for Codex, and from a Mac
@@ -1125,19 +992,10 @@ public struct SessionSummary: Decodable, Sendable, Identifiable {
     /// What has the conversation at the Mac: Claude Code, while `launchHeld` is `mac`; Codex, while
     /// another Codex than the one the Mac's denrei shares has it. Nil from a Mac that doesn't say.
     public var launchMac: AtMac?
-    /// For a launched Codex session: its thread is archived, so nothing goes on in it.
-    public var launchArchived = false
     /// For launched sessions: the launch id.
     public var launchID: String?
     /// For launched sessions: the settings it runs with.
     public var launchSettings = LaunchSettings()
-    /// For launched sessions: the model it runs with, chosen or not; while Claude Code's
-    /// conversation is open at the Mac, the one the last reply came from. Nil until the agent says,
-    /// and from a Mac that doesn't.
-    public var launchModel: String?
-    /// ...and its effort and permission mode, while the Mac's denrei runs it.
-    public var launchEffort: String?
-    public var launchMode: String?
     /// For launched sessions: Claude Code is restarting with new settings.
     public var launchRestarting = false
     /// While `launchRestarting`, why: `settings` (new settings) or `compact` (compacting the
@@ -1150,41 +1008,22 @@ public struct SessionSummary: Decodable, Sendable, Identifiable {
     /// The turn that runs was started at the Mac.
     public var turnAtMac = false
 
-    /// What a launched session runs with, chosen or not (`launchModel`, `launchEffort`,
-    /// `launchMode`); nothing while its conversation is open at the Mac, which has settings of its own.
-    public var launchRuns: LaunchSettings {
-        launchHeld == "mac" || launchMac != nil ? LaunchSettings() : LaunchSettings(model: launchModel, effort: launchEffort, mode: launchMode)
-    }
-
-    /// A background subagent runs: the agent goes on by itself when it finishes, and an
-    /// instruction sent meanwhile waits for that turn to end.
-    public var resumesByItself: Bool { background.contains { $0.kind == "subagent" } }
-
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: JSONKey.self)
         id = try c.req("id")
         agent = c.get("agent", "")
         cwd = c.get("cwd", "")
         label = c.opt("label")
-        title = c.opt("title")
         surface = c.get("surface", "")
         rc = c.get("rc", false)
         status = c.get("status", "")
         turn = c.get("turn", "")
-        turnGen = c.opt("turn_gen")
-        aside = c.get("aside", false)
-        synced = c.get("synced", false)
         queue = c.get("queue", 0)
-        lastSeq = c.get("last_seq", 0)
         let launch: [String: JSONValue]? = c.opt("launch")
-        if case .string(let hint) = launch?["attach_hint"] { attachHint = hint }
         if case .string(let id) = launch?["id"] { launchID = id }
         if case .string(let held) = launch?["held"] { launchHeld = held }
         launchMac = AtMac(launch?["mac"])
-        if case .bool(true) = launch?["archived"] { launchArchived = true }
         launchSettings = LaunchSettings(json: launch?["settings"])
-        let runs = LaunchSettings(checked: launch.map(JSONValue.object))
-        (launchModel, launchEffort, launchMode) = (runs.model, runs.effort, runs.mode)
         if case .bool(true) = launch?["restarting"] { launchRestarting = true }
         if case .string(let reason) = launch?["restart_reason"] { launchRestartReason = reason }
         background = c.get("background", [])
@@ -1240,176 +1079,6 @@ public struct Subagent: Decodable, Sendable, Equatable, Identifiable {
         let c = try decoder.container(keyedBy: JSONKey.self)
         id = try c.req("id")
         agentType = c.opt("agent_type")
-    }
-}
-
-/// An entry of a session's event log (or a host-wide one, with `s == ""`).
-public struct Event: Decodable, Sendable {
-    public var s: String
-    public var seq: Int64
-    /// Daemon time, ms since the Unix epoch.
-    public var at: Int64
-    public var kind: String
-    public var body: Body
-    /// `message.user`: the slash command a device's instruction named (`prompt.send`
-    /// `command`); its `text` is what the agent got.
-    public var command: PromptCommand?
-    /// `prompt.state` `queued`, the first of an instruction: what it says (its `command` as
-    /// above; `partial`: masked or shortened, so not to be sent again), and how many images go with it. Nil in the later ones, and from an older Mac.
-    public var queued: (text: String, partial: Bool, images: Int)?
-    /// `tool.finished`: how it went isn't known (`ok` is false).
-    public var lost = false
-
-    public enum Body: Sendable {
-        case sessionUpdated(SessionSummary)
-        case sessionConnected(by: Origin, reason: String?, lastPrompt: String?, lastReply: String?)
-        case sessionDisconnected(by: Origin, reason: MacText)
-        /// `attachments`: the images sent with a device's instruction. `commandID`: a device's
-        /// instruction's command, which its `prompt.state` events name too.
-        case messageUser(
-            origin: Origin, device: String?, commandID: String? = nil, text: String, attachments: [Attachment] = [])
-        /// `files`: the pages and images on the Mac that the text names.
-        case messageAssistant(final: Bool, markdown: String, files: [NamedFile])
-        case toolStarted(ToolStarted)
-        /// `image`: one the agent read, or a tool returned.
-        case toolFinished(toolUseID: String?, ok: Bool, excerpt: String?, image: Attachment? = nil)
-        case approvalRequested(ApprovalRequest)
-        case approvalResolved(n: Int64, decision: Decision, by: String?)
-        /// Host-wide (`s` is `""`).
-        case launchUpdated(Launch)
-        case turnUpdated(state: TurnState, generation: Int64, origin: Origin)
-        case promptState(commandID: String, state: PromptState, reason: MacText?, position: Int?)
-        /// `launch`: the launch a `launch.*` notice is about.
-        /// `command`: the `session.command` it is about (`command.failed`), from a Mac that says it.
-        case notice(level: NoticeLevel, code: String, text: MacText, launch: String? = nil, command: String? = nil)
-        /// What a command the daemon ran said (`/context`, `/usage`).
-        case commandOutput(CommandOutput)
-        /// A question of a side chat was asked, answered or given up, or the side chat cleared.
-        case sideUpdated(SideUpdate)
-        /// A kind this version doesn't know, or one whose required fields are missing.
-        case unknown
-    }
-
-    public struct ToolStarted: Sendable {
-        public var toolUseID: String?
-        public var name: String
-        public var summary: String
-        /// The tool input, masked, with large values replaced.
-        public var input: JSONValue
-        /// Unified diff, per file.
-        public var diff: String?
-        /// When `diff` only stands for one not shown: what it says, by code.
-        public var diffDetail: JSONValue? = nil
-        public var subagent: Bool
-    }
-
-    public struct ApprovalRequest: Sendable {
-        public var n: Int64
-        public var tool: String
-        public var summary: String
-        public var input: JSONValue
-        /// Claude: the permission rules Allow for this session adds, masked like the input.
-        /// Absent when there are none: then Allow for this session allows once.
-        public var sessionRules: JSONValue?
-        /// Masking changed the session rules: what Allow for this session adds isn't all shown.
-        public var sessionRulesPartial: Bool = false
-        public var diff: String?
-        /// The diff doesn't show the whole change (too large, or not available).
-        public var diffPartial: Bool
-        /// When `diff` only stands for one not shown: what it says, by code.
-        public var diffDetail: JSONValue? = nil
-        /// The full command text, for shell tools.
-        public var command: String?
-        /// The directory the tool would run in, when the agent says.
-        public var cwd: String?
-        public var options: [Decision]
-        /// Daemon time after which the request is handed back to the PC.
-        public var waitUntil: Int64
-        /// False if the input couldn't be shown in full: then it must be answered at the PC.
-        public var displayable: Bool
-        /// Binds a decision to what was shown (the input and the session rules), opaque:
-        /// sent back as it is.
-        public var digest: String?
-        /// Every number in the message reads back as written (`JSONReadBack`); set where the
-        /// message's text is at hand. A request that doesn't is answered at the Mac or denied.
-        public var exactNumbers: Bool = true
-    }
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: JSONKey.self)
-        s = try c.req("s")
-        seq = try c.req("seq")
-        at = c.get("at", 0)
-        kind = try c.req("kind")
-        body = (try? Self.body(kind, c, decoder)) ?? .unknown
-        if kind == "message.user" { command = PromptCommand(json: c.opt("command")) }
-        if kind == "prompt.state", let text: String = c.opt("text") {
-            command = PromptCommand(json: c.opt("command"))
-            queued = (text, c.get("partial", false), c.get("images", 0))
-        }
-        lost = c.get("lost", false)
-    }
-
-    private static func body(_ kind: String, _ c: KeyedDecodingContainer<JSONKey>, _ decoder: any Decoder) throws -> Body {
-        switch kind {
-        case "session.updated":
-            return .sessionUpdated(try SessionSummary(from: decoder))
-        case "session.connected":
-            return .sessionConnected(
-                by: c.get("by", ""), reason: c.opt("reason"), lastPrompt: c.opt("last_prompt"),
-                lastReply: c.opt("last_reply"))
-        case "session.disconnected":
-            return .sessionDisconnected(by: c.get("by", ""), reason: MacText(c.get("reason", ""), detail: c.opt("detail")))
-        case "message.user":
-            let attachments: [Attachment.Lenient] = c.get("attachments", [])
-            return .messageUser(
-                origin: c.get("origin", ""), device: c.opt("device"), commandID: c.opt("command_id"),
-                text: try c.req("text"), attachments: attachments.compactMap(\.attachment))
-        case "message.assistant":
-            let files: [NamedFile.Lenient] = c.get("files", [])
-            return .messageAssistant(
-                final: c.get("final", false), markdown: try c.req("markdown"), files: files.compactMap(\.file))
-        case "tool.started":
-            return .toolStarted(ToolStarted(
-                toolUseID: c.opt("tool_use_id"), name: c.get("name", ""), summary: c.get("summary", ""),
-                input: c.get("input", .null), diff: c.opt("diff"), diffDetail: c.opt("diff_detail"),
-                subagent: c.get("subagent", false)))
-        case "tool.finished":
-            return .toolFinished(
-                toolUseID: c.opt("tool_use_id"), ok: c.get("ok", false), excerpt: c.opt("excerpt"),
-                image: c.opt("image"))
-        case "approval.requested":
-            return .approvalRequested(ApprovalRequest(
-                n: try c.req("n"), tool: c.get("tool", ""), summary: c.get("summary", ""),
-                input: c.get("input", .null), sessionRules: c.opt("session_rules"),
-                sessionRulesPartial: c.get("session_rules_partial", false), diff: c.opt("diff"),
-                diffPartial: c.get("diff_partial", false), diffDetail: c.opt("diff_detail"), command: c.opt("command"),
-                cwd: c.opt("cwd"), options: c.get("options", []), waitUntil: c.get("wait_until", 0),
-                displayable: c.get("displayable", false), digest: c.opt("digest")))
-        case "launch.updated":
-            return .launchUpdated(try Launch(from: decoder))
-        case "approval.resolved":
-            return .approvalResolved(n: try c.req("n"), decision: c.get("decision", ""), by: c.opt("by"))
-        case "turn.updated":
-            return .turnUpdated(state: c.get("state", ""), generation: c.get("gen", 0), origin: c.get("origin", ""))
-        case "prompt.state":
-            return .promptState(
-                commandID: try c.req("command_id"), state: c.get("state", ""),
-                reason: (c.opt("reason") as String?).map { MacText($0, detail: c.opt("detail")) }, position: c.opt("position"))
-        case "notice":
-            return .notice(
-                level: c.get("level", ""), code: c.get("code", ""), text: MacText(c.get("text", ""), detail: c.opt("detail")),
-                launch: c.opt("launch"), command: c.opt("command_id"))
-        case "command.output":
-            let args: String? = c.opt("args")
-            return .commandOutput(CommandOutput(
-                commandID: c.opt("command_id"), name: try c.req("name"), args: args.flatMap { $0.isEmpty ? nil : $0 },
-                text: try c.req("text"), format: c.opt("format")))
-        case "side.updated":
-            return .sideUpdated(try SideUpdate(from: decoder))
-        default:
-            return .unknown
-        }
     }
 }
 
@@ -1552,18 +1221,6 @@ struct PairResponse: Decodable, Sendable {
         code = c.opt("code")
         message = (c.opt("message") as String?).map { MacText($0, detail: c.opt("detail")) }
         revisions = try Revisions(c)
-    }
-}
-
-extension Event.ApprovalRequest {
-    /// Whether the request runs in a directory outside `projectDir` (the session's), by the
-    /// paths' components: a subdirectory of the project is inside it. Paths are compared as
-    /// written, so a symlink into the project still counts as outside.
-    public func runsOutside(_ projectDir: String?) -> Bool {
-        guard let cwd, let projectDir, !projectDir.isEmpty else { return false }
-        let parts = { (p: String) in URL(fileURLWithPath: p).standardizedFileURL.pathComponents }
-        let dir = parts(projectDir), here = parts(cwd)
-        return !(here.count >= dir.count && Array(here.prefix(dir.count)) == dir)
     }
 }
 

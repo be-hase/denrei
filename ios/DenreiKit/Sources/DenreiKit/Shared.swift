@@ -311,15 +311,6 @@ public enum SharedPaths {
 
     /// The setting that asks for Face ID before an approval.
     public static let faceIDForApprovals = "faceIDForApprovals"
-
-    /// The paired hosts, as the app stores them: id, keys and name. Entries that can't be
-    /// read are skipped.
-    public static func pairedHosts(at url: URL = hosts) -> [PairedHost] {
-        guard let data = try? Data(contentsOf: url),
-              let entries = try? JSONDecoder().decode([Lenient<PairedHost>].self, from: data)
-        else { return [] }
-        return entries.compactMap(\.value)
-    }
 }
 
 /// The links that open the app at a session (the attention widget's).

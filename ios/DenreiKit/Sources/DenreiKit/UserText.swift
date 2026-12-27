@@ -172,17 +172,6 @@ extension PairingLink.ParseError: LocalizedError {
     }
 }
 
-extension AttachmentTransfer.Failure: LocalizedError {
-    public var errorDescription: String? {
-        switch self {
-        case let .refused(code, message):
-            String(localized: "The Mac refused the image: \(message?.userText ?? code)", bundle: .module)
-        case .badAnswer: String(localized: "The Mac's answer couldn't be read.", bundle: .module)
-        case .checksum: String(localized: "The image didn't arrive intact.", bundle: .module)
-        }
-    }
-}
-
 extension ImagePreparation.Failure: LocalizedError {
     public var errorDescription: String? {
         switch self {

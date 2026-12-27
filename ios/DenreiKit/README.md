@@ -7,7 +7,7 @@ It builds for iOS 26 and macOS 26 (for `swift test` and `denrei-swift-dev`). Bes
 | Area | Types |
 | --- | --- |
 | Wire protocol | Ids and encodings (`KeyID`, `Base64URL`, and the internal `Base32`), the `denrei-hs/1` channel handshake and resumption (`Handshake`, `DeviceHandshake`, `DeviceResume`), the record layer (`Channel`), sealed messages (`Sealed`, HPKE), pairing fingerprints (`Fingerprint`), and the local path's Bonjour tags (`LocalTags`) and framing (`LocalFrame`) |
-| Application messages | `Hello`, `Command`, `ServerMessage`, `Welcome`, `Event`, `CommandResult`, and the attachments and vocabulary (`Attachment`, `AttachmentTransfer`, `Vocabulary`) |
+| Application messages | `Hello`, `Command`, `ServerMessage`, `Welcome`, `CommandResult`, and the attachments and vocabulary (`Attachment`, `AttachmentTransfer`, `Vocabulary`). What events, and `welcome`, say of sessions and launches is the app core's to read (`denrei-app`); the types it answers with are here (`SessionSummary`, `Launch`) |
 | Local path | Finding the Mac with Bonjour (`LocalBrowser`) and the TCP connection on Network.framework (`TCPTransport`) |
 | Internet path | The signaling and `denrei-rtc` attempts (`InternetPath`, `Ice`, `RtcAttempt`), and choosing between the paths (`PathChoice.swift`) |
 | Channels and pairing | Pairing links (`PairingLink`), pairing over either path (`Pairing`), and encrypted channels with the acknowledgement, keepalive, silence and resumption rules (`ChannelSession`). `DeviceKeys` takes any `MessageSigner`, so the signing key can live in the Secure Enclave |

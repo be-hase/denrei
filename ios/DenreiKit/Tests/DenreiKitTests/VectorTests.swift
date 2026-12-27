@@ -346,16 +346,10 @@ import Testing
         #expect(sent == vector, "\(name)")
     }
 
-    @Test func filesAReplyNames() throws {
-        guard case .event(let event) = try ServerMessage(json: message("message_assistant_files")),
-              case .messageAssistant(true, _, let files) = event.body
-        else { Issue.record("message_assistant_files"); return }
-        #expect(files == [
-            NamedFile(path: "/Users/u/src/my-repo/reports/november.html", mime: "text/html", bytes: 6120),
-            NamedFile(path: "/Users/u/src/my-repo/reports/chart.png", mime: "image/png", bytes: 240_000),
-        ])
-        #expect(files.map(\.kind) == [.page, .image] && files.map(\.name) == ["november.html", "chart.png"])
-        let get = Command.Op.fileGet(session: event.s, seq: event.seq, path: files[0].path, asset: "img/logo.svg", offset: 131_072)
+    @Test func fileCommand() throws {
+        let get = Command.Op.fileGet(
+            session: "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c", seq: 16, path: "/Users/u/src/my-repo/reports/november.html",
+            asset: "img/logo.svg", offset: 131_072)
         try expectCommand(get, "file_get")
         #expect(get.channelOnly && Command.channelOnlyOps.contains("file.get"))
     }
@@ -406,71 +400,17 @@ import Testing
             "launch_settings_keep")
     }
 
-    @Test func launchDefaults() throws {
+    @Test func launchDefaultsCommands() throws {
         try expectCommand(.launchDefaults(agent: .claude, path: "/Users/u/src/my-repo"), "launch_defaults")
         try expectCommand(.launchDefaults(agent: .codex, path: nil), "launch_defaults_anywhere")
         #expect(Command.Op.launchDefaults(agent: .codex, path: nil).channelOnly && Command.channelOnlyOps.contains("launch.defaults"))
-        // What isn't a value denrei takes is left out.
-        let data = try JSONDecoder().decode(JSONValue.self, from: Data(
-            #"{"defaults": {"model": "claude-opus-5-6", "effort": "Not this", "mode": "auto"}}"#.utf8))
-        #expect(LaunchSettings.defaults(data: data) == LaunchSettings(model: "claude-opus-5-6", mode: "auto"))
-        #expect(LaunchSettings.defaults(data: nil) == LaunchSettings())
-        guard case .event(let event) = try ServerMessage(json: message("session_defaults")), case .sessionUpdated(let s) = event.body
-        else { Issue.record("session_defaults isn't a session.updated event"); return }
-        #expect(s.launchRuns == LaunchSettings(model: "claude-opus-5-6", effort: "high", mode: "auto"))
     }
 
-    @Test func launchModels() throws {
+    @Test func launchModelsCommand() throws {
         try expectCommand(.launchModels(agent: .codex), "launch_models")
-        guard case .result(let result) = try ServerMessage(json: message("launch_models_result"))
-        else { Issue.record("launch_models_result isn't a result"); return }
-        #expect(result.ok && result.id == "7" && result.commandID == "0193b2c4-0000-7000-8000-000000000001")
-        #expect(AgentModel.list(data: result.data) == [
-            AgentModel(model: "gpt-5.2-codex", name: "GPT-5.2-Codex", defaultEffort: "medium",
-                       efforts: ["low", "medium", "high", "xhigh", "persistent"]),
-            AgentModel(model: "gpt-5.2", name: "GPT-5.2", efforts: ["low", "high"]),
-            AgentModel(model: "gpt-5.2-mini", name: "GPT-5.2-Mini", efforts: []),
-        ])
-        #expect(LaunchSettings.permissionModes(data: result.data, agent: .codex) == ["manual", "plan", "auto"])
-        guard case .result(let claude) = try ServerMessage(json: message("launch_models_claude_result"))
-        else { Issue.record("launch_models_claude_result isn't a result"); return }
-        #expect(AgentModel.list(data: claude.data) == [
-            AgentModel(model: "claude-opus-5-5", name: "Opus 5.5", efforts: ["low", "medium", "high", "xhigh", "max"]),
-        ])
-        #expect(LaunchSettings.permissionModes(data: claude.data, agent: .claude)
-            == ["manual", "acceptEdits", "plan", "auto", "dontAsk"])
-        guard case .result(let marked) = try ServerMessage(json: message("launch_models_claude_default_result"))
-        else { Issue.record("launch_models_claude_default_result isn't a result"); return }
-        let models = AgentModel.list(data: marked.data)
-        #expect(models == [
-            AgentModel(model: "claude-opus-5-5", name: "Opus 5.5", efforts: ["low", "high"], isDefault: true),
-            AgentModel(model: "claude-sonnet-5-5", name: "Sonnet 5.5", efforts: ["low"], isOlder: true),
-        ])
-        #expect(AgentModel.defaultModel(in: models)?.model == "claude-opus-5-5")
-        // Without the list (an older Mac): Claude Code's own, none for Codex.
-        #expect(LaunchSettings.permissionModes(data: marked.data, agent: .claude) == LaunchSettings.modes(.claude))
-        #expect(LaunchSettings.permissionModes(data: marked.data, agent: .codex).isEmpty)
-        #expect(LaunchSettings.permissionModes(
-            data: .object(["permission_modes": .array([.string("auto"), .string("bypassPermissions"), .string("--x"), .string("auto")])]),
-            agent: .codex) == ["auto"])
     }
 
-    @Test func subagentLog() throws {
-        guard case .result(let result) = try ServerMessage(json: message("task_log_result")),
-              let page = SubagentLog.Page(data: result.data)
-        else { Issue.record("not a log"); return }
-        #expect(page.earlier && page.gap && page.state == .running)
-        #expect(page.items.map(\.id) == ["0.0", "812.0", "1024.0", "1390.0"])
-        #expect(page.items[0].at == Date(timeIntervalSince1970: 1_765_700_000))
-        #expect(page.items[0].content == .prompt("Find who parses dates"))
-        #expect(page.items[2].content == .text("`date.rs` does."))
-        guard case .tool(let edit) = page.items[1].content, case .tool(let bash) = page.items[3].content
-        else { Issue.record("not tools"); return }
-        #expect(edit.name == "Edit" && edit.ok == true && edit.excerpt == "updated" && edit.diff?.contains("+b") == true)
-        #expect(bash.open && bash.ok == nil && bash.input == .object(["command": .string("cargo test date")]))
-    }
-
-    @Test func backgroundTasks() throws {
+    @Test func taskCommands() throws {
         let s = "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c"
         let codex = "codex:019b2c4d-0000-7000-8000-000000000002"
         try expectCommand(.tasksList(session: s), "tasks_list")
@@ -480,64 +420,19 @@ import Testing
         try expectCommand(.taskStop(session: codex, task: "exec-1", mac: true), "task_stop")
         try expectCommand(.taskStop(session: codex), "task_stop_all")
         try expectCommand(.scheduleCancel(session: s, task: "402d7b4d"), "schedule_cancel")
-        guard case .result(let list) = try ServerMessage(json: message("tasks_list_result")),
-              case .result(let output) = try ServerMessage(json: message("task_output_result"))
-        else { Issue.record("not results"); return }
-        func at(_ s: TimeInterval) -> Date { Date(timeIntervalSince1970: 1_765_700_000 + s) }
-        #expect(SessionTask.list(data: list.data) == [
-            SessionTask(id: "b6u4pbyg1", kind: .command, state: .running, title: "Start the dev server",
-                        command: "npm run dev", startedAt: at(0), canStop: true),
-            SessionTask(id: "a5e462e0472933f12", kind: .subagent, state: .running, title: "Find the parser",
-                        startedAt: at(0), canStop: true, calls: 12, tool: "Grep"),
-            SessionTask(id: "exec-1", kind: .command, state: .running, title: "make watch", by: .mac, canStop: true),
-            SessionTask(id: "402d7b4d", kind: .schedule, state: .scheduled, title: "Check the build", nextAt: at(3600),
-                        recurring: true, cancel: .ask),
-            SessionTask(id: "ac5e462e0472933f1", kind: .subagent, state: .stopped, title: "Look around", agentType: "Explore",
-                        startedAt: at(-1000), endedAt: at(-940)),
-            SessionTask(id: "bhxvyhm81", kind: .command, state: .failed, title: "Run all tests", exit: 101),
-        ])
-        #expect(SessionTaskOutput(data: output.data) == SessionTaskOutput(text: "listening on 3000", truncated: true))
-        #expect(SessionTaskOutput(data: list.data) == nil)
-        // What a newer Mac adds reads plainly, and what can't be read is left out.
-        let newer = JSONValue.object(["tasks": .array([
-            .object(["id": .string("a"), "kind": .string("monitor"), "state": .string("paused"), "by": .string("someone")]),
-            .object(["kind": .string("shell")]),
-        ])])
-        #expect(SessionTask.list(data: newer) == [SessionTask(id: "a", kind: .other, state: .ended, by: .unsure)])
     }
 
-    @Test func slashCommands() throws {
+    @Test func sessionCommands() throws {
         let s = "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c"
         try expectCommand(.commandsList(session: s), "commands_list")
-        guard case .result(let list) = try ServerMessage(json: message("commands_list_result"))
-        else { Issue.record("commands_list_result isn't a result"); return }
-        #expect(SlashCommand.list(data: list.data) == [
-            SlashCommand(
-                name: "compact", description: "Free up context by summarizing the conversation so far",
-                hint: "<optional custom summarization instructions>", kind: "builtin", run: .daemon),
-            SlashCommand(
-                name: "model", description: "Set the AI model for Claude Code", hint: "<model>", kind: "builtin", run: .none,
-                why: "launched_only"),
-            SlashCommand(
-                name: "hello", description: "Say hello to someone", hint: "<name>", kind: "custom", source: "project",
-                run: .agent),
-            SlashCommand(name: "sub:deep", kind: "custom", source: "plugin:tools", run: .none, why: "user_only"),
-        ])
-        #expect(SlashCommand.freshAt(data: list.data) == 1_765_700_000_100)
-
         try expectCommand(
-            .promptCommand(session: s, agent: .claude, command: PromptCommand(name: "hello", args: "Carol")),
+            .promptSend(session: s, text: "/hello Carol", command: PromptCommand(name: "hello", args: "Carol")),
             "prompt_send_command")
         try expectCommand(
-            .promptCommand(
-                session: "codex:019b2c4d-0000-7000-8000-000000000002", agent: .codex,
+            .promptSend(
+                session: "codex:019b2c4d-0000-7000-8000-000000000002", text: "$cgreet Frank",
                 command: PromptCommand(name: "cgreet", args: "Frank")),
             "prompt_send_command_codex")
-        guard case .event(let user) = try ServerMessage(json: message("message_user_command")),
-              case let .messageUser(origin, _, commandID, text, _) = user.body
-        else { Issue.record("message_user_command isn't a message.user event"); return }
-        #expect(origin == .device && commandID == "0193b2c4-0000-7000-8000-000000000001" && text == "/hello Carol")
-        #expect(user.command == PromptCommand(name: "hello", args: "Carol"))
 
         try expectCommand(.sessionCommand(session: s, name: "compact", args: "keep the API decisions"), "session_command")
         try expectCommand(.sessionClose(session: "codex:019b2c4d-0000-7000-8000-000000000002"), "session_close")
@@ -554,74 +449,85 @@ import Testing
         guard case .result(let ran) = try ServerMessage(json: message("session_command_result"))
         else { Issue.record("session_command_result isn't a result"); return }
         #expect(ran.ok && ran.message?.userText == "compacting")
-        guard case .event(let output) = try ServerMessage(json: message("command_output"))
-        else { Issue.record("command_output isn't an event"); return }
-        guard case .commandOutput(let said) = output.body else { Issue.record("command.output has no body"); return }
-        #expect(said == CommandOutput(
-            commandID: "0193b2c4-0000-7000-8000-000000000002", name: "context",
-            text: "## Context Usage\n\n**Model:** claude-opus-5-5  \n**Tokens:** 27.7k / 200k (14%)"))
-        #expect(!said.isDiff)
-        #expect(output.command == nil)
-        guard case .event(let diffed) = try ServerMessage(json: message("command_output_diff")),
-              case .commandOutput(let diff) = diffed.body
-        else { Issue.record("command_output_diff isn't command.output"); return }
-        #expect(diff == CommandOutput(
-            commandID: "0193b2c4-0000-7000-8000-000000000003", name: "diff",
-            text: "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1,2 @@\n hello\n+world\n", format: "diff"))
-        #expect(diff.isDiff)
-        guard case .event(let asked) = try ServerMessage(json: message("command_output_btw")),
-              case .commandOutput(let btw) = asked.body
-        else { Issue.record("command_output_btw isn't command.output"); return }
-        #expect(btw == CommandOutput(
-            commandID: "0193b2c4-0000-7000-8000-000000000004", name: "btw", args: "which file holds the config?",
-            text: "`daemon/crates/denrei-daemon/src/config.rs`."))
         let codex = "codex:019b2c4d-0000-7000-8000-000000000002", side = "5f0c1a3e-0000-4000-8000-000000000001"
         let sideCommand = "0193b2c4-0000-7000-8000-000000000005"
         try expectCommand(.promptCancel(session: codex, prompt: sideCommand), "prompt_cancel")
         try expectCommand(.sideAsk(session: codex, side: side, text: "which test covers this?"), "side_ask")
         try expectCommand(.sideCancel(session: codex, side: side, asked: sideCommand), "side_cancel")
         try expectCommand(.sideClear(session: codex, side: side), "side_clear")
-        func sideUpdate(_ name: String) throws -> SideUpdate? {
-            guard case .event(let e) = try ServerMessage(json: message(name)), case .sideUpdated(let u) = e.body,
-                  u.side == side, u.commandID == sideCommand else { return nil }
-            return u
-        }
-        let sideAsking = try sideUpdate("side_asking"), sideAnswered = try sideUpdate("side_answered")
-        #expect(sideAsking?.state == .asking && sideAsking?.question == "which test covers this?")
-        #expect(sideAnswered?.state == .answered && sideAnswered?.answer == "`parses_dates` in `date.rs`.")
-        let sideFailed = try sideUpdate("side_failed")
-        #expect(sideFailed?.state == .failed && sideFailed?.reason?.code == "command_slow")
-        #expect(try sideUpdate("side_cleared")?.state == .cleared)
-        guard case .sidePartial(let partial) = try ServerMessage(json: message("side_partial"))
-        else { Issue.record("side_partial isn't side.partial"); return }
-        #expect(partial.s == codex && partial.side == side && partial.commandID == sideCommand)
-        #expect(partial.text == "`parses_dates` in")
         guard case .welcome(let answers) = try ServerMessage(json: message("welcome_revisions")),
               case .welcome(let older) = try ServerMessage(json: message("welcome_local_only"))
         else { Issue.record("no welcome"); return }
         #expect(answers.host.sideChat && !older.host.sideChat)
         #expect(answers.host.promptCancel && !older.host.promptCancel)
-        guard case .event(let compacted) = try ServerMessage(json: message("notice_compacted")),
-              case let .notice(level, code, noticeText, launch, _) = compacted.body
-        else { Issue.record("notice_compacted isn't a notice"); return }
-        #expect(level == .info && code == "command.compacted" && launch == "k3v7q2xa")
-        #expect(noticeText.userText == "Compacted the conversation: 27.7k → 6.8k tokens.")
-        guard case .event(let compacting) = try ServerMessage(json: message("session_compacting")),
-              case .sessionUpdated(let summary) = compacting.body
-        else { Issue.record("session_compacting isn't a session.updated event"); return }
-        #expect(summary.launchRestarting && summary.launchRestartReason == "compact")
     }
 
-    @Test func aDeliveredInstructionNamesItsCommand() throws {
-        guard case .event(let user) = try ServerMessage(json: message("message_user_device")),
-              case let .messageUser(origin, device, commandID, text, attachments) = user.body
-        else { Issue.record("message_user_device isn't a message.user event"); return }
-        #expect(user.seq == 13 && origin == .device && device == "q4mzz3v5ud6wq7xqk2lnbfjpxm")
-        #expect(commandID == "0193b2c4-0000-7000-8000-000000000001" && text == "run the tests" && attachments.isEmpty)
-        guard case .event(let state) = try ServerMessage(json: message("prompt_delivered")),
-              case let .promptState(stateCommand, promptState, reason, position) = state.body
-        else { Issue.record("prompt_delivered isn't a prompt.state event"); return }
-        #expect(stateCommand == commandID && promptState == .delivered && reason == nil && position == nil)
+    /// The channel takes every message the daemon writes. What is said of sessions and launches is
+    /// read by the app core (daemon/crates/denrei-app/tests/vectors.rs).
+    @Test func everyMessageIsTaken() throws {
+        for name in v.messages.keys {
+            let json = try message(name)
+            let t = try JSONDecoder().decode([String: JSONValue].self, from: json)["t"]
+            guard t != .string("cmd"), t != .string("hello") else { continue }
+            if case .unknown(let type) = try ServerMessage(json: json) { Issue.record("\(name): \(type)") }
+        }
+    }
+
+    /// A session and a launch, which the app has from the core as the Mac's messages have them.
+    @Test func sessionsAndLaunchesAreRead() throws {
+        func session(_ name: String) throws -> SessionSummary {
+            try JSONDecoder().decode(SessionSummary.self, from: message(name))
+        }
+        let set = LaunchSettings(model: "opus", effort: "high", mode: "plan")
+        for (name, restarting) in [("session_defaults", false), ("session_restarting", true)] {
+            let summary = try session(name)
+            #expect(summary.id == "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c" && summary.agent == .claude)
+            #expect(summary.surface == .launched && summary.rc && summary.status == .active && summary.turn == .idle)
+            #expect(summary.queue == 1 && summary.launchID == "k3v7q2xa" && summary.label == nil)
+            #expect(summary.launchHeld == (restarting ? "daemon" : "released") && summary.launchMac == nil, "\(name)")
+            #expect(summary.launchRestarting == restarting, "\(name)")
+            #expect(summary.launchRestartReason == (restarting ? "settings" : nil), "\(name)")
+            #expect(summary.launchSettings == (restarting ? set : LaunchSettings()), "\(name)")
+            #expect(summary.background.isEmpty && summary.subagents.isEmpty && !summary.turnAtMac)
+        }
+        #expect(try session("session_compacting").launchRestartReason == "compact")
+        let running = try session("session_running")
+        #expect(running.surface == .terminal && running.turn == .awaitingApproval && running.launchID == nil && running.turnAtMac)
+        #expect(running.background == [
+            BackgroundTask(
+                id: "a1e745a84c9b23f96", kind: "subagent", description: "Look for the config loader",
+                agentType: "Explore", by: "mac"),
+            BackgroundTask(id: "b5k2x9", kind: "shell", description: "npm run dev"),
+        ])
+        #expect(running.subagents == [Subagent(id: "a1e745a84c9b23f96", agentType: "Explore")])
+
+        // What has a conversation at the Mac; an older Mac says nothing of it.
+        let atMac = try session("session_at_mac")
+        var terminal = AtMac(place: .terminal, state: .waiting, hold: "q3ZkX0pXb1mY2tq0b1cJ5g")
+        terminal.remote = true
+        terminal.since = Date(timeIntervalSince1970: 1_765_700_000)
+        #expect(atMac.launchHeld == "mac" && atMac.launchMac == terminal && terminal.working)
+        // One the Mac can't close has no name to close it by.
+        #expect(AtMac(.object(["place": .string("terminal"), "hold": .string("h")]))?.hold == nil)
+        #expect(AtMac(.object(["place": .string("tablet"), "state": .string("asleep")]))
+            == AtMac(place: .unknown, state: .unknown))
+        #expect(AtMac(nil) == nil)
+        // An app that has a Codex thread, which goes on in a copy.
+        var app = AtMac(place: .codexApp, state: .busy)
+        app.app = "ChatGPT"
+        app.copy = true
+        #expect(AtMac(.object([
+            "place": .string("codex_app"), "state": .string("busy"), "app": .string("ChatGPT"), "copy": .bool(true),
+        ])) == app)
+
+        let launch = try JSONDecoder().decode(Launch.self, from: message("launch_updated"))
+        #expect(launch == Launch(
+            id: "k3v7q2xa", agent: .claude, path: "/Users/u/src/my-repo", state: .bound, device: "iPhone",
+            session: "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
+            attachHint: "claude --resume b3372839-fda9-47d8-b7f2-3e6aa5b5761c",
+            commandID: "0193b2c4-0000-7000-8000-000000000001", settings: set))
+        let failed = try JSONDecoder().decode(Launch.self, from: message("launch_failed"))
+        #expect(failed.state == .failed && failed.reason?.code == "command_not_found")
     }
 
     /// Each side tells by the same rule whether it speaks with a peer, and in which revision.
@@ -665,21 +571,6 @@ import Testing
         #expect(!only.host.internet && both.host.internet)
     }
 
-    /// An instruction's first `queued` says what it is, and a call whose result was never read
-    /// that it is lost.
-    @Test func whatWaitsAndWhatWasLostIsRead() throws {
-        guard case .event(let queued) = try ServerMessage(json: message("prompt_queued")),
-              case let .promptState(_, state, reason, position) = queued.body
-        else { Issue.record("prompt_queued isn't a prompt.state event"); return }
-        #expect(state == .queued && position == 2 && reason?.code == "queued_at_mac")
-        #expect(queued.queued?.text == "/review-pr 42" && queued.queued?.images == 1 && queued.queued?.partial == true)
-        #expect(queued.command == PromptCommand(name: "review-pr", args: "42"))
-        guard case .event(let lost) = try ServerMessage(json: message("tool_lost")),
-              case .toolFinished("toolu_1", false, nil, nil) = lost.body
-        else { Issue.record("tool_lost isn't a tool.finished event"); return }
-        #expect(lost.lost && !queued.lost)
-    }
-
     /// What the Mac writes for the user comes with its code, read into a `MacText`.
     @Test func textsCarryTheirCodes() throws {
         guard case .result(let queued) = try ServerMessage(json: message("result_queued"))
@@ -689,101 +580,5 @@ import Testing
         guard case .result(let refused) = try ServerMessage(json: message("result_refused"))
         else { Issue.record("result_refused isn't a result"); return }
         #expect(!refused.ok && refused.code == "queue_full" && refused.message?.code == "queue_full")
-        guard case .event(let discarded) = try ServerMessage(json: message("prompt_discarded")),
-              case let .promptState(_, state, reason?, _) = discarded.body
-        else { Issue.record("prompt_discarded isn't a prompt.state event with a reason"); return }
-        #expect(state == .discarded && reason.code == "rc_turned_off")
-        #expect(reason.userText == "rc was turned off (ended from iPhone)")
-        guard case .event(let disconnected) = try ServerMessage(json: message("session_disconnected")),
-              case let .sessionDisconnected(by, why) = disconnected.body
-        else { Issue.record("session_disconnected isn't a session.disconnected event"); return }
-        #expect(by == .device && why.code == "ended_from" && why.english == "ended from iPhone")
-        guard case .event(let notice) = try ServerMessage(json: message("notice_settings_failed")),
-              case let .notice(_, code, text, launch, _) = notice.body
-        else { Issue.record("notice_settings_failed isn't a notice"); return }
-        #expect(code == "launch.settings_failed" && launch == "k3v7q2xa" && text.code == "claude_settings_stopped")
-        #expect(text.userText == text.english)
-        guard case .event(let failed) = try ServerMessage(json: message("launch_failed")),
-              case .launchUpdated(let launch) = failed.body
-        else { Issue.record("launch_failed isn't a launch.updated event"); return }
-        #expect(launch.state == .failed && launch.reason?.code == "command_not_found")
-        guard case .event(let approval) = try ServerMessage(json: message("approval_diff_unavailable")),
-              case .approvalRequested(let request) = approval.body
-        else { Issue.record("approval_diff_unavailable isn't an approval.requested event"); return }
-        #expect(request.diffPartial && request.diffDetail != nil)
-        #expect(MacText.diff(try #require(request.diff), detail: request.diffDetail) == "/Users/u/src/my-repo/.env: (diff not available)")
-    }
-
-    @Test func launchSettingsInEvents() throws {
-        let set = LaunchSettings(model: "opus", effort: "high", mode: "plan")
-        guard case .event(let updated) = try ServerMessage(json: message("launch_updated")),
-              case .launchUpdated(let launch) = updated.body
-        else { Issue.record("launch_updated isn't a launch.updated event"); return }
-        #expect(updated.s == "" && updated.seq == 40 && updated.at == 1_765_700_000_789)
-        #expect(launch.id == "k3v7q2xa" && launch.agent == .claude && launch.path == "/Users/u/src/my-repo")
-        #expect(launch.state == .bound && launch.device == "iPhone" && !launch.worktree)
-        #expect(launch.session == "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c")
-        #expect(launch.attachHint == "claude --resume b3372839-fda9-47d8-b7f2-3e6aa5b5761c")
-        #expect(launch.commandID == "0193b2c4-0000-7000-8000-000000000001")
-        #expect(launch.settings == set)
-
-        // What has a conversation at the Mac; an older Mac says nothing of it.
-        guard case .event(let event) = try ServerMessage(json: message("session_at_mac")),
-              case .sessionUpdated(let atMac) = event.body
-        else { Issue.record("session_at_mac isn't a session.updated event"); return }
-        #expect(atMac.launchHeld == "mac" && atMac.attachHint == nil)
-        #expect(atMac.launchModel == "claude-opus-5-6")
-        var terminal = AtMac(place: .terminal, state: .waiting, hold: "q3ZkX0pXb1mY2tq0b1cJ5g")
-        terminal.remote = true
-        terminal.since = Date(timeIntervalSince1970: 1_765_700_000)
-        #expect(atMac.launchMac == terminal && terminal.working)
-        // One the Mac can't close has no name to close it by.
-        #expect(AtMac(.object(["place": .string("terminal"), "hold": .string("h")]))?.hold == nil)
-        #expect(AtMac(.object(["place": .string("tablet"), "state": .string("asleep")]))
-            == AtMac(place: .unknown, state: .unknown))
-        #expect(AtMac(nil) == nil)
-        // An app that has a Codex thread, which goes on in a copy.
-        var app = AtMac(place: .codexApp, state: .busy)
-        app.app = "ChatGPT"
-        app.copy = true
-        #expect(AtMac(.object([
-            "place": .string("codex_app"), "state": .string("busy"), "app": .string("ChatGPT"), "copy": .bool(true),
-        ])) == app)
-
-        for (name, restarting) in [("session_defaults", false), ("session_restarting", true)] {
-            guard case .event(let event) = try ServerMessage(json: message(name)),
-                  case .sessionUpdated(let summary) = event.body
-            else { Issue.record("\(name) isn't a session.updated event"); continue }
-            #expect(event.seq == 12 && event.at == 1_765_700_000_456)
-            #expect(summary.id == "claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c" && summary.agent == .claude)
-            #expect(summary.surface == .launched && summary.rc && summary.status == .active && summary.turn == .idle)
-            #expect(summary.turnGen == 41 && !summary.aside)
-            #expect(summary.synced && summary.queue == 1 && summary.lastSeq == 12)
-            #expect(summary.launchID == "k3v7q2xa")
-            #expect(summary.attachHint == "claude --resume b3372839-fda9-47d8-b7f2-3e6aa5b5761c")
-            #expect(summary.launchHeld == (restarting ? "daemon" : "released"), "\(name)")
-            #expect(summary.launchMac == nil, "\(name)")
-            #expect(summary.launchRestarting == restarting, "\(name)")
-            #expect(summary.launchRestartReason == (restarting ? "settings" : nil), "\(name)")
-            #expect(summary.launchSettings == (restarting ? set : LaunchSettings()), "\(name)")
-            #expect(summary.launchSettings.isDefault == !restarting)
-            #expect(summary.background.isEmpty && summary.subagents.isEmpty && !summary.resumesByItself)
-            #expect(summary.title == "write the release notes" && summary.label == nil)
-        }
-
-        guard case .event(let event) = try ServerMessage(json: message("session_running")),
-              case .sessionUpdated(let running) = event.body
-        else { Issue.record("session_running isn't a session.updated event"); return }
-        #expect(running.surface == .terminal && running.turn == .awaitingApproval && running.launchID == nil)
-        #expect(running.turnGen == 42 && running.aside && running.turnAtMac)
-        #expect(running.title == nil)
-        #expect(running.background == [
-            BackgroundTask(
-                id: "a1e745a84c9b23f96", kind: "subagent", description: "Look for the config loader",
-                agentType: "Explore", by: "mac"),
-            BackgroundTask(id: "b5k2x9", kind: "shell", description: "npm run dev"),
-        ])
-        #expect(running.subagents == [Subagent(id: "a1e745a84c9b23f96", agentType: "Explore")])
-        #expect(running.resumesByItself)
     }
 }

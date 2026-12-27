@@ -296,6 +296,7 @@
       }
     },
     "Access to %@" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -306,6 +307,7 @@
       }
     },
     "allow" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -503,6 +505,7 @@
       }
     },
     "ask" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -513,6 +516,7 @@
       }
     },
     "Ask: %@" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -1383,6 +1387,7 @@
       }
     },
     "deny" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -1403,6 +1408,7 @@
       }
     },
     "Deny: %@" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -1773,6 +1779,7 @@
       }
     },
     "Mode: %@" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -2153,6 +2160,7 @@
       }
     },
     "Removes every %@ rule" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -2163,6 +2171,7 @@
       }
     },
     "Removes the %@ rule %@" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -2179,6 +2188,7 @@
       }
     },
     "Removes the added directory %@" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -2189,6 +2199,7 @@
       }
     },
     "Replaces every %@ rule with: %@" : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -2856,6 +2867,7 @@
       }
     },
     "The image didn't arrive intact." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3056,6 +3068,7 @@
       }
     },
     "The Mac refused the image: %@" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3096,6 +3109,7 @@
       }
     },
     "The Mac's answer couldn't be read." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {

@@ -47,7 +47,12 @@ struct ScenarioTests {
         }
     }
 
-    private static func show(_ value: JSONValue?) -> String { value?.prettyJSON ?? "no change" }
+    private static func show(_ value: JSONValue?) -> String {
+        guard let value else { return "no change" }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        return (try? encoder.encode(value)).map { String(decoding: $0, as: UTF8.self) } ?? ""
+    }
 }
 
 /// One scenario, played on a Mac's connection that has no channel.
@@ -779,11 +784,16 @@ final class ScenarioRun {
         return out
     }
 
+    /// The name Claude Code made up for the worktree `cwd` is in.
+    private func worktreeName(of cwd: String) -> String? {
+        cwd.range(of: "/.claude/worktrees/").map { String(cwd[$0.upperBound...].prefix { $0 != "/" }) }
+    }
+
     private func session(_ m: SessionModel) -> [String: JSONValue] {
         var o: [String: JSONValue?] = [:]
         o["title"] = .string(m.title)
         o["directory"] = .string(m.directory)
-        o["worktree"] = text(SessionModel.worktreeName(of: m.summary.cwd))
+        o["worktree"] = text(worktreeName(of: m.summary.cwd))
         o["status"] = .string(m.summary.status.rawValue)
         o["turn"] = .string(m.summary.turn.rawValue)
         o["rc"] = flag(m.summary.rc)
