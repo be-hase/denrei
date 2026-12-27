@@ -76,13 +76,13 @@ enum Over {
     /// `attachments`: the Mac couldn't use the images as uploaded.
     Refused {
         attachments: bool,
-        why: String,
+        why: Text,
     },
     /// An image couldn't be uploaded, and says why itself.
     NotUploaded {},
     /// No answer.
     Lost {
-        why: String,
+        why: Text,
     },
 }
 
@@ -337,7 +337,7 @@ impl Session {
                         "The Mac couldn't use the images as uploaded. Send again to upload them anew.",
                     )
                 } else {
-                    Text::Plain(why)
+                    why
                 }
             }
             Over::NotUploaded {} => tr("An image couldn't be sent."),
@@ -356,7 +356,7 @@ impl Session {
                     Some(id) if sending.fresh => self.settled(id),
                     _ => {}
                 }
-                Text::Plain(why)
+                why
             }
         };
         if here {

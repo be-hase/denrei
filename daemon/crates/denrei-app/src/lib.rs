@@ -21,6 +21,7 @@ mod launches;
 mod layout;
 mod may;
 mod past;
+mod refusal;
 mod resume;
 mod rows;
 mod rules;
@@ -136,7 +137,7 @@ enum Do {
         id: String,
     },
     Notice {
-        text: String,
+        text: Text,
         level: String,
     },
     /// The tool calls whose details show in the timeline, and the folds that are open there.
@@ -154,7 +155,7 @@ enum Do {
     /// The Mac is too old to list them.
     CommandsUnsupported {},
     CommandsFailed {
-        why: String,
+        why: Text,
     },
     /// What the composer has is sent: as what?
     Instruction {},
@@ -172,7 +173,7 @@ enum Do {
     },
     SideFailed {
         id: String,
-        why: String,
+        why: Text,
     },
     SideRemove {
         id: String,
@@ -201,7 +202,7 @@ enum Do {
     CopyFailed {
         refused: bool,
         attachments: bool,
-        why: Option<String>,
+        why: Option<Text>,
     },
     CopyOpenedSeen {},
     CopyErrorSeen {},
@@ -283,6 +284,15 @@ enum Question {
     AtMac(Object),
     /// What ending several sessions does.
     EndsSay(ends::Chosen),
+    /// What the user is told when something asked of a Mac didn't work.
+    Refusal(refusal::Refusal),
+    /// `app` or `mac`: which side is too old for the other, by the error of a connection.
+    Outdated(Object),
+    /// What to do about a launch that failed for `reason`, if this knows.
+    Advice {
+        agent: String,
+        reason: String,
+    },
 }
 
 /// Answers one [`Question`]. Fails for one it can't read.
@@ -292,6 +302,9 @@ pub fn ask(question: &[u8]) -> Result<Vec<u8>, Error> {
         Question::Settings(ask) => serde_json::to_vec(&settings::ask(*ask)?),
         Question::AtMac(mac) => serde_json::to_vec(&past::label(Some(&mac))),
         Question::EndsSay(chosen) => serde_json::to_vec(&ends::says(&chosen)),
+        Question::Refusal(refusal) => serde_json::to_vec(&refusal.text()),
+        Question::Outdated(error) => serde_json::to_vec(&refusal::outdated(&error)),
+        Question::Advice { agent, reason } => serde_json::to_vec(&refusal::advice(&agent, &reason)),
     }
 }
 

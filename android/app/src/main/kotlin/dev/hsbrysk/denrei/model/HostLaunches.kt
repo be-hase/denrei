@@ -94,7 +94,7 @@ class Launching(private val host: HostConnection, private val kept: Kept) {
         val why = if (r.ok) CommandFailed("bad_response") else CommandFailed(r.code, r.message)
         did(
             "late", "id" to r.id.orEmpty(), "command" to r.commandId, "launch" to launch,
-            "refusal" to LaunchRefusal.text(why, LaunchRefusal.Kind.START), "attachments_refused" to (r.code == "bad_attachment"),
+            "refusal" to LaunchRefusal.words(why, LaunchRefusal.Kind.START), "attachments_refused" to (r.code == "bad_attachment"),
         )
     }
 

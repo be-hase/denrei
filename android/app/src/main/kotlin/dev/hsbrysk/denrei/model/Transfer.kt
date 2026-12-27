@@ -1,32 +1,24 @@
 package dev.hsbrysk.denrei.model
 
-import dev.hsbrysk.denrei.tr
 import java.security.MessageDigest
 import java.util.Base64
 import kotlinx.coroutines.delay
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /** The Mac refused a step of a transfer. */
 class TransferRefused(val code: String, val answer: MacText?) : Trouble(answer?.english ?: code) {
-    override val said: String
-        get() = when (code) {
-            "limit" -> tr("The Mac holds no more images for now (this device's unsent images, or all it keeps, are at their limit). Send or remove some, or wait: the Mac lets images that aren't sent go an hour after their upload.")
-            "checksum" -> tr("The image didn't arrive intact. Send again.")
-            "bad_image" -> tr("The Mac couldn't read this image.")
-            "not_found" -> tr("The Mac no longer has this upload. Send again to upload it anew.")
-            "incomplete" -> tr("The upload didn't complete. Send again.")
-            "busy" -> tr("The Mac is busy checking other images. Send again shortly.")
-            "storage" -> tr("The Mac couldn't keep the upload. Send again.")
-            else -> tr("The Mac refused the image: %@", answer?.userText ?: code)
-        }
+    override fun words(asked: JsonElement?) =
+        refusal(jsonOf("transfer" to jsonOf("code" to code, "message" to answer?.english, "detail" to answer?.detail)), asked)
 }
 
 internal class BadAnswer(what: String) : Trouble("the Mac's answer didn't read as expected ($what)") {
-    override val said get() = tr("The Mac's answer couldn't be read.")
+    override fun words(asked: JsonElement?) = refusal(JsonPrimitive("bad_answer"), asked)
 }
 
 private class NotIntact : Trouble("the image didn't arrive intact") {
-    override val said get() = tr("The image didn't arrive intact.")
+    override fun words(asked: JsonElement?) = refusal(JsonPrimitive("not_intact"), asked)
 }
 
 /** Uploading and downloading attachments over a channel (docs/spec/05-protocol.md#attachments). */

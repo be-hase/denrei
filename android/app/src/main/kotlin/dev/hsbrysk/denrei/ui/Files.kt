@@ -53,14 +53,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import dev.hsbrysk.denrei.model.ConnectionFailed
 import dev.hsbrysk.denrei.model.FileData
 import dev.hsbrysk.denrei.model.HostConnection
 import dev.hsbrysk.denrei.model.NamedFile
 import dev.hsbrysk.denrei.model.ReplyFiles
-import dev.hsbrysk.denrei.model.TransferRefused
 import dev.hsbrysk.denrei.model.Trouble
-import dev.hsbrysk.denrei.model.userText
+import dev.hsbrysk.denrei.model.said
+import dev.hsbrysk.denrei.model.words
 import dev.hsbrysk.denrei.tr
 import java.io.ByteArrayInputStream
 import java.nio.ByteBuffer
@@ -69,6 +68,7 @@ import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonPrimitive
 
 // The pages and images on the Mac that a reply names (docs/spec/07-ios-app.md#files-a-reply-names).
 
@@ -112,13 +112,7 @@ fun FileCards(reply: ReplyFiles, host: HostConnection) {
 }
 
 /** Why a file didn't come. */
-private fun reason(e: Trouble) = when {
-    e is TransferRefused && e.code == "not_found" -> tr("The Mac no longer has this file.")
-    e is TransferRefused && e.code == "too_large" -> tr("The file is too large to open here.")
-    e is TransferRefused && e.code == "busy" -> tr("The Mac couldn't read the file. It may be asking at the Mac for access to it.")
-    e is ConnectionFailed -> tr("Not connected to the Mac.")
-    else -> e.userText
-}
+private fun reason(e: Trouble) = e.words(JsonPrimitive("file")).said()
 
 private sealed interface PageState {
     data object Loading : PageState

@@ -87,15 +87,17 @@ data class SettledLaunch(
     val commandId: String,
     /** The launch, if the Mac took it. */
     val launch: String? = null,
-    val refusal: String? = null,
+    private val refused: JsonElement? = null,
     /** What was refused, to put back in the form. */
     val request: LaunchRequest? = null,
     /** Refused for its images: put back, they are uploaded anew. */
     val attachmentsRefused: Boolean = false,
 ) {
+    val refusal: String? get() = refused.saidIfAny()
+
     companion object {
         fun of(o: JsonObject?): SettledLaunch? = SettledLaunch(
-            o?.str("command") ?: return null, o.str("launch"), o.str("refusal"), LaunchRequest.of(o.obj("request")),
+            o?.str("command") ?: return null, o.str("launch"), o["refusal"], LaunchRequest.of(o.obj("request")),
             o.isOn("attachments_refused"),
         )
     }
@@ -199,7 +201,7 @@ class CopyInProgress(private val did: (String, Array<out Pair<String, Any?>>) ->
     }
 
     /** It didn't go through; [why] is what the user is told. */
-    fun failed(error: Trouble, why: String?) {
+    fun failed(error: Trouble, why: JsonElement?) {
         val refused = error as? CommandFailed
         tell("copy_failed", "refused" to (refused != null), "attachments" to (refused?.code == "bad_attachment"), "why" to why)
     }

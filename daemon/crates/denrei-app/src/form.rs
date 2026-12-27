@@ -198,7 +198,7 @@ enum FormDo {
         asked: u64,
         more: bool,
         code: String,
-        why: String,
+        why: Text,
     },
     LoadOver {
         asked: u64,
@@ -216,7 +216,7 @@ enum FormDo {
     HistoryNotListed {
         asked: u64,
         code: String,
-        why: String,
+        why: Text,
     },
     HistoryOver {
         asked: u64,
@@ -231,7 +231,7 @@ enum FormDo {
     NotTaken {},
     /// The request can't be sent.
     Unsendable {
-        why: String,
+        why: Text,
     },
     /// Its images are uploaded now.
     Upload {},
@@ -241,7 +241,7 @@ enum FormDo {
     },
     /// `why`: None when an image says so itself.
     NotUploaded {
-        why: Option<String>,
+        why: Option<Text>,
     },
     Send {
         request: Request,
@@ -257,7 +257,7 @@ enum FormDo {
         /// Empty when the Mac names none.
         #[serde(default)]
         code: String,
-        why: String,
+        why: Text,
         /// The Codex app has the conversation.
         in_app: bool,
     },
@@ -269,7 +269,7 @@ enum FormDo {
     Lost {
         command: String,
         handed: bool,
-        why: String,
+        why: Text,
     },
     /// A late answer is there to be shown.
     Settled {},
@@ -674,7 +674,7 @@ impl Host {
                 why,
             } => {
                 if asked == form.generation {
-                    let why = Some(Text::Plain(why));
+                    let why = Some(why);
                     if code == "bad_request" && more {
                         form.restart();
                         form.reloaded = why;
@@ -694,7 +694,7 @@ impl Host {
             }
             FormDo::HistoryOver { asked } => form.past.over(asked),
             FormDo::NotTaken {} => form.asking = None,
-            FormDo::Unsendable { why } => form.error = Some(Text::Plain(why)),
+            FormDo::Unsendable { why } => form.error = Some(why),
             FormDo::Upload {} => {
                 form.launching = true;
                 form.again_uploaded = false;
@@ -716,7 +716,7 @@ impl Host {
             FormDo::NotUploaded { why } => {
                 form.launching = false;
                 if let Some(why) = why {
-                    form.error = Some(Text::Plain(why));
+                    form.error = Some(why);
                 }
             }
             FormDo::Over { gone } => {
@@ -889,7 +889,7 @@ impl Host {
         }
     }
 
-    fn refused(&mut self, command: &str, code: &str, why: String, in_app: bool) -> Value {
+    fn refused(&mut self, command: &str, code: &str, why: Text, in_app: bool) -> Value {
         let Some(going) = self.going.remove(command) else {
             return Value::Null;
         };
@@ -923,7 +923,7 @@ impl Host {
         json!(again)
     }
 
-    fn lost(&mut self, command: &str, handed: bool, why: String, images: Vec<String>) {
+    fn lost(&mut self, command: &str, handed: bool, why: Text, images: Vec<String>) {
         let Some(going) = self.going.remove(command) else {
             return;
         };
@@ -943,7 +943,7 @@ impl Host {
         if let Some(settled) = settled {
             self.show(going.form, settled, images);
         } else {
-            form.error = Some(Text::Plain(why));
+            form.error = Some(why);
         }
     }
 

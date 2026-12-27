@@ -1,10 +1,12 @@
 //! What the apps tell the user: the key of a text in the apps' string catalogs, which is its
 //! English, with what fills its holes. The app translates it.
 
+use std::borrow::Cow;
 use std::fmt;
 
 use serde::ser::SerializeMap;
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+use serde_json::Value;
 
 use crate::json::{Object, Read};
 
@@ -15,9 +17,11 @@ pub enum Text {
     /// doesn't know.
     Plain(String),
     /// A text of the apps' own. `%@` in its key stands for a text, `%lld` for a number.
-    Known(&'static str, Vec<Hole>),
+    Known(Cow<'static, str>, Vec<Hole>),
     /// Several, with a dot between each two.
     Joined(Vec<Text>),
+    /// A text, and below it in brackets what says more.
+    Noted(Box<Text>, Box<Text>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,12 +32,12 @@ pub enum Hole {
 
 /// A text of the apps' own, without holes.
 pub(crate) fn tr(key: &'static str) -> Text {
-    Text::Known(key, Vec::new())
+    Text::Known(key.into(), Vec::new())
 }
 
 /// ...and with them filled.
 pub(crate) fn say<const N: usize>(key: &'static str, holes: [Hole; N]) -> Text {
-    Text::Known(key, holes.into())
+    Text::Known(key.into(), holes.into())
 }
 
 impl From<&str> for Text {
@@ -66,7 +70,8 @@ impl From<i32> for Hole {
     }
 }
 
-/// A plain text as itself, one of the apps' own as `{"key", "with"}`, several as an array.
+/// A plain text as itself, one of the apps' own as `{"key", "with"}`, several as an array, and one
+/// with more to it as `{"text", "more"}`.
 impl Serialize for Text {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         match self {
@@ -80,8 +85,46 @@ impl Serialize for Text {
                 }
                 map.end()
             }
+            Text::Noted(text, more) => {
+                let mut map = s.serialize_map(None)?;
+                map.serialize_entry("text", text)?;
+                map.serialize_entry("more", more)?;
+                map.end()
+            }
         }
     }
+}
+
+/// A text the app got here before, or one of its own, in the same form.
+impl<'de> Deserialize<'de> for Text {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(d)?;
+        read(&value).ok_or_else(|| de::Error::custom("not a text"))
+    }
+}
+
+fn read(value: &Value) -> Option<Text> {
+    let o = match value {
+        Value::String(text) => return Some(Text::Plain(text.clone())),
+        Value::Array(texts) => {
+            return texts
+                .iter()
+                .map(read)
+                .collect::<Option<_>>()
+                .map(Text::Joined);
+        }
+        _ => value.as_object()?,
+    };
+    if let Some(key) = o.string("key") {
+        let hole = |v: &Value| match v.as_i64() {
+            Some(n) => Some(Hole::Number(n)),
+            None => read(v).map(Hole::Text),
+        };
+        let holes = o.list("with").iter().map(hole).collect::<Option<_>>()?;
+        return Some(Text::Known(key.into(), holes));
+    }
+    let (text, more) = (read(o.get("text")?)?, read(o.get("more")?)?);
+    Some(Text::Noted(Box::new(text), Box::new(more)))
 }
 
 impl Serialize for Hole {
@@ -105,10 +148,11 @@ impl fmt::Display for Text {
                 }
                 return Ok(());
             }
+            Text::Noted(text, more) => return write!(f, "{text}\n({more})"),
             Text::Known(key, holes) => (key, holes),
         };
         let mut holes = holes.iter();
-        let mut rest = *key;
+        let mut rest = &**key;
         while let Some(at) = rest.find('%') {
             f.write_str(&rest[..at])?;
             rest = &rest[at..];

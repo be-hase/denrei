@@ -237,14 +237,14 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
         state = when (o.str("state")) {
             "online" -> State.Online
             "connecting" -> State.Connecting
-            "failed" -> State.Failed { error?.let(::explain).orEmpty() }
+            "failed" -> State.Failed { error?.connecting(name, hub).orEmpty() }
             else -> State.Offline
         }
         knows()
         connectingSince = if (state != State.Connecting) null else connectingSince.takeIf { was == state } ?: System.currentTimeMillis()
         if (error != null) {
             // Not for one that says which side to update: forgetting the Mac wouldn't help.
-            refused = error.refusal != null && error.outdated == null
+            refused = error.refused && error.outdated == null
             if (error.code == "outdated") outdatedByMac = true
             // The Mac's own word stays through later failures, until a welcome.
             if (!outdatedByMac || error.code == "outdated") outdated = error.outdated
@@ -273,43 +273,6 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
     /** What to update when one side is too old for the other. */
     fun update(side: String): String =
         if (side == "app") tr("Update Denrei on this iPhone.") else tr("Update Denrei for Mac on %@.", name)
-
-    /**
-     * Why connecting failed. A refusal arrives before the Mac is authenticated, so it is shown,
-     * never acted on.
-     */
-    private fun explain(error: ConnectionFailed): String {
-        error.outdated?.let { return update(it) }
-        val hub = hub
-        return when (error.code) {
-            "not_found" -> tr("The Mac wasn't found on this network. Is it awake, with Denrei running, on the same Wi-Fi or Personal Hotspot?")
-            "no_answer" ->
-                if (hub != null) tr("%@ didn't answer over the internet in time.", hub) else tr("The Mac didn't answer over the internet in time.")
-            "relay_offline" -> if (hub != null) {
-                tr("%@ isn't reachable over the internet. Is it awake, with Denrei for Mac running?", hub)
-            } else {
-                tr("The Mac isn't reachable over the internet. Is it awake, with Denrei for Mac running?")
-            }
-            "no_direct_path" -> if (hub != null) {
-                tr("This network can't connect directly to %@. Try the iPhone's Personal Hotspot, or the same Wi-Fi as %@.", hub, name)
-            } else {
-                tr("This network can't connect directly to the Mac. Try the iPhone's Personal Hotspot, or the same Wi-Fi as the Mac.")
-            }
-            "relay_limited" -> if (hub != null) {
-                tr("Too many requests to %@ over the internet for now. Trying again later.", hub)
-            } else {
-                tr("Too many requests to the Mac over the internet for now. Trying again later.")
-            }
-            "hub_unreachable" ->
-                tr("%@ couldn't reach %@. Connect to %@ on its network once, so the app learns its address.", hub.orEmpty(), name, name)
-            "hub_busy" -> tr("%@ is busy with other connections.", hub.orEmpty())
-            // Cleartext: only a reason the Mac gives is shown.
-            "aborted" -> ConnectionFailed.known(error.refusal.orEmpty())
-                ?.let { tr("The Mac refused this device (%@). If it was removed there, pair again.", it) }
-                ?: tr("The connection was refused. If this device was removed at the Mac, pair again.")
-            else -> error.said
-        }
-    }
 
     private fun welcomed(w: Welcome, json: String) {
         // A new channel: the results still to come on the last one are lost with it.
@@ -502,7 +465,7 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
         try {
             session.commandsListed(send(Op.commandsList(session.id)).data)
         } catch (e: Trouble) {
-            if ((e as? CommandFailed)?.code == "unsupported") session.commandsUnsupported() else session.commandsFailed(e.userText)
+            if ((e as? CommandFailed)?.code == "unsupported") session.commandsUnsupported() else session.commandsFailed(e.words())
         }
     }
 
@@ -591,7 +554,7 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
                 copy.taken(launch(request, command, handedOff = { copy.sent(sent) }), sent)
             } catch (e: Trouble) {
                 // An image that can't be sent says why itself.
-                copy.failed(e, if (e is NotUploaded) null else LaunchRefusal.text(e, LaunchRefusal.Kind.RESUME))
+                copy.failed(e, if (e is NotUploaded) null else LaunchRefusal.words(e, LaunchRefusal.Kind.RESUME))
             }
         }
     }
@@ -604,7 +567,7 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
             try {
                 send(Op.sideAsk(session.id, exchange.side, question), exchange.id)
             } catch (e: Trouble) {
-                session.side.failed(exchange.id, e.userText)
+                session.side.failed(exchange.id, e.words())
             }
         }
     }

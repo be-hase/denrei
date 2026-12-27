@@ -10,6 +10,7 @@ import dev.hsbrysk.denrei.model.HostConnection
 import dev.hsbrysk.denrei.model.Launch
 import dev.hsbrysk.denrei.model.LaunchCandidate
 import dev.hsbrysk.denrei.model.LaunchForm
+import dev.hsbrysk.denrei.model.LaunchRefusal
 import dev.hsbrysk.denrei.model.LaunchRequest
 import dev.hsbrysk.denrei.model.LaunchSettings
 import dev.hsbrysk.denrei.model.MacText
@@ -44,10 +45,12 @@ import dev.hsbrysk.denrei.model.modelLabel
 import dev.hsbrysk.denrei.model.obj
 import dev.hsbrysk.denrei.model.parseObject
 import dev.hsbrysk.denrei.model.ResumeForm
+import dev.hsbrysk.denrei.model.said
 import dev.hsbrysk.denrei.model.str
 import dev.hsbrysk.denrei.model.strings
 import dev.hsbrysk.denrei.model.text
 import dev.hsbrysk.denrei.model.userText
+import dev.hsbrysk.denrei.model.words
 import java.io.File
 import java.util.Locale
 import kotlin.math.abs
@@ -114,18 +117,16 @@ class ScenarioTest {
     fun `what is shown follows the language of the app`() {
         // Not on random ones, which are only played to compare what came out.
         assumeTrue(System.getenv("DENREI_SCENARIOS_OUT") == null)
-        // Why a request came to nothing is put in words when it does (`Errors.kt`), and stays so: those texts
-        // aren't compared, nor the scenario that is about them.
-        val once = setOf("composer error", "form alert", "form load_error", "form reloaded", "resume alert")
-        val wrong = scenarios().filter { it.name != "asking.json" }.flatMap { file ->
+        // Of background tasks, what the Mac answers is put in words when it does (`BackgroundTasks.kt`), and stays so.
+        fun once(file: File, key: String) = file.name == "background.json" && key.startsWith("answer ")
+        val wrong = scenarios().flatMap { file ->
             val text = file.readText()
             Strings.use(Locale.JAPANESE)
             val japanese = ScenarioRun(text).run()
             Strings.use(Locale.ENGLISH)
             val changed = ScenarioRun(text).run(reading = Locale.JAPANESE)
             japanese.indices.flatMap { at ->
-                japanese[at].keys.union(changed[at].keys).filter { !it.startsWith("answer ") && it !in once }
-                    .filter { japanese[at][it] != changed[at][it] }
+                japanese[at].keys.union(changed[at].keys).filter { !once(file, it) }.filter { japanese[at][it] != changed[at][it] }
                     .map { "${file.name}, step ${at + 1}, $it:\n  expected ${japanese[at][it]}\n  got      ${changed[at][it]}" }
             }
         }
@@ -186,6 +187,9 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
 
     /** What came of what the app asked, by the name its step gave it. */
     private val answers = mutableMapOf<String, JsonElement>()
+
+    /** ...and the texts of those that say something, which are read when they are shown. */
+    private val told = mutableMapOf<String, () -> JsonElement>()
     private val tasks = mutableMapOf<String, BackgroundTasks>()
 
     /** New Session, while it is open, and the launch it closed with. */
@@ -226,13 +230,16 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
         else -> value
     }
 
-    /** Runs [ask], and keeps what came of it as [name]. */
-    private fun ask(name: String, ask: suspend () -> JsonElement?) {
+    /** Runs [ask], and keeps what came of it as [name]. [kind]: the launch command it is, for why it failed. */
+    private fun ask(name: String, kind: LaunchRefusal.Kind? = null, ask: suspend () -> JsonElement?) {
         main.launch(start = CoroutineStart.UNDISPATCHED) {
+            told -= name
             answers[name] = try {
                 ask() ?: JsonPrimitive("done")
             } catch (e: Trouble) {
-                of("failed" to e.userText)
+                val why = if (kind != null) LaunchRefusal.words(e, kind) else e.words()
+                told[name] = { of("failed" to why.said()) }
+                JsonNull
             }
         }
     }
@@ -362,7 +369,7 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
             "command_failed" -> session().commandFailed(need("id"), o.isOn("on"))
             // `on`: the Mac is too old to list them.
             "commands" -> session().let { if (o.isOn("on")) it.commandsUnsupported() else it.commandsListed(o.obj("data")) }
-            "commands_failed" -> session().commandsFailed(need("why"))
+            "commands_failed" -> session().commandsFailed(JsonPrimitive(need("why")))
             "settings_answered" -> session().settingsAnswered(MacText.of(o, "text"))
             "side_shown" -> session().side.shown = o.isOn("on")
             "side_unread" -> session().side.openUnread()
@@ -372,7 +379,7 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
                 name(it.id, need("as"))
                 name(it.side, need("as") + ".side")
             }
-            "side_failed" -> session().side.failed(need("id"), need("why"))
+            "side_failed" -> session().side.failed(need("id"), JsonPrimitive(need("why")))
             "side_remove" -> session().side.remove(need("id"))
             "side_clear" -> session().side.clear()
             "side_cleared" -> session().side.forget(need("side"))
@@ -385,7 +392,12 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
             "dismiss" -> host.launching.dismiss(o.long("notice") ?: error("no notice in $o"))
             "disconnect" -> host.event("state", """{"state":"offline"}""")
             // Something a tap sends, as it is.
-            "tell" -> there(op(o, session())) { op -> ask(need("as")) { host.send(op).message?.let { JsonPrimitive(it.userText) } } }
+            "tell" -> there(op(o, session())) { op ->
+                val name = need("as")
+                ask(name, o.str("for")?.let { LaunchRefusal.Kind.valueOf(it.uppercase()) }) {
+                    host.send(op).message?.let { said -> JsonPrimitive(said.userText).also { told[name] = { JsonPrimitive(said.userText) } } }
+                }
+            }
             "load_commands" -> session().let { session ->
                 ask(need("as")) {
                     host.loadCommands(session)
@@ -721,7 +733,7 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
                 of("command" to said(it.commandId), "agent" to it.request.agent, "path" to it.request.candidate.path, "prompt" to it.request.prompt)
         }
         if (host.launching.changeRequest) out["change_request"] = JsonPrimitive(true)
-        for ((name, answer) in answers) out["answer $name"] = said(answer)
+        for ((name, answer) in answers) out["answer $name"] = said(told[name]?.invoke() ?: answer)
         for (section in Section.entries) {
             texts(host.sessions(section).map { it.id })?.let { out["list." + section.name.lowercase()] = it }
         }

@@ -179,6 +179,14 @@ class Random:
     REASONS = [None, {"code": "attachment_gone"}, {"code": "cancelled"}, {"code": "codex_open_in_app"}, {"code": "codex_archived"},
                {"code": "session_ended"}, {"code": "rc_turned_off", "reason": {"code": "turned_off_at_pc"}}, {"code": "later"}]
 
+    # How the Mac refuses: with every code that has a text of its own, and what it may say besides.
+    # Not with "app_too_old": Android's text names the device, not an iPhone.
+    CODES = [None, "no_session", "rc_off", "unsynced", "stale", "old_epoch", "newer_turn", "old_turn", "stopped", "queue_full", "not_latest", "closed",
+             "handed_back", "at_mac", "too_large", "bad_response", "not_paired", "not_allowed", "unsupported", "outdated", "bad_setting", "busy", "not_found",
+             "bad_request", "limit", "not_launched", "bad_attachment", "unavailable", "changed", "later"]
+    WHYS = ["unknown_session", "unknown_launch", "session_rc_off", "stale", "answer_at_pc", "mac_too_old", "open_at_mac", "unknown_command",
+            "busy_releasing", "mac_working", "mac_changed", "mac_suspended", "take_over_too_late", "codex_open_in_app", "later"]
+
     def __init__(self, seed, asks=True):
         """`asks`: with what the app asks of the Mac, and the Mac's answers."""
         self.r = random.Random(seed)
@@ -422,7 +430,7 @@ class Random:
                 ("turn.stop", {}), ("approval.decide", {"decision": self.pick("allow", "allow_session", "deny"), "reason": self.pick("No", "")}),
                 ("prompt.send", {"text": self.pick(*self.TEXTS)}), ("session.end", {}), ("session.rename", {"text": self.pick(*self.TEXTS)}),
                 ("launch.settings", {"mode": "plan", "keep": ["model"]}), ("session.take_over", {"hold": "h", "cancel": self.maybe()}))
-            self.do(what, op=op, **how, **fields)
+            self.do(what, op=op, **how, **fields, **self.pick({}, {"for": self.pick("candidates", "start", "resume", "settings", "end")}))
         elif what == "load_models":
             self.do(what, agent=self.pick("claude", "codex"), **{"as": how["as"]})
         elif what == "side_send":
@@ -575,8 +583,11 @@ class Random:
         """To one of the last commands, or to none. It has all that any of them is answered with."""
         q = "{{unanswered}}" if self.maybe(0.8) else "{{q%d}}" % self.r.randint(max(1, self.sends - 3), self.sends + 3)
         if self.maybe(0.25):
-            self.mac(t="result", id=q, ok=False, code=self.pick(None, "unsupported", "not_found", "unavailable", "busy", "queue_full", "limit", "bad_request", "bad_attachment"),
-                     **self.pick({}, {"message": "Said the Mac."}))
+            # Half of them those that New Session and the Resume sheet tell apart.
+            code = self.pick(self.pick("unsupported", "not_found", "unavailable", "busy", "limit", "bad_request", "bad_attachment"), self.pick(*self.CODES))
+            detail = self.pick({"code": self.pick(*self.WHYS)}, {"code": "launches_full", "running": 8}, {"code": "queue_full", "waiting": 5})
+            self.mac(t="result", id=q, ok=False, code=code, **self.pick({}, {"message": "Said the Mac."}, {"message": "Said the Mac.", "detail": detail},
+                                                                         {"message": "", **self.pick({}, {"detail": detail})}))
             return
         items = [self.pick({"id": f"i{n}", "at": T + n, "kind": "text", "text": f"Said {n}"}, {"id": f"i{n}", "at": T + n, "kind": "prompt", "text": "Do it"},
                            {"id": f"i{n}", "at": T + n, "kind": "tool", "name": "Grep", "summary": "Grep: x", "ok": True},

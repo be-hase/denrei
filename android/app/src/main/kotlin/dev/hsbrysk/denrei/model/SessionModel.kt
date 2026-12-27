@@ -10,6 +10,7 @@ import java.text.BreakIterator
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /** The sections of the session list. */
 enum class Section {
@@ -53,11 +54,13 @@ sealed interface CommandsState {
     /** The Mac is too old to list them. */
     data object Unsupported : CommandsState
 
-    data class Failed(val why: String) : CommandsState
+    data class Failed(private val said: JsonElement?) : CommandsState {
+        val why: String get() = said.said()
+    }
 
     companion object {
         fun of(e: JsonElement): CommandsState = when (e.text) {
-            null -> Failed((e as JsonObject).str("failed").orEmpty())
+            null -> Failed((e as JsonObject)["failed"])
             "loading" -> Loading
             "loaded" -> Loaded
             "unsupported" -> Unsupported
@@ -259,7 +262,7 @@ class SessionModel(summary: SessionSummary, val host: HostConnection) {
         did("commands_unsupported")
     }
 
-    fun commandsFailed(why: String) {
+    fun commandsFailed(why: JsonElement) {
         did("commands_failed", "why" to why)
     }
 
@@ -286,7 +289,10 @@ class SessionModel(summary: SessionSummary, val host: HostConnection) {
     // The timeline
 
     /** Something the app itself says there. */
-    fun notice(text: String, level: String = Level.INFO) {
+    fun notice(text: String, level: String = Level.INFO) = notice(JsonPrimitive(text), level)
+
+    /** ...as the core gives texts. */
+    fun notice(text: JsonElement, level: String = Level.INFO) {
         did("notice", "text" to text, "level" to level)
     }
 

@@ -35,10 +35,17 @@ data class MacText(val english: String, val detail: JsonObject? = null) {
  * the core gave it, and this is asked when it is shown.
  */
 fun JsonElement?.said(): String = when (this) {
-    is JsonObject -> tr(str("key").orEmpty(), *list("with").orEmpty().map<_, Any> { it.number ?: it.said() }.toTypedArray())
+    is JsonObject -> when (val more = this["more"]) {
+        null -> tr(str("key").orEmpty(), *list("with").orEmpty().map<_, Any> { it.number ?: it.said() }.toTypedArray())
+        // Below it, what says more.
+        else -> "${this["text"].said()}\n(${more.said()})"
+    }
     is JsonArray -> joinToString(" · ") { it.said() }
     else -> text.orEmpty()
 }
 
 /** ...or null when it gives none. */
 fun JsonElement?.saidIfAny(): String? = if (this == null || this is JsonNull) null else said()
+
+/** One of the app's own, as the core gives its texts: for what is kept until it is shown. */
+fun say(key: String): JsonElement = jsonOf("key" to key)

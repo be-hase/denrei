@@ -14,6 +14,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /** The app's state: the paired Macs with their connections. On the main thread. */
 class AppModel(
@@ -321,7 +322,7 @@ class Pairing(
             "pair.done" -> o.obj("host")?.let { step = add(it)?.let { why -> Step.Failed { why } } ?: Step.Done(it.str("name").orEmpty()) }
             "pair.failed" -> {
                 spent = o.isOn("spent")
-                o.obj("error")?.let { error -> step = Step.Failed { explain(ConnectionFailed(error)) } }
+                o.obj("error")?.let { error -> step = Step.Failed { ConnectionFailed(error).words(JsonPrimitive("pair")).said() } }
             }
         }
         return true
@@ -337,18 +338,5 @@ class Pairing(
     fun giveUp() {
         givenUp = true
         core.call("answer_pairing", "pairing" to number, "matches" to false)
-    }
-
-    private companion object {
-        fun explain(error: ConnectionFailed): String = when (error.code) {
-            "not_found" -> tr("The Mac wasn't found on this network. Is it still showing the QR code, on the same Wi-Fi or Personal Hotspot as this device?")
-            "aborted" -> ConnectionFailed.known(error.refusal.orEmpty())
-                ?.let { tr("The Mac refused (%@). The link may have expired: start pairing again on the Mac.", it) }
-                ?: tr("The connection was refused. The link may have expired: start pairing again on the Mac.")
-            "no_answer" -> tr("The Mac didn't answer over the internet. Is it still showing the QR code, with Denrei for Mac running?")
-            "no_direct_path" ->
-                tr("This network can't connect directly to the Mac. Try the iPhone's Personal Hotspot, or the same Wi-Fi as the Mac.")
-            else -> error.said
-        }
     }
 }

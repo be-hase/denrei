@@ -30,7 +30,7 @@ Some steps ask the Mac something, as the app does. What came of it is `answer` a
 
 | `do` | What |
 | --- | --- |
-| `tell` | What a tap in session `s` sends: the command `op`, with what it takes |
+| `tell` | What a tap in session `s` sends: the command `op`, with what it takes. A refusal reads as for any command, or as for the launch command in `for`: `candidates`, `start`, `resume`, `settings` or `end` |
 | `load_commands`, `load_models`, `load_defaults`, `launch` | The slash commands of `s`, what `agent` takes, what it runs with in `path` when nothing is chosen, and a launch in `path` |
 | `side_send`, `side_stop`, `side_end` | A question in the side chat, given up, and the side chat ended |
 | `tasks`, `task_output`, `task_log` | The background tasks of `s`, what task `id` wrote, and a subagent's log (`on`: what comes before) |

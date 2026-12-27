@@ -61,7 +61,7 @@ enum ResumeDo {
     Failed {
         /// The Mac refused it: a try again is a new command.
         refused: bool,
-        why: String,
+        why: Text,
     },
     /// What went wrong was read.
     Read {},
@@ -293,7 +293,7 @@ impl Host {
                 if refused {
                     sheet.attempts.over();
                 }
-                sheet.error = Some(Text::Plain(why));
+                sheet.error = Some(why);
             }
             ResumeDo::Read {} => sheet.error = None,
         }

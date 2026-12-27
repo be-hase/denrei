@@ -146,7 +146,7 @@ class LaunchForm internal constructor(private val host: HostConnection, private 
             val data = host.send(Op.launchCandidates(wanted.str("agent").orEmpty(), wanted.str("query"), wanted.str("cursor"))).data
             tell("listed", jsonOf("asked" to asked, "data" to data))
         } catch (e: Trouble) {
-            val why = LaunchRefusal.text(e, LaunchRefusal.Kind.CANDIDATES)
+            val why = LaunchRefusal.words(e, LaunchRefusal.Kind.CANDIDATES)
             tell("not_listed", jsonOf("asked" to asked, "more" to more, "code" to codeOf(e), "why" to why))
         } finally {
             tell("load_over", jsonOf("asked" to asked))
@@ -168,7 +168,7 @@ class LaunchForm internal constructor(private val host: HostConnection, private 
                     if (past.list.any { it.id in new && shows(it) }) return
                     said?.obj("next")
                 } catch (e: Trouble) {
-                    did("history_not_listed", jsonOf("asked" to asked, "code" to codeOf(e), "why" to e.userText)) as? JsonObject
+                    did("history_not_listed", jsonOf("asked" to asked, "code" to codeOf(e), "why" to e.words())) as? JsonObject
                 }
             }
         } finally {
@@ -187,7 +187,7 @@ class LaunchForm internal constructor(private val host: HostConnection, private 
         val request = LaunchRequest.of(said.obj("request")) ?: return
         if (!images.sendable) return
         if (!host.fits(request)) {
-            return tell("unsendable", jsonOf("why" to LaunchRefusal.text(CommandFailed("too_large"), LaunchRefusal.Kind.START)))
+            return tell("unsendable", jsonOf("why" to LaunchRefusal.words(CommandFailed("too_large"), LaunchRefusal.Kind.START)))
         }
         // One opened to be read has a draft: nothing is sent to the agent.
         if (images.isEmpty || request.draft != null) return send(request)
@@ -202,7 +202,7 @@ class LaunchForm internal constructor(private val host: HostConnection, private 
                 send(request.copy(attachments = ids))
             } catch (e: Trouble) {
                 // The chip says why.
-                tell("not_uploaded", jsonOf("why" to e.userText.takeIf { _ -> e !is NotUploaded }))
+                tell("not_uploaded", jsonOf("why" to e.words().takeIf { _ -> e !is NotUploaded }))
             }
         }
     }
@@ -227,12 +227,12 @@ class LaunchForm internal constructor(private val host: HostConnection, private 
                 tell("taken", jsonOf("command" to command, "launch" to launch))
             } catch (e: CommandFailed) {
                 val inApp = e.answer?.code == "codex_open_in_app"
-                val why = LaunchRefusal.text(e, kind)
+                val why = LaunchRefusal.words(e, kind)
                 val again = did("refused", jsonOf("command" to command, "code" to codeOf(e), "why" to why, "in_app" to inApp)).text
                 if (again != null) loadHistory(false) { it.id == again }
                 tell("over", jsonOf("gone" to (e.code == "not_found")))
             } catch (e: Trouble) {
-                tell("lost", jsonOf("command" to command, "handed" to handed, "why" to LaunchRefusal.text(e, kind)))
+                tell("lost", jsonOf("command" to command, "handed" to handed, "why" to LaunchRefusal.words(e, kind)))
             }
         }
     }

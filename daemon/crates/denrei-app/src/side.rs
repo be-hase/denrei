@@ -125,10 +125,10 @@ impl Side {
     }
 
     /// One the Mac says it has (its answer was lost, not the question) goes on.
-    pub fn failed(&mut self, id: &str, why: String) {
+    pub fn failed(&mut self, id: &str, why: Text) {
         self.update(id, |state| {
             if *state == State::Sending {
-                *state = State::Failed(Text::Plain(why.clone()));
+                *state = State::Failed(why.clone());
             }
         });
     }

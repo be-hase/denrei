@@ -223,7 +223,7 @@ impl PastList {
     }
 
     /// The page to ask for in place of one that failed.
-    pub fn not_listed(&mut self, asked: u64, code: &str, why: String) -> Option<Wanted> {
+    pub fn not_listed(&mut self, asked: u64, code: &str, why: Text) -> Option<Wanted> {
         if asked != self.latest {
             return None;
         }
@@ -236,7 +236,7 @@ impl PastList {
         if code == "unsupported" {
             self.unsupported = true;
         } else {
-            self.failed(Text::Plain(why));
+            self.failed(why);
         }
         None
     }

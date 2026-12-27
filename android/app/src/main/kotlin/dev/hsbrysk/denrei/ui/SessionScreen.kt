@@ -307,7 +307,7 @@ private class SessionUi(val host: HostConnection, val session: SessionModel, val
                         host.send(end)
                     } catch (e: Trouble) {
                         // This session's screen is gone: it says so when it is opened.
-                        session.notice(LaunchRefusal.text(e, LaunchRefusal.Kind.END), Level.WARN)
+                        session.notice(LaunchRefusal.words(e, LaunchRefusal.Kind.END), Level.WARN)
                     }
                     false -> {}
                     null -> session.notice(tr("This session is still open: the new one hadn't started after two minutes."))

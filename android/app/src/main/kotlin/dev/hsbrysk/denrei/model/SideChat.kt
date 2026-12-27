@@ -99,7 +99,7 @@ class SideChat(private val ask: (String, Array<out Pair<String, Any?>>) -> JsonE
     fun begin(question: String): Exchange = Exchange.of(did("side_begin", "question" to question) as JsonObject)
 
     /** One the Mac says it has (its answer was lost, not the question) goes on. */
-    fun failed(id: String, why: String) {
+    fun failed(id: String, why: JsonElement) {
         did("side_failed", "id" to id, "why" to why)
     }
 

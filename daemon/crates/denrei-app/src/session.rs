@@ -850,8 +850,8 @@ impl Session {
     // The timeline
 
     /// Something the app itself says there.
-    pub fn local_notice(&mut self, text: String, level: &str, now: i64) {
-        self.note(format!("local-{}", new_id()), Text::Plain(text), level, now);
+    pub fn local_notice(&mut self, text: Text, level: &str, now: i64) {
+        self.note(format!("local-{}", new_id()), text, level, now);
     }
 
     fn note(&mut self, id: String, text: Text, level: &str, at: i64) {

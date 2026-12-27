@@ -9,7 +9,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import dev.hsbrysk.denrei.tr
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
@@ -24,6 +23,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 
 // Images sent with an instruction, and those the timeline shows (docs/spec/07-ios-app.md#images).
@@ -55,7 +55,7 @@ object ImagePreparation {
                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
             }
         } catch (_: Exception) {
-            throw Said(tr("This image can't be read."))
+            throw Said(say("This image can't be read."))
         }
         val transparent = image.hasAlpha() && seesThrough(image)
         val prepared = when {
@@ -66,7 +66,7 @@ object ImagePreparation {
                 if (format == Format.AUTOMATIC && lossless) png(image).takeIf { it.data.size < jpeg.data.size } ?: jpeg else jpeg
             }
         }
-        if (prepared.data.size > Transfer.MAX_BYTES) throw Said(tr("Too large to send, even made smaller (at most 10 MB)."))
+        if (prepared.data.size > Transfer.MAX_BYTES) throw Said(say("Too large to send, even made smaller (at most 10 MB)."))
         return prepared
     }
 
@@ -107,7 +107,7 @@ fun InputStream.readImage(): ByteArray {
     while (true) {
         val n = read(buffer)
         if (n < 0) return out.toByteArray()
-        if (out.size() + n > MOST_READ) throw Said(tr("Too large to send, even made smaller (at most 10 MB)."))
+        if (out.size() + n > MOST_READ) throw Said(say("Too large to send, even made smaller (at most 10 MB)."))
         out.write(buffer, 0, n)
     }
 }
@@ -132,7 +132,9 @@ class ImageChip {
 
         data object Uploaded : State
 
-        data class Failed(val why: String) : State
+        data class Failed(private val said: JsonElement) : State {
+            val why: String get() = said.said()
+        }
     }
 
     val id = UuidV7.make()
@@ -162,7 +164,7 @@ class ImageChip {
         attachment = null
         begun = null
         if (kept != null && prepared == null) {
-            state = State.Failed(tr("The Mac no longer has this image. Remove it and add it again."))
+            state = State.Failed(say("The Mac no longer has this image. Remove it and add it again."))
         }
         kept = null
         if (prepared != null) state = State.Ready
@@ -212,7 +214,7 @@ class ImageDraft {
                             throw e
                         } catch (_: Exception) {
                             null
-                        } ?: throw Said(tr("This image can't be read."))
+                        } ?: throw Said(say("This image can't be read."))
                         val image = ImagePreparation.prepare(data, settings.longEdge, settings.format)
                         image to ImagePreparation.small(image.data, PREVIEW)
                     }
@@ -221,7 +223,7 @@ class ImageDraft {
                 chip.preview = preview
                 chip.state = ImageChip.State.Ready
             } catch (e: Exception) {
-                chip.state = ImageChip.State.Failed(e.userText)
+                chip.state = ImageChip.State.Failed(e.words())
             }
         }
     }
@@ -325,7 +327,7 @@ class ImageDraft {
                 ids += known
                 continue
             }
-            val image = chip.prepared ?: throw Said(tr("An image isn't ready to send."))
+            val image = chip.prepared ?: throw Said(say("An image isn't ready to send."))
             chip.state = ImageChip.State.Uploading(0, image.data.size)
             chip.interrupted = false
             uploading += 1
@@ -339,7 +341,7 @@ class ImageDraft {
                 throw e
             } catch (e: Exception) {
                 chip.interrupted = e is ConnectionFailed
-                val why = if (e is ConnectionFailed) tr("Not sent: the connection ended. Send again to go on.") else e.userText
+                val why = e.words(JsonPrimitive("upload"))
                 chip.state = ImageChip.State.Failed(why)
                 throw NotUploaded(why)
             } finally {
@@ -366,7 +368,7 @@ class ImageDraft {
 }
 
 /** An image couldn't be uploaded, and its chip says why. */
-class NotUploaded(override val said: String) : Trouble(said)
+class NotUploaded(why: JsonElement) : Said(why)
 
 /**
  * Full images by host and attachment id, the least recently used let go past [limit] bytes. In the

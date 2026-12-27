@@ -170,7 +170,7 @@ pub(crate) struct Settled {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub refusal: Option<String>,
+    pub refusal: Option<Text>,
     /// What was refused, to put back in the form.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<Request>,
@@ -309,7 +309,7 @@ impl Copying {
     }
 
     /// True when the images written for it have to be uploaded anew.
-    pub fn failed(&mut self, refused: bool, attachments: bool, why: Option<String>) -> bool {
+    pub fn failed(&mut self, refused: bool, attachments: bool, why: Option<Text>) -> bool {
         // With its answer lost, the Mac may have taken it: a launch that names it says so.
         if self.launch.is_some() {
             return false;
@@ -320,7 +320,7 @@ impl Copying {
             self.sent = None;
         }
         if let Some(why) = why {
-            self.shown.error = Some(Text::Plain(why));
+            self.shown.error = Some(why);
         }
         attachments
     }
@@ -388,7 +388,7 @@ pub(crate) enum HostDo {
         command: String,
         launch: Option<String>,
         /// What the user is told, for one the Mac didn't take.
-        refusal: String,
+        refusal: Text,
         attachments_refused: bool,
     },
     /// Puts what was asked for with a launch that failed in New Session.
@@ -1158,7 +1158,7 @@ impl Host {
         id: &str,
         command: &str,
         launch: Option<String>,
-        refusal: String,
+        refusal: Text,
         attachments_refused: bool,
     ) {
         let known = &mut self.launches;

@@ -197,14 +197,14 @@ final class ScenarioRun {
         settings = (session, draft)
     }
 
-    /// Runs `ask`, and keeps what came of it as `name`.
-    private func ask(_ name: String, _ ask: @escaping @MainActor () async throws -> JSONValue?) {
+    /// Runs `ask`, and keeps what came of it as `name`. `kind`: the launch command it is, for why it failed.
+    private func ask(_ name: String, for kind: LaunchRefusal.Kind? = nil, _ ask: @escaping @MainActor () async throws -> JSONValue?) {
         asks = true
         Task {
             do {
                 answers[name] = try await ask() ?? .string("done")
             } catch {
-                answers[name] = .object(["failed": .string(error.userText)])
+                answers[name] = .object(["failed": .string(kind.map { LaunchRefusal.text(error, for: $0) } ?? error.userText)])
             }
         }
     }
@@ -341,7 +341,7 @@ final class ScenarioRun {
         case "tell":
             // Something a tap sends, as it is.
             guard let op = try op(o) else { answers[try need("as")] = Self.notThere; break }
-            ask(try need("as")) { [host] in try await host.send(op).message.map { .string($0.userText) } }
+            ask(try need("as"), for: try kind(o)) { [host] in try await host.send(op).message.map { .string($0.userText) } }
         case "load_commands":
             let model = try session()
             ask(try need("as")) { [host] in await host.loadCommands(model); return nil }
@@ -657,6 +657,19 @@ final class ScenarioRun {
             candidate: LaunchCandidate(name: URL(fileURLWithPath: path).lastPathComponent, path: path, lastUsed: 0, git: true),
             worktree: f.on("worktree"), prompt: f.text("text") ?? "", attachments: f.texts("attachments"), settings: f.settings,
             resume: f.text("resume"), takeOver: f.takeOver, copy: f.on("copy"), read: f.on("read"), draft: f.text("draft"))
+    }
+
+    /// The launch command whose refusals the answer to one reads as.
+    private func kind(_ o: [String: JSONValue]) throws -> LaunchRefusal.Kind? {
+        switch Fields(o: o).text("for") {
+        case nil: nil
+        case "candidates": .candidates
+        case "start": .start
+        case "end": .end
+        case "settings": .settings
+        case "resume": .resume
+        case let other?: throw Failed(description: "no launch command \(other)")
+        }
     }
 
     /// What a tap in session `s` sends, by the name of its command.

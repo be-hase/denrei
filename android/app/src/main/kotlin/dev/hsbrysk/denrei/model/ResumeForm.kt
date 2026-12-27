@@ -43,8 +43,8 @@ class ResumeForm internal constructor(private val host: HostConnection, private 
     /** It works at the Mac: what becomes of that is asked. */
     var asking by mutableStateOf<AtMac?>(null)
         private set
-    var error by mutableStateOf<String?>(null)
-        private set
+    private var failure by mutableStateOf<JsonElement?>(null)
+    val error: String? get() = failure.saidIfAny()
 
     private fun did(what: String, with: Any? = jsonOf()): JsonElement? = host.resumeDid(n, jsonOf(what to with))
 
@@ -93,7 +93,7 @@ class ResumeForm internal constructor(private val host: HostConnection, private 
             } catch (e: Trouble) {
                 // What has it at the Mac may have changed.
                 look()
-                did("failed", jsonOf("refused" to (e is CommandFailed), "why" to LaunchRefusal.text(e, LaunchRefusal.Kind.RESUME)))
+                did("failed", jsonOf("refused" to (e is CommandFailed), "why" to LaunchRefusal.words(e, LaunchRefusal.Kind.RESUME)))
             }
         }
     }
@@ -124,7 +124,7 @@ class ResumeForm internal constructor(private val host: HostConnection, private 
             "ready" -> ready = value.isTrue
             "sending" -> sending = value.isTrue
             "asking" -> asking = AtMac.of(o)
-            "error" -> error = value.text
+            "error" -> failure = value
         }
     }
 }

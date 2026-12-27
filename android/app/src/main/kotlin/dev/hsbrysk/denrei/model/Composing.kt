@@ -107,11 +107,11 @@ open class Composing(val host: HostConnection, val session: SessionModel) {
             }
             "taken" to jsonOf()
         } catch (e: CommandFailed) {
-            "refused" to jsonOf("attachments" to (e.code == "bad_attachment"), "why" to e.userText)
+            "refused" to jsonOf("attachments" to (e.code == "bad_attachment"), "why" to e.words())
         } catch (_: NotUploaded) {
             "not_uploaded" to jsonOf()
         } catch (e: Trouble) {
-            "lost" to jsonOf("why" to e.userText)
+            "lost" to jsonOf("why" to e.words())
         }
         did("over", "send" to send, "how" to jsonOf(how))
     }

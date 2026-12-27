@@ -220,7 +220,7 @@ pub(crate) enum State {
     Loaded,
     /// The Mac is too old to list them.
     Unsupported,
-    Failed(String),
+    Failed(Text),
 }
 
 /// The commands of a session.
@@ -273,7 +273,7 @@ impl Commands {
     }
 
     /// An earlier list stays.
-    pub fn failed(&mut self, why: String) {
+    pub fn failed(&mut self, why: Text) {
         self.state = State::Failed(why);
     }
 

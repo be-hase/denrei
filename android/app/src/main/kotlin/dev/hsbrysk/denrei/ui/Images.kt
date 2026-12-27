@@ -69,7 +69,6 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import dev.hsbrysk.denrei.model.Attachment
-import dev.hsbrysk.denrei.model.ConnectionFailed
 import dev.hsbrysk.denrei.model.HostConnection
 import dev.hsbrysk.denrei.model.ImageChip
 import dev.hsbrysk.denrei.model.ImageDraft
@@ -78,12 +77,14 @@ import dev.hsbrysk.denrei.model.Transfer
 import dev.hsbrysk.denrei.model.TransferRefused
 import dev.hsbrysk.denrei.model.Trouble
 import dev.hsbrysk.denrei.model.readImage
-import dev.hsbrysk.denrei.model.userText
+import dev.hsbrysk.denrei.model.said
+import dev.hsbrysk.denrei.model.words
 import dev.hsbrysk.denrei.tr
 import java.io.File
 import java.text.NumberFormat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonPrimitive
 
 /** The +: a menu with Commands, Photos, Camera, and Paste while the clipboard has an image. */
 @Composable
@@ -255,11 +256,9 @@ fun ImageViewer(id: String, name: String, preview: Bitmap?, fetch: suspend () ->
             image = withContext(Dispatchers.Default) { ImagePreparation.small(data, Transfer.MAX_SIDE) }
             if (image == null) error = tr("This image can't be read.")
         } catch (e: Trouble) {
-            error = when {
-                e is TransferRefused && e.code == "not_found" -> tr("The Mac no longer has this image.")
-                e is ConnectionFailed -> tr("Not connected to the Mac.")
-                else -> e.userText
-            }
+            // A Mac that keeps no images says so as for an upload.
+            val asked = if (e is TransferRefused && e.code == "storage") "upload" else "image"
+            error = e.words(JsonPrimitive(asked)).said()
         }
     }
     Dialog(onDismiss, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
