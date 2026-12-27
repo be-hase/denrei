@@ -597,6 +597,11 @@ mod tests {
             of("transfer", "busy", "image"),
             "The Mac refused the image: busy"
         );
+        // Opening an image keeps nothing: this isn't about an upload.
+        assert_eq!(
+            of("transfer", "storage", "image"),
+            "The Mac refused the image: storage"
+        );
         assert_eq!(
             of("transfer", "not_found", "image"),
             "The Mac no longer has this image."

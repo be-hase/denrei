@@ -74,7 +74,6 @@ import dev.hsbrysk.denrei.model.ImageChip
 import dev.hsbrysk.denrei.model.ImageDraft
 import dev.hsbrysk.denrei.model.ImagePreparation
 import dev.hsbrysk.denrei.model.Transfer
-import dev.hsbrysk.denrei.model.TransferRefused
 import dev.hsbrysk.denrei.model.Trouble
 import dev.hsbrysk.denrei.model.readImage
 import dev.hsbrysk.denrei.model.said
@@ -256,9 +255,7 @@ fun ImageViewer(id: String, name: String, preview: Bitmap?, fetch: suspend () ->
             image = withContext(Dispatchers.Default) { ImagePreparation.small(data, Transfer.MAX_SIDE) }
             if (image == null) error = tr("This image can't be read.")
         } catch (e: Trouble) {
-            // A Mac that keeps no images says so as for an upload.
-            val asked = if (e is TransferRefused && e.code == "storage") "upload" else "image"
-            error = e.words(JsonPrimitive(asked)).said()
+            error = e.words(JsonPrimitive("image")).said()
         }
     }
     Dialog(onDismiss, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
