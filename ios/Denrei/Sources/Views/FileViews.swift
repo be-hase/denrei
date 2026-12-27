@@ -207,6 +207,8 @@ extension PageLoader {
         tasks[id] = Task {
             // A task the web view stopped takes nothing more.
             do {
+                // Stopped before it began, when the page closed.
+                try Task.checkCancellation()
                 let got = try await fetch(asset)
                 guard tasks.removeValue(forKey: id) != nil else { return }
                 task.didReceive(Self.response(url, got.data, got.mime))
