@@ -11,7 +11,7 @@ The Android app follows this page too, but for what [10-android-app](10-android-
 | `Denrei` | App (SwiftUI) | Everything the user sees |
 | `DenreiShare` | Share Extension | Send text, URLs and images to a session. It leaves them in its own App Group, and the app takes and sends them |
 | `DenreiWidgets` | Widget Extension | The attention widget ([Widget](#widget)) |
-| `DenreiKit` | Swift package (local) | Protocol, crypto, transport, the relay client, the shared files and models, with the internet path from the `DenreiRtc` xcframework ([README](../../ios/DenreiKit/README.md)). Shared by all targets |
+| `DenreiKit` | Swift package (local) | Protocol, crypto, transport, the relay client, the shared files and models, with the internet path from the `DenreiRtc` xcframework ([README](../../ios/DenreiKit/README.md)). Shared by all targets. Its `DenreiAppCore`, for the app alone, has what the app makes of the Mac's messages (`denrei-app`), from the same xcframework |
 | `DenreiTests` | Unit tests | The app's own logic, and pictures of what the shared scenarios show |
 | `DenreiScreens` | UI tests, in a scheme of their own | Screenshots and accessibility audits of every screen, with made-up data |
 

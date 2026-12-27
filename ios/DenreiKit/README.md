@@ -14,6 +14,7 @@ It builds for iOS 26 and macOS 26 (for `swift test` and `denrei-swift-dev`). Bes
 | Relay | The signed objects (`Signed`), the host's grants for the device (`Grant`, `GrantBody`, `GrantPurpose`), relay requests (`RelayMessage`), and a client of `POST /v1/relay` on URLSession (`RelayClient`, `RelayError`); the sealed messages exchanged with a host through it, with their signaling messages (`SealedMessage`, `Signal`, `SignalMessage`, `ReplayGuard`); and unpairing through it or on a channel opened for it (`UnpairRelay`, `UnpairChannel`). The app keeps the host's grant in `PairedHost.grant`, renewed by every `welcome` |
 | Shared with the extensions | The App Groups and files (`AppGroup`, `SharedPaths`, `SharedFile`, `FileLock`), the keychain group (`Keychain`, `DeviceBox`), the device outbox (`Outbox`), what the share extension leaves (`ShareQueue`, `SharedSessions`), and the links that open a session (`SessionLinks`) |
 | Images | Preparing an image for upload (`ImagePreparation`) |
+| The app's core | `AppCore`, in the module `DenreiAppCore`: what the app makes of the Mac's messages, over the C interface of `denrei-app`. The app alone links it, so the extensions stay without it |
 | Text | `UserText` and its catalog (`Localizable.xcstrings`): an error's `description` is English, for the log, and its `userText` is for the screen |
 
 ```swift

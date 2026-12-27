@@ -1,6 +1,7 @@
+import DenreiAppCore
+import DenreiKit
 import Foundation
 import Testing
-@testable import DenreiKit
 
 struct AppCoreTests {
     private func object(_ data: Data) throws -> [String: JSONValue] {

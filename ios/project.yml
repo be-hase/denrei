@@ -37,6 +37,8 @@ targets:
       - Denrei/Resources
     dependencies:
       - package: DenreiKit
+      - package: DenreiKit
+        product: DenreiAppCore
       - package: HighlightSwift
       - target: DenreiWidgets
       - target: DenreiShare

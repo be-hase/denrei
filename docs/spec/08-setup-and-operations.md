@@ -417,10 +417,10 @@ cd ..
 
 The device must be connected (by cable, or on the same network after the first connection) and unlocked. `xcrun devicectl list devices` lists the devices and their names. Instead of the last two commands, you can run the `Denrei` scheme on the device from Xcode.
 
-DenreiKit links the app's Rust library, `denrei-ios`, as the binary target `DenreiRtc`. It has the internet path (`denrei-rtc`) and what an app makes of the Mac's messages (`denrei-app`) in one, since two Rust static libraries in an app clash. It is an xcframework with a slice for iOS devices, one for the simulator and one for macOS (arm64), which `swift test` and `denrei-swift-dev` use.
+The package DenreiKit links the app's Rust library, `denrei-ios`, as the binary target `DenreiRtc`. It has the internet path (`denrei-rtc`) and what an app makes of the Mac's messages (`denrei-app`) in one, since two Rust static libraries in an app clash. It is an xcframework with a slice for iOS devices, one for the simulator and one for macOS (arm64), which `swift test` and `denrei-swift-dev` use.
 
 - **When to build it.** Before `swift build`, `swift test`, `xcodegen` or `xcodebuild`, and again after `denrei-rtc`, `denrei-app` or `denrei-ios` changes.
-- **Size.** The library is built for size with full LTO, and adds about 1.8 MB to the app's executable as installed (stripped, as an archive build does; a plain `xcodebuild build` keeps the symbols, which about doubles the difference).
+- **Size.** The library is built for size with full LTO, and adds about 2.6 MB to the app's executable as installed: about 1.8 MB for the internet path and 0.8 MB for the app's core, which the extensions don't link (stripped, as an archive build does; a plain `xcodebuild build` keeps the symbols, which about doubles the difference).
 - **Another build.** `DENREI_RTC_XCFRAMEWORK` points DenreiKit at another xcframework, relative to `ios/DenreiKit` (the end-to-end test build below uses it).
 
 ### Build and install the Android app
@@ -513,7 +513,9 @@ python3 scripts/internet-e2e.py daemon/target/e2e/debug/denrei --swift ios/Denre
 
 The iPhone's app and Android's make the same of what a Mac says. The scenarios in [protocol/scenarios](../../protocol/scenarios/README.md) hold them to it: each is a conversation as a list of messages and of what the user does, with what has to show after each step, and both apps' unit tests play them.
 
-`scripts/scenarios.py compare` goes further than what somebody thought of. It makes random scenarios, plays them in both apps and compares what they show after every step; with `--log` it also plays the events this Mac's Denrei has stored, from a copy that is deleted afterwards, and says only where the apps differ. `scripts/scenarios.py record` writes what the scenarios expect, from the iPhone's app. `scripts/scenarios.py speed` says how long each app takes for a long conversation, without drawing it.
+`scripts/scenarios.py compare` goes further than what somebody thought of. It makes random scenarios, plays them in both apps and compares what they show after every step; with `--log` it also plays the events this Mac's Denrei has stored, from a copy that is deleted afterwards, and says only where the apps differ. `scripts/scenarios.py record` writes what the scenarios expect, from the iPhone's app. `scripts/scenarios.py speed` says how long each app takes for a long conversation, compiled as a release, without drawing it.
+
+Both apps are on `denrei-app`, so what differs is how each hands things over and keeps what it is told. For a change to `denrei-app` itself, `compare --against <checkout>` plays the scenarios in the iPhone's app of another checkout, one of an earlier commit, in place of Android's.
 
 ### How the screens look
 
