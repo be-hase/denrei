@@ -321,6 +321,13 @@ fn named<'a>(draft: &'a str, offered: &[Offered], agent: &str) -> Option<(usize,
     Some((at, args.trim()))
 }
 
+/// The command `draft` names that the app or the Mac's denrei runs at once, by its place among
+/// `offered`, and its arguments.
+pub(crate) fn runs_now(draft: &str, offered: &[Offered], agent: &str) -> Option<(usize, String)> {
+    let (at, args) = named(draft, offered, agent)?;
+    offered[at].now.then(|| (at, args.to_owned()))
+}
+
 /// What the composer's text says of commands, while it begins as one does.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct Typed {
@@ -394,11 +401,19 @@ fn sections(offered: &[Offered], query: &str) -> Vec<(Text, Vec<usize>)> {
 /// it, and builds what the agent gets.
 #[derive(Serialize)]
 pub(crate) struct Instruction {
-    text: String,
-    command: Option<PromptCommand>,
+    pub text: String,
+    pub command: Option<PromptCommand>,
 }
 
 impl Instruction {
+    /// `draft` as words, whatever it begins with.
+    pub fn words(draft: &str) -> Self {
+        Self {
+            text: draft.trim().to_owned(),
+            command: None,
+        }
+    }
+
     pub fn of(draft: &str, offered: &[Offered], agent: &str) -> Self {
         let command = named(draft, offered, agent)
             .filter(|(at, _)| offered[*at].run == Run::Agent)

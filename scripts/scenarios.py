@@ -195,6 +195,9 @@ class Random:
         # And some the Resume sheet.
         self.resumes = self.pick(0, 0, 0.1, 0.6) if asks else 0
         self.resume = False
+        # And some the composer.
+        self.composes = self.pick(0, 0, 0.2, 0.7) if asks and not self.resumes else 0
+        self.composer = None
 
     def pick(self, *of):
         return self.r.choice(of)
@@ -434,6 +437,41 @@ class Random:
         else:
             self.do(what, **how)
 
+    def composing(self):
+        """Something in the composer of the session on screen, which is opened first."""
+        if not self.composer or self.maybe(0.05):
+            self.composer = self.pick("claude:a", "claude:a", "codex:b")
+            self.do("compose_open", s=self.composer)
+            return
+        s = self.composer
+        mine = [a for a, its in self.sent.items() if its == s]
+        what = self.r.choices(["write", "send", "again", "image", "listen", "said", "commands", "seen", "close"], [6, 12, 2, 2, 2, 3, 1, 3, 0.5])[0]
+        if what == "write":
+            self.do("write", s=s, text=self.pick("go on", "go on", "run it", *self.TEXTS, *self.SLASHED))
+        elif what == "send":
+            if self.maybe(0.6):
+                self.do("write", s=s, text=self.pick("go on", "go on", "run it", *self.SLASHED))
+            self.asks_for("compose_send")
+        elif what == "again":
+            self.asks_for("compose_again", id=self.r.choice([self.command(s), "{{q%d.command}}" % self.r.randint(1, self.sends + 1)]))
+        elif what == "image":
+            self.do("compose_image", ids=self.pick(["i1"], ["i1", "i2"]))
+        elif what == "listen":
+            if self.maybe():
+                self.do("write", s=s, text="")
+            self.do("compose_listen")
+        elif what == "said":
+            self.asks_for("compose_said", text=self.pick("go on", "/copy", "/review 42", "run it"), send=self.maybe(0.7), front=self.maybe(0.8))
+        elif what == "commands":
+            self.do("commands", s=s, data={"commands": self.COMMANDS})
+        elif what == "seen":
+            # The Mac says what became of one of the last ones sent.
+            self.event(s, "prompt.state", command_id="{{q%d.command}}" % self.r.randint(max(1, self.sends - 3), self.sends + 1),
+                       state=self.pick("queued", "delivered", "discarded", "rejected", "unconfirmed"), reason="a reason", detail=self.pick(*self.REASONS))
+        else:
+            self.composer = None
+            self.do("compose_close")
+
     def new_session(self):
         """Something in New Session, which is opened first."""
         if not self.form:
@@ -570,6 +608,8 @@ class Random:
                 (self.new_session if self.maybe(0.65) else self.answer)()
             elif self.maybe(self.resumes):
                 (self.resuming if self.maybe(0.65) else self.answer)()
+            elif self.maybe(self.composes):
+                (self.composing if self.maybe(0.7) else self.answer)()
             elif self.asks and self.maybe(0.3):
                 (self.answer if self.maybe(0.6) else self.ask)()
             elif self.maybe(0.7):

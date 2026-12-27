@@ -108,7 +108,7 @@ fn every_scenario_shows_what_it_has_to() {
 fn asks(what: Option<&str>) -> bool {
     what.is_some_and(|what| {
         matches!(what, "tell" | "launch" | "tasks" | "disconnect")
-            || ["load_", "form_", "side_send", "task_"]
+            || ["load_", "form_", "compose_", "side_send", "task_"]
                 .iter()
                 .any(|asks| what.starts_with(asks))
     })

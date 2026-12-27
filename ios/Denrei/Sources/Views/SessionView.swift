@@ -142,6 +142,8 @@ struct SessionView: View {
                              handsFree: handsFree, openSettings: { showingSettings = true },
                              openModes: { showingModes = true },
                              stop: stop, perform: perform)
+                        // Another session shown in this one's place has a composer of its own.
+                        .id(ObjectIdentifier(session))
                         .modifier(StopAtMacDialog(asked: $stoppingAtMac) { run($0) })
                         // What is written stays as it was sent with the copy, until that is there.
                         .disabled(session.startingCopy)

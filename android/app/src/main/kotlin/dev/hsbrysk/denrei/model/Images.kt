@@ -23,6 +23,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 
 // Images sent with an instruction, and those the timeline shows (docs/spec/07-ios-app.md#images).
 
@@ -187,17 +189,14 @@ class ImageDraft {
     val remaining get() = maxOf(0, Transfer.MAX_PER_MESSAGE - list.size)
     val isEmpty get() = list.isEmpty()
 
-    /** The Mac's ids of those it has. */
-    val uploadedIds get() = list.mapNotNull { it.uploadedId }
+    /** Each image's own id and its upload's, as the core knows them. */
+    val known get() = JsonArray(list.map { JsonArray(listOf(JsonPrimitive(it.id), JsonPrimitive(it.uploadedId))) })
     val busy get() = list.any { it.state is ImageChip.State.Preparing || it.state is ImageChip.State.Uploading }
     val tooMany get() = list.size > Transfer.MAX_PER_MESSAGE
     val sendable get() = !busy && !tooMany && list.all { it.usable }
 
     /** What [upload] gave: the ids to send, and the chips they came from. */
     class Uploaded(val ids: List<String>, internal val chips: Set<String>)
-
-    /** The draft has the images [sent] has (without it, none), and no other. */
-    fun unchangedSince(sent: Uploaded?) = list.map { it.id }.toSet() == sent?.chips.orEmpty()
 
     /** Reads an image with [load] and prepares it. Its chip holds the instruction back meanwhile. */
     fun add(settings: ImageSettings, load: suspend () -> ByteArray?) {

@@ -62,6 +62,18 @@ The Resume sheet has these. It and New Session are never open at once: a step th
 | `resume_take_over`, `resume_not_taken` | What becomes of the conversation at the Mac (`interrupt`, or once it is done), or nothing chosen |
 | `resume_read` | What the alert says was read |
 
+The composer of the session on screen has these, beside `write`. There is one at a time, and what is done in it without one does nothing.
+
+| `do` | What |
+| --- | --- |
+| `compose_open`, `compose_close` | The screen of session `s` opens, in place of the last one, and closes |
+| `compose_send` | Send, or Add to Queue |
+| `compose_again` | Send Again on the row of `id` |
+| `compose_image` | Images uploaded before (`ids`) are in it |
+| `compose_listen`, `compose_said` | Dictation begins, and ends with `text`: with `send`, to be sent by itself, which needs the app in `front` |
+
+The slash commands it has the app run are listed in `performed`.
+
 What goes out is listed in `sent`, and the Mac's answer is a `mac` step, `{"t": "result", "id": "{{q1}}", …}`: `q1` is the first command sent, `q2` the second, and so on, and `{{q1.command}}` its `command_id`. `{{unanswered}}` is the last one sent that no step answered so.
 
 An id the app makes gets the name in `as`, and is written `{{name}}` in later steps and in what is expected; one without a name gets a number. `"{{now}}"` is the time of the test, and a time within ten minutes of it reads as `now`.

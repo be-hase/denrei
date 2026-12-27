@@ -292,6 +292,10 @@ pub(crate) struct CopySent {
 }
 
 impl Copying {
+    pub fn is_starting(&self) -> bool {
+        self.shown.starting
+    }
+
     pub fn begin(&mut self) {
         self.shown.starting = true;
     }

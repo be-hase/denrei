@@ -123,7 +123,6 @@ class SessionModel(summary: SessionSummary, val host: HostConnection) {
         private set
     var resendRequest by mutableStateOf<ResendRequest?>(null)
     private var dropped = setOf<String>()
-    private var imagesBack = setOf<String>()
 
     /** The open approval, if any (only the latest can be answered). */
     var approval by mutableStateOf<ApprovalRequest?>(null)
@@ -165,6 +164,10 @@ class SessionModel(summary: SessionSummary, val host: HostConnection) {
 
     /** What the draft says of commands; null while it begins as none does. */
     val typed by derivedStateOf { typedAs?.let { TypedCommand.of(it, commands) } }
+
+    /** What its composer says, and whether it takes something. */
+    var composer by mutableStateOf(ComposerShown())
+        private set
 
     /** The user's name for it, else the agent's title, else its conversation's or its latest instruction. */
     var title by mutableStateOf("")
@@ -218,48 +221,6 @@ class SessionModel(summary: SessionSummary, val host: HostConnection) {
     /** What the composer has, as it is sent. */
     fun instruction(): Instruction = Instruction.of(did("instruction") as JsonObject)
 
-    /** The command for this instruction: the unanswered one if it is the same, else a new one. */
-    fun attempt(text: String, attachments: List<String>, command: PromptCommand? = null): PromptAttempt =
-        PromptAttempt.of(did("attempt", "text" to text, "attachments" to attachments, "command" to command?.json) as JsonObject)
-
-    /** Answered, or never handed to the channel: a new instruction from now on. */
-    fun settled(attempt: PromptAttempt) {
-        did("settled", "id" to attempt.commandId)
-    }
-
-    fun awaits(attempt: PromptAttempt) = attempt in unanswered
-
-    /**
-     * The same instruction among those that were unanswered ([before]) as Send was tapped, if the Mac
-     * has been seen to have it since: sending it now would run it twice.
-     */
-    fun seenSince(before: List<PromptAttempt>, text: String, attachments: List<String>, command: PromptCommand? = null) =
-        before.find { it.text == text && it.attachments == attachments && it.command == command && !awaits(it) }
-
-    /**
-     * Handed to the channel. Until it is delivered, it shows at the end of the timeline; its text is
-     * kept a while, for the composer to have it back if the Mac drops it. [draft] is the composer's text,
-     * of which a slash command's is made.
-     */
-    fun handedOver(attempt: PromptAttempt, draft: String = attempt.text) {
-        did(
-            "handed_over", "id" to attempt.commandId, "text" to attempt.text, "attachments" to attempt.attachments,
-            "command" to attempt.command?.json, "draft" to draft,
-        )
-    }
-
-    /** The Mac refused it in its result: the composer keeps it and says why, so no row shows it. */
-    fun refused(attempt: PromptAttempt) {
-        did("refused", "id" to attempt.commandId)
-    }
-
-    /**
-     * Whether the Mac got it isn't known. [draft] and [images] are what the composer sent. False when what
-     * the Mac said of it came first: it has it, and this changes nothing.
-     */
-    fun unanswered(attempt: PromptAttempt, draft: String = "", images: ImageDraft.Uploaded? = null): Boolean =
-        did("unanswered", "id" to attempt.commandId, "draft" to draft, "images" to images?.chips).isTrue
-
     /** The Mac can take an instruction out of its queue. */
     var cancelsPrompts by mutableStateOf(false)
         private set
@@ -279,18 +240,9 @@ class SessionModel(summary: SessionSummary, val host: HostConnection) {
     /** The Mac dropped it: its words went back into the composer. */
     fun wasDropped(commandId: String) = commandId in dropped
 
-    /** Its images are in the composer again, to be sent anew. */
-    fun hasImagesBack(commandId: String) = commandId in imagesBack
-
     fun requestResend(item: TimelineItem) {
         val text = (item.kind as? TimelineItem.User)?.text ?: return
         if (item.failure?.resendable == true) resendRequest = ResendRequest(item.commandId!!, text, item.command)
-    }
-
-    /** The composer sends it: the old row goes, and the new one counts its failures. */
-    fun resending(request: ResendRequest) {
-        resendRequest = null
-        did("resending", "id" to request.commandId, "text" to request.text)
     }
 
     // Slash commands
@@ -417,7 +369,6 @@ class SessionModel(summary: SessionSummary, val host: HostConnection) {
             "cancels" -> cancelsPrompts = value.isTrue
             "cancelling" -> cancelling = texts().toSet()
             "dropped" -> dropped = texts().toSet()
-            "images_back" -> imagesBack = texts().toSet()
             "latest_reply" -> latestReply = texts().takeIf { it.size == 2 }?.let { (row, markdown) -> row to markdown }
             "last_line" -> lastLine = value.text
             "last_seq" -> lastSeq = value.number ?: 0
@@ -427,6 +378,7 @@ class SessionModel(summary: SessionSummary, val host: HostConnection) {
             "commands_known" -> commandsKnown = value.isTrue
             "commands_state" -> commandsState = CommandsState.of(value)
             "typed" -> typedAs = value as? JsonObject
+            "composer" -> composer = ComposerShown.of(value as JsonObject)
             else -> side.set(field, value)
         }
     }

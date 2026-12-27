@@ -3,6 +3,7 @@ package dev.hsbrysk.denrei
 import dev.hsbrysk.denrei.model.AtMac
 import dev.hsbrysk.denrei.model.BackgroundTasks
 import dev.hsbrysk.denrei.model.CommandsState
+import dev.hsbrysk.denrei.model.Composing
 import dev.hsbrysk.denrei.model.Core
 import dev.hsbrysk.denrei.model.Delivery
 import dev.hsbrysk.denrei.model.HostConnection
@@ -115,7 +116,7 @@ class ScenarioTest {
         assumeTrue(System.getenv("DENREI_SCENARIOS_OUT") == null)
         // Why a request came to nothing is put in words when it does (`Errors.kt`), and stays so: those texts
         // aren't compared, nor the scenario that is about them.
-        val once = setOf("form alert", "form load_error", "form reloaded", "resume alert")
+        val once = setOf("composer error", "form alert", "form load_error", "form reloaded", "resume alert")
         val wrong = scenarios().filter { it.name != "asking.json" }.flatMap { file ->
             val text = file.readText()
             Strings.use(Locale.JAPANESE)
@@ -191,6 +192,16 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
     private var form: LaunchForm? = null
     private var opened: String? = null
     private var resume: ResumeForm? = null
+
+    /** The composer of the session on screen, and the slash commands it had the app run. */
+    private var composer: Composer? = null
+    private val performed = mutableListOf<String>()
+
+    /** What is said is taken as on screen, with the app in front or not. */
+    private class Composer(host: HostConnection, session: SessionModel) : Composing(host, session) {
+        fun said(text: String, send: Boolean, front: Boolean) = dictated(text, send, front)
+    }
+
     private val preferences = Preferences(KeptInMemory())
 
     /** The settings of a session, or of its resumption, while they are open. */
@@ -474,13 +485,40 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
                     resume = null
                 }
             }
+            "compose_open" -> composer = Composer(host, session()).also {
+                it.perform = { command, args -> performed += "${command.name} $args".trim() }
+            }
             else -> when {
+                step.startsWith("compose_") -> composer?.let { take(step, o, it) }
                 step.startsWith("form_") -> take(step, o)
                 step.startsWith("resume_") -> resume?.let { take(step, o, it) }
                 else -> error("unknown step $step")
             }
         }
     }
+
+    /** What is done in the composer of the session on screen. */
+    private fun take(step: String, o: JsonObject, composer: Composer) {
+        val session = composer.session
+        when (step) {
+            "compose_close" -> this.composer = null
+            "compose_send" -> composer.submit()
+            "compose_again" -> {
+                session.items.findLast { it.commandId == o.str("id") }?.let(session::requestResend)
+                composer.resend()
+            }
+            "compose_image" -> if (!composer.sending) session.images.keep(o.strings("ids"), host)
+            "compose_listen" -> if (!composer.sending) composer.dictationBegan()
+            "compose_said" -> if (!composer.sending) composer.said(o.str("text")!!, o.isOn("send"), o.isOn("front"))
+            else -> error("unknown step $step")
+        }
+    }
+
+    private fun seen(composer: Composer) = of(
+        "of" to composer.session.id, "sending" to composer.sending, "error" to composer.error,
+        "note" to if (composer.error == null) composer.note else null, "queues" to composer.queues, "placeholder" to composer.placeholder,
+        "can_send" to composer.canSend, "palette" to (composer.query != null),
+    )
 
     /** What is done in the Resume sheet. When it looks at the Mac is up to its screen, and so a step here. */
     private fun take(step: String, o: JsonObject, form: ResumeForm) {
@@ -674,6 +712,8 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
         items(sent.toList())?.let { out["sent"] = it }
         form?.let { seen(it).forEach { (key, value) -> out["form $key"] = value } }
         resume?.let { seen(it).forEach { (key, value) -> out["resume $key"] = value } }
+        composer?.let { seen(it).forEach { (key, value) -> out["composer $key"] = value } }
+        texts(performed.toList())?.let { out["performed"] = it }
         settings?.let { (_, draft) -> seen(draft).forEach { (key, value) -> out["settings $key"] = value } }
         opened?.let { out["opened"] = JsonPrimitive(it) }
         host.launching.unanswered?.let {

@@ -168,19 +168,12 @@ class HostConnectionTest {
         assertEquals("go on", session.draft)
         say(lost, """"state":"queued","position":1""")
         assertEquals("", session.draft)
-        assertFalse(session.awaits(lost))
+        assertFalse(lost in session.unanswered)
         // Something was written since: it stays.
         lost = lose("go on")
         session.draft = "go on, but slowly"
         say(lost, """"state":"delivered"""")
         assertEquals("go on, but slowly", session.draft)
-        // Send was tapped again before the Mac was seen to have it: not another one.
-        lost = lose("go on")
-        val before = session.unanswered
-        assertNull(session.seenSince(before, "go on", emptyList()))
-        say(lost, """"state":"delivered"""")
-        assertEquals(lost, session.seenSince(before, "go on", emptyList()))
-        assertNull(session.seenSince(before, "go on", listOf("a1")))
         // Discarded: its row has the words.
         lost = lose("go on")
         say(lost, """"state":"discarded","reason":"stopped"""")

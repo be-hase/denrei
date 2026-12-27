@@ -11,6 +11,7 @@
 //! What depends on nothing but what is asked needs no [`Host`]: [`ask`].
 
 mod commands;
+mod compose;
 mod ends;
 mod event;
 mod form;
@@ -33,6 +34,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{Error, Value};
 
+use compose::ComposerCall;
 use ends::End;
 use event::{AsSent, Body, Event, PromptCommand, Summary};
 use form::{Form, FormCall, FormChanges, Going};
@@ -81,7 +83,9 @@ enum Do {
     Write {
         text: String,
     },
-    /// Send was tapped: the command to send it with.
+    /// Something in the composer.
+    Composer(ComposerCall),
+    /// An instruction goes out: the command to send it with.
     Attempt {
         text: String,
         attachments: Vec<String>,
@@ -531,6 +535,9 @@ impl Host {
             self.listed(s, title);
             return Ok(Value::Null);
         }
+        if let Do::Composer(call) = what {
+            return self.does_in_composer(s, call, now);
+        }
         if let Do::CopyTaken { launch, sent } = what {
             self.wait_for_copy(s, launch, sent);
             return Ok(Value::Null);
@@ -558,7 +565,7 @@ impl Host {
             Do::Settled { id } => session.settled(&id),
             Do::Refused { id } => session.refused(&id),
             Do::Unanswered { id, draft, images } => {
-                return Ok(session.unanswered(id, draft, images).into());
+                return Ok(session.unanswered_as(id, draft, images).into());
             }
             Do::Resending { id, text } => session.resending(&id, text),
             Do::CancelBegan { id } => session.cancel_began(id),
@@ -568,7 +575,7 @@ impl Host {
             Do::CommandFailed { id, refused } => session.command_failed(&id, refused),
             Do::RunningNotice { name, id } => session.running_notice(&name, &id, now),
             Do::Notice { text, level } => session.local_notice(text, &level, now),
-            Do::Listed { .. } | Do::CopyTaken { .. } => {}
+            Do::Listed { .. } | Do::Composer(_) | Do::CopyTaken { .. } => {}
             Do::Opens { ids } => session.rows.opens(ids),
             Do::LoadCommands { old } => return Ok(session.commands.load(old, now).into()),
             Do::CommandsListed { data } => session.commands.listed(&data, now),
@@ -611,7 +618,7 @@ impl Shown {
     fn changed(&mut self, s: &str, launches: &Launches, mac: &Mac) -> Result<Changed, Error> {
         self.touched = false;
         let may = may::may(s, &self.session, launches, mac);
-        let view = self.session.view(may);
+        let view = self.session.view(may, mac.online);
         let set = view.since(&self.view)?;
         self.view = view;
         let running = self.session.turn_runs();

@@ -7,7 +7,6 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import java.lang.ref.PhantomReference
 import java.lang.ref.ReferenceQueue
 
@@ -32,12 +31,8 @@ class SessionCore {
     private class Held(core: SessionCore, val sessions: Long) : PhantomReference<SessionCore>(core, gone)
 
     /** The Mac's message [json]. [images]: those in the composer of the session it is about, each with its upload's id. */
-    fun said(json: String, images: List<Pair<String, String?>> = emptyList()): JsonObject? {
-        val composer = if (images.isEmpty()) {
-            ""
-        } else {
-            """"images":${JsonArray(images.map { (id, upload) -> JsonArray(listOf(JsonPrimitive(id), JsonPrimitive(upload))) })},"""
-        }
+    fun said(json: String, images: JsonArray? = null): JsonObject? {
+        val composer = if (images.isNullOrEmpty()) "" else """"images":$images,"""
         return tell("""{"now":${System.currentTimeMillis()},$composer"message":$json}""")
     }
 

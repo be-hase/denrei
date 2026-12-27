@@ -78,6 +78,9 @@ final class ScenarioRun {
     private var form: NewSessionForm?
     private var opened: String?
     private var resume: ResumeForm?
+    /// The composer of the session on screen, and the slash commands it had the app run.
+    private var composer: Composing?
+    private var performed: [String] = []
     /// The tool calls whose details show, and the folds that are open, by their session.
     private var open: [String: Set<String>] = [:]
     private var looks: [Task<Void, Never>] = []
@@ -108,6 +111,7 @@ final class ScenarioRun {
             await settle()
             await loadForm()
             followSettings()
+            if let composer { composer.answered(waiting: composer.session.unansweredPrompts) }
             guard (n + 1) % every == 0 || n == steps.count - 1 else { continue }
             out.append(.object(changes()))
         }
@@ -421,6 +425,12 @@ final class ScenarioRun {
                 let (said, problem) = await tasks.cancel(task)
                 return self.object(["said": self.text(said?.userText), "problem": self.text(problem)])
             }
+        case "compose_open":
+            let new = Composing(session: try session(), host: host)
+            new.perform = { [weak self] in self?.performed.append(($0.name + " " + $1).trimmingCharacters(in: .whitespaces)) }
+            composer?.revoke()
+            composer = new
+        case let step where step.hasPrefix("compose_"): if let composer { try take(compose: step, Fields(o: o), in: composer) }
         case let step where step.hasPrefix("form_"): try take(form: step, Fields(o: o))
         case "resume_open":
             asks = true
@@ -435,6 +445,40 @@ final class ScenarioRun {
         case let step where step.hasPrefix("resume_"): if let resume { try take(resume: step, Fields(o: o), in: resume) }
         case let other: throw Failed(description: "unknown step \(other)")
         }
+    }
+
+    /// What is done in the composer of the session on screen.
+    private func take(compose step: String, _ f: Fields, in composer: Composing) throws {
+        switch step {
+        case "compose_close":
+            composer.revoke()
+            self.composer = nil
+        case "compose_send":
+            asks = true
+            composer.submit()
+        case "compose_again":
+            asks = true
+            let model = composer.session, id = try f.need("id")
+            if let row = model.items.last(where: { $0.commandID == id }) { model.requestResend(row) }
+            if let request = model.resendRequest { composer.resend(request) }
+        case "compose_image": if !composer.sending { composer.session.images.keep(f.texts("ids"), from: host.host.id) }
+        case "compose_listen": if !composer.sending { composer.dictationBegan() }
+        case "compose_said":
+            guard !composer.sending else { return }
+            asks = true
+            let front = f.on("front")
+            composer.eligible = { front }
+            composer.take(try f.need("text"), sendIfSure: f.on("send"), sure: true)
+        case let other: throw Failed(description: "unknown step \(other)")
+        }
+    }
+
+    private func seen(_ composer: Composing) -> [String: JSONValue?] {
+        [
+            "of": .string(composer.session.id), "sending": flag(composer.sending), "error": text(composer.error),
+            "note": composer.error == nil ? text(composer.note) : nil, "queues": flag(composer.queues), "placeholder": .string(composer.placeholder),
+            "can_send": flag(composer.canSend), "palette": flag(composer.paletteQuery != nil),
+        ]
     }
 
     /// What is done in the Resume sheet. When it looks at the Mac is up to its screen, and so a step here.
@@ -668,6 +712,8 @@ final class ScenarioRun {
         out["sent"] = list(sent)
         for (key, value) in form.map(seen) ?? [:] { out["form " + key] = value }
         for (key, value) in resume.map(seen) ?? [:] { out["resume " + key] = value }
+        for (key, value) in composer.map(seen) ?? [:] { out["composer " + key] = value }
+        out["performed"] = list(performed.map(JSONValue.string))
         for (key, value) in settings.map({ seen($0.draft) }) ?? [:] { out["settings " + key] = value }
         out["opened"] = text(opened)
         out["unanswered"] = host.unansweredLaunch.map { u in

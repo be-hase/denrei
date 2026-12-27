@@ -1,0 +1,716 @@
+//! The composer: when what is written can be sent, as what it goes, and what is said of it until the
+//! Mac has it.
+//!
+//! The app sends it, in steps: [`ComposerDo`] says what happened, and [`Next`] what to do then.
+
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Error, Value};
+
+use crate::Host;
+use crate::commands::Instruction;
+use crate::event::{PromptCommand, turn};
+use crate::images::{Images, Uploaded};
+use crate::may::{May, Section};
+use crate::session::{Attempt, Session};
+use crate::text::{Text, tr};
+
+const LOOK_IT_OVER: &str = "Not sent by itself: look it over, then Send.";
+
+/// What happened in the composer.
+#[derive(Deserialize)]
+pub(crate) struct ComposerCall {
+    /// Those in it.
+    #[serde(default)]
+    images: Images,
+    /// They can be sent as they are.
+    #[serde(default)]
+    sendable: bool,
+    #[serde(rename = "do")]
+    what: ComposerDo,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ComposerDo {
+    /// The session's screen opened. What the last composer said is gone; an instruction on its way
+    /// goes on.
+    Opened {},
+    /// Send was tapped.
+    Send {},
+    /// ...or Send Again, on the row of instruction `id`.
+    SendAgain {
+        id: String,
+        text: String,
+    },
+    DictationBegan {},
+    /// What was said. `send`: by itself, if it is all there is. `sure`: this is the time for it, with
+    /// the app in front and the session shown.
+    Dictated {
+        text: String,
+        send: bool,
+        sure: bool,
+    },
+    /// The images of [`Next::Upload`] are on the Mac: `images` in the composer, `ids` there.
+    Uploaded {
+        send: u64,
+        images: Uploaded,
+        ids: Vec<String>,
+    },
+    /// It was handed to the channel.
+    Handed {
+        send: u64,
+    },
+    Over {
+        send: u64,
+        how: Over,
+    },
+}
+
+/// How sending ended.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Over {
+    Taken {},
+    /// `attachments`: the Mac couldn't use the images as uploaded.
+    Refused {
+        attachments: bool,
+        why: String,
+    },
+    /// An image couldn't be uploaded, and says why itself.
+    NotUploaded {},
+    /// No answer.
+    Lost {
+        why: String,
+    },
+}
+
+/// What the app does next.
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Next {
+    /// Runs the slash command at this place among those offered.
+    Perform { command: usize, args: String },
+    /// Uploads the images, for [`ComposerDo::Uploaded`].
+    Upload { send: u64 },
+    /// Sends this.
+    Send { send: u64, attempt: Arc<Attempt> },
+}
+
+/// An instruction on its way.
+struct Sending {
+    id: u64,
+    /// The composer it was sent from.
+    from: u64,
+    /// What was written there.
+    raw: String,
+    text: String,
+    command: Option<PromptCommand>,
+    /// Those with no answer when it was sent.
+    before: Vec<Arc<Attempt>>,
+    images: Option<Uploaded>,
+    attempt: Option<Arc<Attempt>>,
+    /// The attempt was made now, rather than for one sent before whose answer is unknown.
+    fresh: bool,
+    handed: bool,
+}
+
+/// What a session's composer says, for as long as its screen is shown.
+#[derive(Default)]
+pub(crate) struct Composer {
+    /// Counts them.
+    n: u64,
+    sending: bool,
+    error: Option<Text>,
+    /// The instruction whose answer `error` says didn't come: once the Mac is seen to have it, that
+    /// is over.
+    lost: Option<String>,
+    /// Why dictation wasn't sent by itself.
+    note: Option<Text>,
+    /// It was empty as dictation began: only then may that be sent by itself.
+    empty_before: bool,
+    on_their_way: Vec<Sending>,
+    sends: u64,
+}
+
+/// ...as it is shown.
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+pub(crate) struct ComposerShown {
+    sending: bool,
+    error: Option<Text>,
+    note: Option<Text>,
+    /// What is sent waits: for the turn to end, or for the conversation to be closed at the Mac.
+    queues: bool,
+    placeholder: Option<Text>,
+    /// The Mac takes something from it now.
+    online: bool,
+    /// Nothing is written.
+    blank: bool,
+    /// What is written can be sent, once there is any or an image, and the images can.
+    takes: bool,
+}
+
+impl Composer {
+    fn open(&mut self) {
+        *self = Self {
+            n: self.n + 1,
+            on_their_way: std::mem::take(&mut self.on_their_way),
+            sends: self.sends,
+            ..Self::default()
+        };
+    }
+
+    fn say(&mut self, error: Text) {
+        self.error = Some(error);
+        self.lost = None;
+    }
+
+    fn sending(&mut self, id: u64) -> Option<&mut Sending> {
+        self.on_their_way.iter_mut().find(|s| s.id == id)
+    }
+}
+
+impl Session {
+    pub fn composer_shown(&mut self, may: &May, online: bool) -> ComposerShown {
+        if let Some(lost) = &self.composer.lost
+            && !self.awaits(lost)
+        {
+            (self.composer.error, self.composer.lost) = (None, None);
+        }
+        let ended = Section::of(self.summary()) == Section::Ended;
+        let takes = online && !ended;
+        let now = self.runs_now().is_some();
+        let queues = (self.summary().turn() != turn::IDLE || may.open_at_mac) && !now;
+        let placeholder = if !online {
+            "Not Connected"
+        } else if ended {
+            "Ended"
+        } else if may.copy {
+            // What is written while another Codex has the conversation goes with a copy of it.
+            "Instruction for the copy"
+        } else if queues {
+            "Instruction to queue"
+        } else {
+            "Type an instruction"
+        };
+        ComposerShown {
+            sending: self.composer.sending,
+            error: self.composer.error.clone(),
+            note: self.composer.note.clone(),
+            queues,
+            placeholder: Some(tr(placeholder)),
+            online: takes,
+            blank: self.draft.trim().is_empty(),
+            takes: takes
+                && !self.composer.sending
+                && !self.copy.is_starting()
+                && (!may.copy && !may.archived || now),
+        }
+    }
+
+    fn pristine(&self) -> bool {
+        self.draft.trim().is_empty() && self.images.is_empty()
+    }
+
+    /// Sends what the composer has. The same sent again after an unknown outcome keeps its command,
+    /// so the Mac runs it once.
+    fn send(
+        &mut self,
+        shown: &ComposerShown,
+        sendable: bool,
+        by_itself: bool,
+        now: i64,
+    ) -> Option<Next> {
+        if !shown.takes || !sendable || self.pristine() {
+            return None;
+        }
+        // Dictation that sends itself is words, not a command.
+        let instruction = if by_itself {
+            Instruction::words(&self.draft)
+        } else {
+            if let Some((command, args)) = self.runs_now() {
+                return Some(Next::Perform { command, args });
+            }
+            self.instruction()
+        };
+        let composer = &mut self.composer;
+        (composer.error, composer.lost, composer.note) = (None, None, None);
+        composer.sending = true;
+        composer.sends += 1;
+        let id = composer.sends;
+        let sending = Sending {
+            id,
+            from: composer.n,
+            raw: self.draft.clone(),
+            text: instruction.text,
+            command: instruction.command,
+            before: self.unanswered().to_vec(),
+            images: None,
+            attempt: None,
+            fresh: false,
+            handed: false,
+        };
+        self.composer.on_their_way.push(sending);
+        if self.images.is_empty() {
+            self.goes(id, Vec::new(), now)
+        } else {
+            Some(Next::Upload { send: id })
+        }
+    }
+
+    /// Instruction `id` goes out, with the images the Mac has as `attachments`.
+    fn goes(&mut self, id: u64, attachments: Vec<String>, now: i64) -> Option<Next> {
+        let sending = self.composer.sending(id)?;
+        let (text, command) = (sending.text.clone(), sending.command.clone());
+        let before = std::mem::take(&mut sending.before);
+        // The Mac was seen to have it since the tap: sending it now would run it twice.
+        let seen = before
+            .into_iter()
+            .find(|a| a.text == text && a.attachments == attachments && a.command == command)
+            .filter(|a| !self.awaits(&a.command_id));
+        if let Some(seen) = seen {
+            let sending = self.end(id)?;
+            self.has(&seen.command_id, sending);
+            return None;
+        }
+        let waiting = self.unanswered().len();
+        let attempt = self.attempt(text, attachments, command, now);
+        let fresh = self.unanswered().len() > waiting;
+        let sending = self.composer.sending(id)?;
+        (sending.attempt, sending.fresh) = (Some(attempt.clone()), fresh);
+        Some(Next::Send { send: id, attempt })
+    }
+
+    /// Sending `id` is over: its composer takes something again, if it is still there.
+    fn end(&mut self, id: u64) -> Option<Sending> {
+        let at = self.composer.on_their_way.iter().position(|s| s.id == id)?;
+        let sending = self.composer.on_their_way.remove(at);
+        if sending.from == self.composer.n {
+            self.composer.sending = false;
+        }
+        Some(sending)
+    }
+
+    /// The Mac has it. It may have dropped it meanwhile, which put its words and images back; and in a
+    /// composer opened since, the same words may be there for other images.
+    fn has(&mut self, command_id: &str, sending: Sending) {
+        if self.draft == sending.raw
+            && self.images.unchanged_since(sending.images.as_ref())
+            && !self.was_dropped(command_id)
+        {
+            self.draft.clear();
+        }
+        if let Some(sent) = sending.images
+            && !self.has_images_back(command_id)
+        {
+            self.images.clear(sent);
+        }
+    }
+
+    fn over(&mut self, id: u64, how: Over) {
+        let Some(sending) = self.end(id) else {
+            return;
+        };
+        let here = sending.from == self.composer.n;
+        let attempt = sending.attempt.clone();
+        let command_id = attempt.as_ref().map(|a| &*a.command_id);
+        let mut lost = None;
+        let error = match how {
+            Over::Taken {} => {
+                if let Some(id) = command_id {
+                    self.settled(id);
+                    self.has(id, sending);
+                }
+                return;
+            }
+            Over::Refused { attachments, why } => {
+                // Answered: a new instruction from now on.
+                if let Some(id) = command_id {
+                    self.settled(id);
+                    self.refused(id);
+                }
+                if attachments {
+                    // Used elsewhere, or expired.
+                    self.images.forget();
+                    tr(
+                        "The Mac couldn't use the images as uploaded. Send again to upload them anew.",
+                    )
+                } else {
+                    Text::Plain(why)
+                }
+            }
+            Over::NotUploaded {} => tr("An image couldn't be sent."),
+            Over::Lost { why } => {
+                match command_id {
+                    Some(id) if sending.handed => {
+                        let (raw, images) = (sending.raw.clone(), sending.images.clone());
+                        if !self.unanswered_as(id.to_owned(), raw, images) {
+                            self.has(id, sending);
+                            return;
+                        }
+                        lost = Some(id.to_owned());
+                    }
+                    // Never handed to the channel: nothing the Mac could have run, unless an earlier
+                    // try of the same command was.
+                    Some(id) if sending.fresh => self.settled(id),
+                    _ => {}
+                }
+                Text::Plain(why)
+            }
+        };
+        if here {
+            self.composer.say(error);
+            self.composer.lost = lost;
+        }
+    }
+}
+
+impl Host {
+    pub(crate) fn does_in_composer(
+        &mut self,
+        s: &str,
+        call: ComposerCall,
+        now: i64,
+    ) -> Result<Value, Error> {
+        let Some(shown) = self.sessions.get_mut(s) else {
+            return Ok(Value::Null);
+        };
+        shown.touched = true;
+        let may = crate::may::may(s, &shown.session, &self.launches, &self.mac);
+        let session = &mut shown.session;
+        session.images = call.images;
+        // Whether something can be sent depends on what is written by then.
+        let online = self.mac.online;
+        let send = |session: &mut Session, by_itself| {
+            // What sends itself is words, which can't go to these, whatever they name.
+            if by_itself && (may.copy || may.archived) {
+                return None;
+            }
+            let shown = session.composer_shown(&may, online);
+            session.send(&shown, call.sendable, by_itself, now)
+        };
+        let next = match call.what {
+            ComposerDo::Opened {} => {
+                session.composer.open();
+                None
+            }
+            ComposerDo::Send {} => send(session, false),
+            ComposerDo::SendAgain { id, text } => {
+                let shown = session.composer_shown(&may, online);
+                // Only into an empty composer: nothing written is lost, or sent with it.
+                if session.pristine() && !shown.sending && shown.online {
+                    session.resending(&id, text.clone());
+                    session.draft = text;
+                    send(session, false)
+                } else {
+                    None
+                }
+            }
+            ComposerDo::DictationBegan {} => {
+                session.composer.empty_before = session.pristine();
+                session.composer.note = None;
+                None
+            }
+            ComposerDo::Dictated {
+                text,
+                send: by_itself,
+                sure,
+            } => {
+                let alone = session.composer.empty_before && session.pristine();
+                let written = session.draft.trim();
+                session.draft = if written.is_empty() {
+                    text
+                } else {
+                    format!("{written} {text}")
+                };
+                if by_itself && alone && sure {
+                    send(session, true)
+                } else {
+                    if by_itself {
+                        session.composer.note = Some(tr(LOOK_IT_OVER));
+                    }
+                    None
+                }
+            }
+            // They can only have gone since the tap: the Mac was seen to have it.
+            ComposerDo::Uploaded { send, ids, .. } if ids.is_empty() => {
+                session.end(send);
+                None
+            }
+            ComposerDo::Uploaded { send, images, ids } => {
+                if let Some(sending) = session.composer.sending(send) {
+                    sending.images = Some(images);
+                }
+                session.goes(send, ids, now)
+            }
+            ComposerDo::Handed { send } => {
+                if let Some(sending) = session.composer.sending(send)
+                    && let Some(attempt) = sending.attempt.clone()
+                {
+                    sending.handed = true;
+                    let (raw, a) = (sending.raw.clone(), &*attempt);
+                    session.handed_over(
+                        a.command_id.clone(),
+                        a.text.clone(),
+                        a.attachments.clone(),
+                        a.command.clone(),
+                        raw,
+                    );
+                }
+                None
+            }
+            ComposerDo::Over { send, how } => {
+                session.over(send, how);
+                None
+            }
+        };
+        serde_json::to_value(next)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// A Mac that is connected, with session `a` on screen, and what the app has of its composer.
+    struct App {
+        host: Host,
+        shown: Value,
+        images: Vec<(&'static str, Option<&'static str>)>,
+        /// What the app was told of the images.
+        told: Value,
+    }
+
+    impl App {
+        fn new() -> Self {
+            let mut app = Self {
+                host: Host::default(),
+                shown: json!({}),
+                images: Vec::new(),
+                told: json!({}),
+            };
+            app.call(json!({"message": {"t": "welcome", "host": {}, "sessions": [{
+                "id": "a", "agent": "claude", "cwd": "/src/shop", "surface": "launched", "rc": true, "status": "active", "turn": "idle",
+            }]}}));
+            app.call(json!({"message": {"t": "caught_up"}}));
+            app.call(json!({"mac": {"online": true, "resumes": [], "catalogs": {}}}));
+            app.does(json!({"opened": {}}));
+            app
+        }
+
+        fn call(&mut self, mut call: Value) -> Value {
+            call["now"] = 1.into();
+            let answer = self.host.call(&call.to_string()).unwrap();
+            let mut answer: Value = serde_json::from_slice(&answer).unwrap();
+            for change in answer["changes"].as_array().unwrap() {
+                for field in ["composer", "draft", "unanswered", "pending"] {
+                    if let Some(value) = change["set"].get(field) {
+                        self.shown[field] = value.clone();
+                    }
+                }
+                if let Some(told) = change.get("images") {
+                    self.told = told.clone();
+                }
+            }
+            answer["answer"].take()
+        }
+
+        fn does(&mut self, what: Value) -> Value {
+            let call = json!({"images": self.images, "sendable": true, "do": what});
+            self.call(json!({"s": "a", "do": {"composer": call}}))
+        }
+
+        fn write(&mut self, text: &str) {
+            self.call(json!({"s": "a", "do": {"write": {"text": text}}}));
+        }
+
+        fn over(&mut self, send: &Value, how: Value) {
+            self.does(json!({"over": {"send": send, "how": how}}));
+        }
+
+        fn says(&mut self, seq: i64, command_id: &Value, state: &str) {
+            self.call(json!({"message": {
+                "t": "event", "s": "a", "seq": seq, "at": seq, "kind": "prompt.state", "command_id": command_id, "state": state,
+            }, "images": self.images}));
+        }
+
+        fn error(&self) -> &Value {
+            &self.shown["composer"]["error"]
+        }
+
+        fn is_sending(&self) -> bool {
+            self.shown["composer"]["sending"] == true
+        }
+    }
+
+    #[test]
+    fn images_are_uploaded_before_it_goes_and_leave_with_it() {
+        let mut app = App::new();
+        app.images = vec![("i1", None)];
+        app.write(" look ");
+        let next = app.does(json!({"send": {}}));
+        let send = &next["upload"]["send"];
+        assert!(app.is_sending());
+        app.images = vec![("i1", Some("u1"))];
+        let next = app.does(json!({"uploaded": {"send": send, "images": ["i1"], "ids": ["u1"]}}));
+        let attempt = &next["send"]["attempt"];
+        assert_eq!(
+            (&attempt["text"], &attempt["attachments"]),
+            (&json!("look"), &json!(["u1"]))
+        );
+        app.does(json!({"handed": {"send": send}}));
+        assert_eq!(app.shown["pending"][0]["images"], 1);
+        app.over(send, json!({"taken": {}}));
+        assert_eq!(app.told, json!({"clear": ["i1"]}));
+        assert_eq!(app.shown["draft"], "");
+        assert!(!app.is_sending());
+        assert_eq!(app.shown["unanswered"], json!([]));
+    }
+
+    #[test]
+    fn what_the_mac_was_seen_to_have_during_the_upload_does_not_go_again() {
+        let mut app = App::new();
+        app.images = vec![("i1", Some("u1"))];
+        app.write("look");
+        let send = app.does(json!({"send": {}}))["upload"]["send"].take();
+        let uploaded =
+            |send: &Value| json!({"uploaded": {"send": send, "images": ["i1"], "ids": ["u1"]}});
+        let id = app.does(uploaded(&send))["send"]["attempt"]["command_id"].take();
+        app.does(json!({"handed": {"send": send}}));
+        app.over(&send, json!({"lost": {"why": "No answer."}}));
+        assert_eq!(app.error(), "No answer.");
+        assert_eq!(app.shown["draft"], "look");
+        // Sent again, and seen on the Mac before it goes.
+        let send = app.does(json!({"send": {}}))["upload"]["send"].take();
+        app.says(1, &id, "delivered");
+        assert_eq!(app.does(uploaded(&send)), Value::Null);
+        assert!(!app.is_sending());
+        assert_eq!(
+            (app.shown["draft"].as_str(), app.error()),
+            (Some(""), &Value::Null)
+        );
+        // With its images gone, nothing goes either.
+        app.write("look");
+        let send = app.does(json!({"send": {}}))["upload"]["send"].take();
+        app.images.clear();
+        let none = json!({"uploaded": {"send": send, "images": [], "ids": []}});
+        assert_eq!(app.does(none), Value::Null);
+        assert!(!app.is_sending());
+    }
+
+    #[test]
+    fn the_same_goes_as_the_same_command_only_while_the_mac_may_have_it() {
+        let mut app = App::new();
+        app.write("go on");
+        let mut goes = |handed: bool, how: Value| {
+            let next = app.does(json!({"send": {}}));
+            let send = &next["send"]["send"];
+            if handed {
+                app.does(json!({"handed": {"send": send}}));
+            }
+            app.over(send, how);
+            next["send"]["attempt"]["command_id"].clone()
+        };
+        let lost = || json!({"lost": {"why": "No answer."}});
+        let never_left = goes(false, lost());
+        let left = goes(true, lost());
+        assert_ne!(never_left, left);
+        // Not handed over this time, but it was before.
+        assert_eq!(goes(false, lost()), left);
+        assert_eq!(
+            goes(
+                true,
+                json!({"refused": {"attachments": false, "why": "No."}})
+            ),
+            left
+        );
+        assert_ne!(goes(true, json!({"taken": {}})), left);
+    }
+
+    #[test]
+    fn an_error_is_over_once_the_mac_is_seen_to_have_it() {
+        let mut app = App::new();
+        app.write("go on");
+        let next = app.does(json!({"send": {}}));
+        app.does(json!({"handed": {"send": next["send"]["send"]}}));
+        app.over(
+            &next["send"]["send"],
+            json!({"lost": {"why": "No answer."}}),
+        );
+        app.write("go on, slowly");
+        assert_eq!(app.error(), "No answer.");
+        app.says(1, &next["send"]["attempt"]["command_id"], "queued");
+        assert_eq!(
+            (app.error(), app.shown["draft"].as_str()),
+            (&Value::Null, Some("go on, slowly"))
+        );
+    }
+
+    #[test]
+    fn a_new_composer_hears_nothing_of_what_the_last_one_sent() {
+        let mut app = App::new();
+        app.write("go on");
+        let send = app.does(json!({"send": {}}))["send"]["send"].take();
+        app.does(json!({"handed": {"send": send}}));
+        app.does(json!({"opened": {}}));
+        assert!(!app.is_sending());
+        app.over(
+            &send,
+            json!({"refused": {"attachments": true, "why": "No."}}),
+        );
+        assert_eq!(app.error(), &Value::Null);
+        // ...but its images are uploaded anew, and it waits no more.
+        assert_eq!(app.told, json!({"forget": true}));
+        assert_eq!(
+            (&app.shown["pending"], &app.shown["unanswered"]),
+            (&json!([]), &json!([]))
+        );
+        // Nor does its end end what the new one sends.
+        let first = app.does(json!({"send": {}}))["send"]["send"].take();
+        app.does(json!({"opened": {}}));
+        let second = app.does(json!({"send": {}}))["send"]["send"].take();
+        app.over(&first, json!({"not_uploaded": {}}));
+        assert!(app.is_sending());
+        app.over(&second, json!({"taken": {}}));
+        assert_eq!(app.shown["draft"], "");
+    }
+
+    #[test]
+    fn the_same_words_for_other_images_stay() {
+        let mut app = App::new();
+        app.images = vec![("i1", Some("u1"))];
+        app.write("look");
+        let send = app.does(json!({"send": {}}))["upload"]["send"].take();
+        app.does(json!({"uploaded": {"send": send, "images": ["i1"], "ids": ["u1"]}}));
+        app.does(json!({"handed": {"send": send}}));
+        app.does(json!({"opened": {}}));
+        app.images = vec![("i2", None)];
+        app.over(&send, json!({"taken": {}}));
+        assert_eq!(app.shown["draft"], "look");
+    }
+
+    #[test]
+    fn dictation_sends_itself_as_words_alone_and_only_in_front() {
+        let mut app = App::new();
+        let said = |text: &str, sure: bool| json!({"dictated": {"text": text, "send": true, "sure": sure}});
+        app.does(json!({"dictation_began": {}}));
+        // Tapped, it would be the app's own.
+        let next = app.does(said("/copy", true));
+        assert_eq!(next["send"]["attempt"]["text"], "/copy");
+        assert_eq!(next["send"]["attempt"]["command"], Value::Null);
+        app.over(&next["send"]["send"], json!({"taken": {}}));
+        app.does(json!({"dictation_began": {}}));
+        assert_eq!(app.does(said("go on", false)), Value::Null);
+        assert_eq!(app.shown["composer"]["note"]["key"], LOOK_IT_OVER);
+        // Something was written before it.
+        app.does(json!({"dictation_began": {}}));
+        assert_eq!(app.shown["composer"]["note"], Value::Null);
+        assert_eq!(app.does(said("slowly", true)), Value::Null);
+        assert_eq!(app.shown["draft"], "go on slowly");
+        app.write("/copy");
+        assert!(app.does(json!({"send": {}}))["perform"]["command"].is_u64());
+    }
+}

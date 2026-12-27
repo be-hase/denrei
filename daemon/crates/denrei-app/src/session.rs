@@ -7,6 +7,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::commands::{self, Case, Commands, Instruction, Offered, Typed};
+use crate::compose::{Composer, ComposerShown};
 use crate::event::{
     Approval, AtMac, Body, Event, Notice, PromptCommand, PromptState, Raw, Summary, ToolFinished,
     ToolStarted, turn,
@@ -231,6 +232,7 @@ pub(crate) struct Session {
     cancelled_here: HashSet<String>,
     pub copy: Copying,
     pub commands: Commands,
+    pub composer: Composer,
 }
 
 impl Session {
@@ -270,6 +272,7 @@ impl Session {
             cancelled_here: HashSet::new(),
             copy: Copying::default(),
             commands: Commands::default(),
+            composer: Composer::default(),
         }
     }
 
@@ -301,6 +304,13 @@ impl Session {
     /// What the composer has, as it is sent.
     pub fn instruction(&self) -> Instruction {
         Instruction::of(&self.draft, self.commands.latest(), self.summary.agent())
+    }
+
+    /// The command the composer names that runs now, by its place among those offered, with its
+    /// arguments: the app or the Mac's denrei runs it, not the agent.
+    pub fn runs_now(&self) -> Option<(usize, String)> {
+        let agent = self.summary.agent();
+        commands::runs_now(&self.draft, self.commands.latest(), agent)
     }
 
     pub fn set_conversation_title(&mut self, title: Option<String>) {
@@ -454,6 +464,25 @@ impl Session {
         new
     }
 
+    pub fn unanswered(&self) -> &[Arc<Attempt>] {
+        &self.unanswered
+    }
+
+    /// Whether the Mac got it isn't known yet.
+    pub fn awaits(&self, command_id: &str) -> bool {
+        self.unanswered.iter().any(|a| a.command_id == command_id)
+    }
+
+    /// The Mac dropped it: its words went back into the composer.
+    pub fn was_dropped(&self, command_id: &str) -> bool {
+        self.dropped.has(command_id)
+    }
+
+    /// ...and its images, to be sent anew.
+    pub fn has_images_back(&self, command_id: &str) -> bool {
+        self.images_back.has(command_id)
+    }
+
     /// Answered, or never handed to the channel: a new instruction from now on.
     pub fn settled(&mut self, command_id: &str) {
         self.unanswered.retain(|a| a.command_id != command_id);
@@ -587,13 +616,13 @@ impl Session {
 
     /// Whether the Mac got it isn't known. `draft` and `images` are what the composer sent. False
     /// when what the Mac said of it came first: it has it, and this changes nothing.
-    pub fn unanswered(
+    pub fn unanswered_as(
         &mut self,
         command_id: String,
         draft: String,
         images: Option<Uploaded>,
     ) -> bool {
-        if self.unanswered.iter().all(|a| a.command_id != command_id) {
+        if !self.awaits(&command_id) {
             return false;
         }
         self.deliver(
@@ -1298,15 +1327,17 @@ impl Session {
 
     // What the app shows
 
-    pub fn view(&mut self, may: May) -> View {
+    pub fn view(&mut self, may: May, online: bool) -> View {
         let commands = self.commands.offered(Case {
             agent: self.summary.agent().to_owned(),
             goes_on: !may.copy && !may.archived,
             side: self.side.offered,
             in_place: may.settings_anytime,
         });
+        let composer = self.composer_shown(&may, online);
         let (agent, closed) = (self.summary.agent(), self.summary.closed());
         View {
+            composer,
             typed: Typed::of(&self.draft, &commands, agent, closed),
             commands,
             commands_known: self.commands.known(),
@@ -1338,7 +1369,6 @@ impl Session {
             cancels: self.cancels,
             cancelling: self.cancelling.clone(),
             dropped: self.dropped.0.clone(),
-            images_back: self.images_back.0.clone(),
             latest_reply: self.latest_reply.clone(),
             last_line: self.last_line.clone(),
             last_seq: self.last_seq,
@@ -1398,7 +1428,6 @@ view! {
         cancels: bool,
         cancelling: Vec<String>,
         dropped: Arc<Vec<String>>,
-        images_back: Arc<Vec<String>>,
         latest_reply: Option<Arc<(String, String)>>,
         last_line: Option<String>,
         last_seq: i64,
@@ -1413,6 +1442,7 @@ view! {
         commands_known: bool,
         commands_state: commands::State,
         typed: Option<Typed>,
+        composer: ComposerShown,
     }
 }
 

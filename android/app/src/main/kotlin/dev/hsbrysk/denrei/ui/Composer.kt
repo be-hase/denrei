@@ -47,90 +47,31 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import dev.hsbrysk.denrei.AppLock
 import dev.hsbrysk.denrei.core.Dictation
-import dev.hsbrysk.denrei.model.Agent
-import dev.hsbrysk.denrei.model.CommandFailed
+import dev.hsbrysk.denrei.model.Composing
 import dev.hsbrysk.denrei.model.HostConnection
-import dev.hsbrysk.denrei.model.ImageDraft
 import dev.hsbrysk.denrei.model.Modes
-import dev.hsbrysk.denrei.model.NotUploaded
-import dev.hsbrysk.denrei.model.Op
-import dev.hsbrysk.denrei.model.PromptAttempt
-import dev.hsbrysk.denrei.model.Section
 import dev.hsbrysk.denrei.model.SessionModel
 import dev.hsbrysk.denrei.model.SlashCommand
-import dev.hsbrysk.denrei.model.Trouble
 import dev.hsbrysk.denrei.model.Turn
 import dev.hsbrysk.denrei.model.modelLabel
-import dev.hsbrysk.denrei.model.appending
 import dev.hsbrysk.denrei.model.main
-import dev.hsbrysk.denrei.model.userText
 import dev.hsbrysk.denrei.tr
 import kotlinx.coroutines.launch
 
-/** What the composer has, and how it sends it (docs/spec/07-ios-app.md#composer). */
+/** The composer on screen: what sends itself, or is said, goes by whether the app is in front. */
 class ComposerState(
-    val host: HostConnection,
-    val session: SessionModel,
+    host: HostConnection,
+    session: SessionModel,
     val voice: Dictation,
     private val activity: FragmentActivity,
     private val lock: AppLock,
-) {
-    var sending by mutableStateOf(false)
-        private set
-    private var told by mutableStateOf<String?>(null)
-
-    /** The instruction whose answer [error] says didn't come: once the Mac is seen to have it, that is over. */
-    private var lost by mutableStateOf<PromptAttempt?>(null)
-    var error: String?
-        get() = told.takeIf { lost?.let(session::awaits) != false }
-        private set(value) {
-            told = value
-            lost = null
-        }
-
-    /** Why dictation wasn't sent by itself. */
-    var note by mutableStateOf<String?>(null)
-        private set
-
-    /** The composer was empty as dictation started: only then may it be sent by itself. */
-    private var emptyBefore = false
-
+) : Composing(host, session) {
     /** The session is on screen. */
     var shown = false
-
-    /** Runs a command the app or the Mac's denrei runs. */
-    lateinit var perform: (SlashCommand, String) -> Unit
-
     val agent get() = session.summary.agent
-    val online get() = host.online && session.summary.rc && session.section != Section.ENDED
-    private val text get() = session.draft.trim()
-    val pristine get() = text.isEmpty() && session.images.isEmpty
-
-    private val runsNow get() = session.typed?.command?.runsNow == true
-
-    /** What is sent waits: for the turn to end, or for the conversation to be closed at the Mac. */
-    val queues get() = (session.summary.turn != Turn.IDLE || session.may.openAtMac) && !runsNow
-
-    /** The name being typed after `/`, while the palette is open. */
-    val query get() = if (sending) null else session.typed?.query
 
     /** What the command named takes, while nothing is written after it. */
     val hint get() = session.typed?.hint
-
-    /** What is written while another Codex has the conversation goes with a copy of it. */
-    val canSend
-        get() = online && !sending && !session.copy.starting && !pristine && session.images.sendable &&
-            (!session.may.copy && !session.may.archived || runsNow)
-
-    val placeholder: String
-        get() = when {
-            !host.online -> tr("Not Connected")
-            session.section == Section.ENDED -> tr("Ended")
-            !online -> tr("Not Connected")
-            session.may.copy -> tr("Instruction for the copy")
-            queues -> tr("Instruction to queue")
-            else -> tr("Type an instruction")
-        }
 
     fun choose(command: SlashCommand) {
         if (command.takesArguments) {
@@ -141,30 +82,8 @@ class ComposerState(
         }
     }
 
-    /** Send Again on an instruction's row: only into an empty composer, so nothing written is lost. */
-    fun resend() {
-        val request = session.resendRequest ?: return
-        if (!pristine || sending || !online) {
-            session.resendRequest = null
-            return
-        }
-        session.resending(request)
-        session.draft = request.text
-        submit()
-    }
-
-    fun dictating() {
-        emptyBefore = pristine
-        note = null
-    }
-
     /** Dictated: into the composer, and sent at once when that is wanted and nothing else is in it. */
-    fun take(said: String, send: Boolean) {
-        val alone = emptyBefore && pristine
-        session.draft = session.draft.appending(said)
-        if (!send) return
-        if (alone && inFront) submit() else note = tr("Not sent by itself: look it over, then Send.")
-    }
+    fun take(said: String, send: Boolean) = dictated(said, send, inFront)
 
     private val inFront get() = shown && !lock.locked && activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
 
@@ -172,7 +91,7 @@ class ComposerState(
     fun sendDictation() {
         main.launch {
             val said = voice.stop() ?: return@launch
-            if (said.isNotEmpty()) session.draft = session.draft.appending(said)
+            if (said.isNotEmpty()) take(said, false)
             submit()
         }
     }
@@ -180,78 +99,8 @@ class ComposerState(
     /** After a reply was read aloud: listens, and sends what is said once the speaker pauses. */
     fun listen(language: String) {
         if (!online || sending || voice.active || !pristine) return
-        dictating()
+        dictationBegan()
         voice.start(language) { take(it, true) }
-    }
-
-    /** Sent again unchanged after an unknown outcome, it keeps its command, so the Mac runs it once. */
-    fun submit() {
-        if (!canSend) return
-        val raw = session.draft
-        session.typed?.let { typed -> typed.command?.takeIf { it.runsNow }?.let { return perform(it, typed.args) } }
-        val (text, command) = session.instruction()
-        sending = true
-        error = null
-        note = null
-        val before = session.unanswered
-        main.launch {
-            var attempt: PromptAttempt? = null
-            var handed = false
-            var fresh = true
-            val images = session.images
-            var uploaded: ImageDraft.Uploaded? = null
-            try {
-                val began = System.currentTimeMillis()
-                uploaded = if (images.isEmpty) null else images.upload(host)
-                val ids = uploaded?.ids.orEmpty()
-                session.seenSince(before, text, ids, command)?.let { return@launch sent(it, raw, uploaded) }
-                val now = session.attempt(text, ids, command).also { attempt = it }
-                fresh = now.sentAt >= began
-                host.send(Op.promptSend(session.id, text, ids, command), now.commandId, now.sentAt) {
-                    handed = true
-                    session.handedOver(now, raw)
-                }
-                session.settled(now)
-                sent(now, raw, uploaded)
-            } catch (e: CommandFailed) {
-                // Answered: a new instruction from now on.
-                attempt?.let {
-                    session.settled(it)
-                    session.refused(it)
-                }
-                error = if (e.code == "bad_attachment") {
-                    // Used elsewhere, or expired.
-                    session.images.forgetUploads()
-                    tr("The Mac couldn't use the images as uploaded. Send again to upload them anew.")
-                } else {
-                    e.userText
-                }
-            } catch (_: NotUploaded) {
-                // The image says which, and why.
-                error = tr("An image couldn't be sent.")
-            } catch (e: Trouble) {
-                val tried = attempt
-                if (tried != null && handed) {
-                    if (session.unanswered(tried, raw, uploaded)) {
-                        error = e.userText
-                        lost = tried
-                    } else {
-                        sent(tried, raw, uploaded)
-                    }
-                } else {
-                    if (tried != null && fresh) session.settled(tried)
-                    error = e.userText
-                }
-            } finally {
-                sending = false
-            }
-        }
-    }
-
-    /** The Mac has it. It may have dropped it meanwhile, which put its words back. */
-    private fun sent(attempt: PromptAttempt, raw: String, uploaded: ImageDraft.Uploaded?) {
-        if (session.draft == raw && !session.wasDropped(attempt.commandId)) session.draft = ""
-        if (uploaded != null && !session.hasImagesBack(attempt.commandId)) session.images.clear(uploaded)
     }
 }
 
@@ -272,7 +121,7 @@ fun Composer(state: ComposerState, room: Dp, openSettings: () -> Unit, openModes
         if (state.online && session.may.settings && state.agent !in host.models) host.loadModels(state.agent)
     }
     LaunchedEffect(session.resendRequest) { state.resend() }
-    LaunchedEffect(voice.active) { if (voice.active) state.dictating() }
+    LaunchedEffect(voice.active) { if (voice.active) state.dictationBegan() }
     LaunchedEffect(state.sending) { if (state.sending) focused.clearFocus() }
 
     if (query != null) {

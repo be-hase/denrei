@@ -340,7 +340,7 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
         // Before: a session new here that needs you changes that too.
         val before = sessions[e.s]
         val needed = before?.let { it.section == Section.NEEDS_YOU }
-        take(sessionCore.said(json, before?.images?.chips.orEmpty().map { it.id to it.uploadedId }))
+        take(sessionCore.said(json, before?.images?.known))
         val session = sessions[e.s] ?: return
         if (!replaying && (session.section == Section.NEEDS_YOU) != needed) needsYouChanged()
     }
