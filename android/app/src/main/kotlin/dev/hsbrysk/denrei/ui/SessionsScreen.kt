@@ -140,7 +140,7 @@ fun SessionsScreen(host: HostConnection, screens: Screens) {
     }
     LaunchedEffect(host.launching.changeRequest) {
         if (host.launching.changeRequest) {
-            host.launching.changeRequest = false
+            host.launching.changeSeen()
             newSession = true
         }
     }

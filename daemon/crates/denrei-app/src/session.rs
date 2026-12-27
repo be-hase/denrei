@@ -12,6 +12,7 @@ use crate::event::{
 };
 use crate::images::{Images, Uploaded};
 use crate::json::Read;
+use crate::launches::{CopyShown, Copying};
 use crate::new_id;
 use crate::rows::{Delivery, Failure, Files, Kind, NextStep, Row, Rows, Tool, ToolEnd};
 use crate::side::Side;
@@ -224,6 +225,7 @@ pub(crate) struct Session {
     cancelling: Vec<String>,
     /// Those cancelled from here, whose words come back.
     cancelled_here: HashSet<String>,
+    pub copy: Copying,
 }
 
 impl Session {
@@ -261,7 +263,12 @@ impl Session {
             cancels: false,
             cancelling: Vec::new(),
             cancelled_here: HashSet::new(),
+            copy: Copying::default(),
         }
+    }
+
+    pub fn summary(&self) -> &Summary {
+        &self.summary
     }
 
     fn set_summary(&mut self, summary: Summary) {
@@ -671,7 +678,7 @@ impl Session {
             .rev()
             .find(|c| c.name == name && c.args == args && c.state == SentState::Lost);
         if let Some(lost) = lost
-            && now - lost.at < AGAIN
+            && now.saturating_sub(lost.at) < AGAIN
         {
             lost.state = SentState::Sent;
             return lost.id.clone();
@@ -755,6 +762,24 @@ impl Session {
         } else {
             format!("{now} {text}")
         };
+    }
+
+    /// Written for it before it was here.
+    pub fn given(&mut self, text: &str, images: Vec<String>) {
+        if !text.is_empty() && self.draft.trim() != text {
+            self.append_to_draft(text);
+        }
+        self.images.take(images);
+    }
+
+    /// The copy it was asked for is there, with what the composer had: `draft` and `images`.
+    pub fn copied(&mut self, draft: &str, images: Option<Uploaded>) {
+        if self.draft == draft {
+            self.draft.clear();
+        }
+        if let Some(images) = images {
+            self.images.clear(images);
+        }
     }
 
     fn stop_running(&mut self, name: &str, command: Option<&str>) {
@@ -992,7 +1017,8 @@ impl Session {
                 self.rows.add(Row::new(id, at, kind));
             }
             Body::Side(update) => self.side.apply(update, live),
-            Body::Unknown => {}
+            // Host-wide: `Launches` keeps launches.
+            Body::Launch(_) | Body::Unknown => {}
         }
         if self.gone {
             self.close();
@@ -1256,7 +1282,8 @@ impl Session {
 
     // What the app shows
 
-    pub fn view(&self) -> View {
+    /// `launched`: the launch that started it, if this device knows it.
+    pub fn view(&self, launched: Option<&str>) -> View {
         View {
             summary: self.summary.clone(),
             title: Some(self.title()),
@@ -1282,6 +1309,8 @@ impl Session {
             last_line: self.last_line.clone(),
             last_seq: self.last_seq,
             last_activity: self.last_activity,
+            launched: launched.map(str::to_owned),
+            copy: self.copy.shown.clone(),
             side: self.side.exchanges(),
             side_offered: self.side.offered,
             side_unread: self.side.unread(),
@@ -1337,6 +1366,8 @@ view! {
         last_line: Option<String>,
         last_seq: i64,
         last_activity: i64,
+        launched: Option<String>,
+        copy: CopyShown,
         side: Vec<Arc<crate::side::Exchange>>,
         side_offered: bool,
         side_unread: bool,

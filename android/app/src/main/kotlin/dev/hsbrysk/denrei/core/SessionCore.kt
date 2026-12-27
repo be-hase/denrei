@@ -45,6 +45,10 @@ class SessionCore {
     fun did(s: String, what: String, vararg fields: Pair<String, Any?>): JsonObject? =
         tell(jsonOf("now" to System.currentTimeMillis(), "s" to s, "do" to jsonOf(what to jsonOf(*fields))).toString())
 
+    /** What the user or the app did about the Mac's launches: `HostDo` in the core. */
+    fun did(what: String, fields: JsonObject): JsonObject? =
+        tell(jsonOf("now" to System.currentTimeMillis(), "launches" to jsonOf(what to fields)).toString())
+
     private fun tell(call: String): JsonObject? = try {
         parseObject(Native.tell(sessions, call.toByteArray()).decodeToString())
     } catch (e: RuntimeException) {

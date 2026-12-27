@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::json::{Object, Read, reads_back};
+use crate::launches::Launch;
 use crate::text::MacText;
 
 pub(crate) mod turn {
@@ -87,6 +88,19 @@ impl Summary {
             .int("queue")
             .and_then(|n| n.try_into().ok())
             .unwrap_or(0)
+    }
+
+    pub fn closed(&self) -> bool {
+        self.0.str("status") == Some("closed")
+    }
+
+    /// The launch it runs in.
+    pub fn launch_id(&self) -> Option<&str> {
+        self.0.obj("launch")?.str("id")
+    }
+
+    pub fn attach_hint(&self) -> Option<&str> {
+        self.0.obj("launch")?.str("attach_hint")
     }
 
     fn mac(&self) -> Option<&Object> {
@@ -238,6 +252,7 @@ pub(crate) enum Body {
     },
     Prompt(PromptState),
     Notice(Notice),
+    Launch(Box<Launch>),
     Output {
         command_id: Option<String>,
         name: String,
@@ -289,6 +304,8 @@ pub(crate) struct Notice {
     pub code: String,
     pub text: MacText,
     pub command: Option<String>,
+    /// The launch it is about.
+    pub launch: Option<String>,
 }
 
 /// How a question of a side chat stands.
@@ -412,7 +429,9 @@ fn body(o: &Object, sent: &AsSent, json: &str) -> Option<Body> {
             code: o.text("code"),
             text: MacText::or_detail(o, "text"),
             command: o.string("command_id"),
+            launch: o.string("launch"),
         }),
+        "launch.updated" => Body::Launch(Box::new(Launch::of(o)?)),
         "command.output" => Body::Output {
             command_id: o.string("command_id"),
             name: o.string("name")?,

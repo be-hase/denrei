@@ -418,6 +418,9 @@ macro_rules! fixed {
 }
 
 fixed! {
+    // The app's own, where it says why in the Mac's place.
+    app_ended_while_away = "It ended while this device wasn't connected.";
+    app_not_running = "It isn't running on the Mac any more.";
     nothing_running = "nothing is running";
     already_stopping = "already stopping";
     stop_after_approval = "an approval is waiting at the PC; the turn stops after it is answered";

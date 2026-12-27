@@ -278,7 +278,7 @@ data class Attachment(
     }
 }
 
-/** A session started from a device: `launch.updated`, and the launches of `welcome`. */
+/** A session started from a device, as the core gives it: in the fields of `launch.updated`. */
 data class Launch(
     val id: String,
     val agent: String,
@@ -291,6 +291,8 @@ data class Launch(
     val attachHint: String? = null,
     val commandId: String? = null,
     val settings: LaunchSettings = LaunchSettings(),
+    /** It failed, and what was asked for with it can be put in New Session. */
+    val changeable: Boolean = false,
 ) {
     /** Starting, or bound: it can still be ended. */
     val active get() = state == STARTING || state == BOUND
@@ -313,6 +315,7 @@ data class Launch(
             attachHint = o.str("attach_hint"),
             commandId = o.str("command_id"),
             settings = LaunchSettings.of(o.obj("settings")),
+            changeable = o.isOn("changeable"),
         )
     }
 }
@@ -557,34 +560,10 @@ data class ApprovalRequest(
     }
 }
 
-/**
- * An entry of a session's log, or a host-wide one, with [s] empty. What it says of a session is the
- * core's to read; of the rest, the app needs these.
- */
-data class Event(val s: String, val seq: Long, val at: Long, val body: Body) {
-    sealed interface Body
-
-    data class LaunchUpdated(val launch: Launch) : Body
-
-    data class PromptStateChanged(val commandId: String, val state: String) : Body
-
-    data class Notice(val level: String, val code: String, val text: MacText, val launch: String?) : Body
-
-    data object Other : Body
-
+/** An entry of a session's log, or a host-wide one, with [s] empty. What it says is the core's to read. */
+data class Event(val s: String) {
     companion object {
-        fun of(o: JsonObject): Event? =
-            Event(o.str("s") ?: return null, o.long("seq") ?: return null, o.long("at") ?: 0, body(o) ?: Other)
-
-        private fun body(o: JsonObject): Body? = when (o.str("kind")) {
-            "launch.updated" -> Launch.of(o)?.let(::LaunchUpdated)
-            "prompt.state" -> o.str("command_id")?.let { PromptStateChanged(it, o.str("state").orEmpty()) }
-            "notice" -> Notice(
-                o.str("level").orEmpty(), o.str("code").orEmpty(), MacText.of(o, "text") ?: MacText("", o.obj("detail")),
-                o.str("launch"),
-            )
-            else -> null
-        }
+        fun of(o: JsonObject): Event? = if (o.long("seq") == null) null else o.str("s")?.let(::Event)
     }
 }
 
@@ -605,11 +584,7 @@ data class CommandResult(
     }
 }
 
-data class Welcome(
-    val name: String,
-    val sessions: List<SessionSummary>,
-    val launches: List<Launch>,
-)
+data class Welcome(val name: String)
 
 /** A message of the Mac's on the channel: what the app needs of it beside the core. */
 sealed interface ServerMessage {
@@ -631,12 +606,7 @@ sealed interface ServerMessage {
             return when (o.str("t")) {
                 "welcome" -> {
                     val host = o.obj("host") ?: return null
-                    Welcomed(
-                        Welcome(
-                            host.str("name").orEmpty(), o.objects("sessions").mapNotNull(SessionSummary::of),
-                            o.objects("launches").mapNotNull(Launch::of),
-                        ),
-                    )
+                    Welcomed(Welcome(host.str("name").orEmpty()))
                 }
                 "caught_up" -> CaughtUp
                 "event" -> Event.of(o)?.let(::Happened)

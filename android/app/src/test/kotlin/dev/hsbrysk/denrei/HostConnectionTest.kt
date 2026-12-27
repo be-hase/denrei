@@ -1,7 +1,10 @@
 package dev.hsbrysk.denrei
 
+import dev.hsbrysk.denrei.model.Agent
 import dev.hsbrysk.denrei.model.Attention
 import dev.hsbrysk.denrei.model.HostConnection
+import dev.hsbrysk.denrei.model.LaunchCandidate
+import dev.hsbrysk.denrei.model.LaunchRequest
 import dev.hsbrysk.denrei.model.PromptAttempt
 import dev.hsbrysk.denrei.model.Section
 import dev.hsbrysk.denrei.model.TimelineItem
@@ -269,7 +272,7 @@ class HostConnectionTest {
         // The Mac has it masked, and this device as it was written.
         session.draft = ""
         say("c10", """"state":"queued","position":1,"text":"the key is …","partial":true""")
-        session.handedOver("c10", "the key is k1", emptyList())
+        host.launching.keep(LaunchRequest(Agent.CLAUDE, LaunchCandidate("src", "/src", 0, false), prompt = "the key is k1"), null, "c10")
         session.cancelBegan("c10")
         say("c10", cancelled)
         assertEquals("the key is k1", session.draft)

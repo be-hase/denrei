@@ -1,7 +1,7 @@
 //! The scenarios both apps play (`protocol/scenarios`), played here as an app would: it keeps what
 //! [`Host::call`] says changed, and what it has then is what is expected of a session. Those that
 //! ask the Mac something are left to the apps, and so is what they make of it themselves (the
-//! palette, how rows fold, launches, what a menu offers).
+//! palette, how rows fold, what a menu offers).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -68,17 +68,14 @@ fn every_scenario_shows_what_it_has_to() {
                 expect(&mut has, key, change);
             }
             for (key, was) in &has {
-                let Some((session, fact)) = key.split_once(' ') else {
-                    continue;
+                let is = match key.split_once(' ') {
+                    None if key == "notices" => app.notices(),
+                    Some(("launch", id)) => app.launch(id),
+                    Some((session, fact)) if FACTS.contains(&fact) => app.fact(session, fact),
+                    _ => continue,
                 };
-                if FACTS.contains(&fact) {
-                    let (step, was) = (n + 1, unnamed(was));
-                    assert_eq!(
-                        plain(app.fact(session, fact)),
-                        was,
-                        "{name}, step {step}, {key}"
-                    );
-                }
+                let step = n + 1;
+                assert_eq!(plain(is), unnamed(was), "{name}, step {step}, {key}");
             }
         }
         played += 1;
@@ -181,6 +178,9 @@ struct Shown {
 struct App {
     host: Host,
     sessions: BTreeMap<String, Shown>,
+    launches: Object,
+    /// Of the launches: `notices` and so on.
+    fields: Object,
     /// The ids made here, by their names in the scenario.
     names: BTreeMap<String, String>,
     sent: BTreeMap<String, Value>,
@@ -190,6 +190,12 @@ impl App {
     fn call(&mut self, call: &str) -> Value {
         let answer = self.host.call(call).unwrap();
         let mut answer: Value = serde_json::from_slice(&answer).unwrap();
+        if let Some(change) = answer["launches"].as_object() {
+            for (what, shown) in [("launches", &mut self.launches), ("set", &mut self.fields)] {
+                let changed = change.get(what).and_then(Value::as_object);
+                shown.extend(changed.cloned().unwrap_or_default());
+            }
+        }
         for change in answer["changes"].as_array().unwrap() {
             let session = change["s"].as_str().unwrap().to_owned();
             let shown = self.sessions.entry(session).or_default();
@@ -205,6 +211,10 @@ impl App {
 
     fn act(&mut self, s: &Value, what: &str, with: Value) -> Value {
         self.call(&json!({"now": now(), "s": s, "do": {what: with}}).to_string())
+    }
+
+    fn act_on_launches(&mut self, what: &str, with: Value) -> Value {
+        self.call(&json!({"now": now(), "launches": {what: with}}).to_string())
     }
 
     fn name(&mut self, step: &Value, id: &Value) {
@@ -344,10 +354,53 @@ impl App {
             "side_cleared" => self.act(s, "side_forget", json!({"side": step["side"]})),
             "side_not_cleared" => self.act(s, "side_not_cleared", json!({"side": step["side"]})),
             // The app's own.
-            "side_write" | "side_add" | "commands" | "commands_failed" | "launch_taken"
-            | "failure_seen" | "dismiss" => Value::Null,
+            "side_write" | "side_add" | "commands" | "commands_failed" => Value::Null,
+            "launch_taken" => {
+                let mut taken = step.clone();
+                taken["resent"] = on.into();
+                self.act_on_launches("accepted", taken)
+            }
+            "failure_seen" => {
+                self.act_on_launches("saw_failure", json!({"launch": step["launch"]}))
+            }
+            "dismiss" => self.act_on_launches("dismiss", json!({"notice": step["notice"]})),
             step => panic!("unknown step {step}"),
         };
+    }
+
+    /// The Mac's notices with no session: null for none.
+    fn notices(&self) -> Value {
+        let list = self.fields["notices"].as_array().unwrap();
+        if list.is_empty() {
+            return Value::Null;
+        }
+        let told = list.iter().map(|n| {
+            given(json!({
+                "id": n["id"], "level": n["level"], "text": english(&n["text"]), "launch": n["launch"],
+            }))
+        });
+        told.collect()
+    }
+
+    fn launch(&self, id: &str) -> Value {
+        let launch = self.launches.get(id).cloned().unwrap_or_default();
+        if launch.is_null() {
+            return launch;
+        }
+        let is_in = |field: &str| {
+            let ids = self.fields[field].as_array().unwrap();
+            Value::from(ids.iter().any(|one| one == id))
+        };
+        let detail = denrei_app::text(launch["detail"].to_string().as_bytes()).ok();
+        let known = detail.map(|t| serde_json::from_slice::<Value>(&t).unwrap());
+        let why = known.filter(|t| !t.is_null()).map(|t| english(&t).into());
+        given(json!({
+            "agent": launch["agent"], "path": launch["path"], "worktree": launch["worktree"],
+            "device": launch["device"].as_str().filter(|d| !d.is_empty()), "state": launch["state"],
+            "session": launch["session"], "why": why.unwrap_or(launch["reason"].clone()),
+            "hint": launch["attach_hint"], "failure_unseen": is_in("unseen"),
+            "stop_failed": is_in("stop_failures"),
+        }))
     }
 
     /// A fact of a session as a scenario says it: null for what is off, empty or absent.

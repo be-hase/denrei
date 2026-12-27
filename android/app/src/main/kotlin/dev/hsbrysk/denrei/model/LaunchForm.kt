@@ -298,7 +298,7 @@ class LaunchForm(private val host: HostConnection, private val preferences: Pref
         val attachments = e.code == "bad_attachment"
         launches.settle(SettledLaunch(attempt.commandId, refusal = text, request = request, attachmentsRefused = attachments))
         if (attachments) {
-            launches.refusedAttachments += request.attachments
+            launches.refused(request.attachments)
             images.forgetUploads()
         }
         if (request.takeOver != null || e.answer?.code == "codex_open_in_app") loadHistory(false) { it.id == request.resume }

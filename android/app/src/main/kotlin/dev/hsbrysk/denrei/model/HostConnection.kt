@@ -124,8 +124,15 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
     /** Has the core do [what] in [session], and shows what changed. Its answer. */
     fun did(session: String, what: String, vararg fields: Pair<String, Any?>): JsonElement? = take(sessionCore.did(session, what, *fields))
 
+    /** ...or do it about the Mac's launches. */
+    fun launchesDid(what: String, vararg fields: Pair<String, Any?>): JsonElement? = take(tell(what, jsonOf(*fields)))
+
+    /** Only asks the core, for [Launching] to begin with. */
+    fun tell(what: String, fields: JsonObject): JsonObject? = sessionCore.did(what, fields)
+
     /** Shows what changed, of a session new here too; the answer that came with it. */
     private fun take(said: JsonObject?): JsonElement? {
+        said?.obj("launches")?.let(launching::take)
         for (change in said?.objects("changes").orEmpty()) {
             val id = change.str("s") ?: continue
             val session = sessions[id] ?: SessionModel(change.obj("set")?.obj("summary")?.let(SessionSummary::of) ?: continue, this).also { sessions[id] = it }
@@ -133,6 +140,7 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
             session.take(change)
             if (open && session.summary.closed) closed(session)
         }
+        launching.letGo()
         return said?.get("answer")
     }
 
@@ -264,13 +272,11 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
         replaying = true
         name = w.name
         take(sessionCore.said(json))
-        launching.welcomed(w)
     }
 
     private fun nowCaughtUp(json: String) {
         replaying = false
         take(sessionCore.said(json))
-        launching.caughtUp()
         goOn()
     }
 
@@ -282,25 +288,10 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
     }
 
     private fun happened(e: Event, json: String) {
-        val body = e.body
-        if (e.s.isEmpty()) {
-            when (body) {
-                is Event.LaunchUpdated -> launching.updated(body.launch)
-                is Event.Notice -> launching.notice(body, e.seq, e.at)
-                else -> {}
-            }
-            return
-        }
         // Before: a session new here that needs you changes that too.
         val before = sessions[e.s]
         val needed = before?.let { it.summary.section == Section.NEEDS_YOU }
-        if (body is Event.Notice) launching.notice(body.code, body.launch)
-        if (before != null && body is Event.PromptStateChanged && body.state in setOf("discarded", "rejected")) {
-            launching.undelivered(before, body.commandId)
-        }
-        val known = sessions.size
         take(sessionCore.said(json, before?.images?.chips.orEmpty().map { it.id to it.uploadedId }))
-        if (sessions.size != known) launching.giveDrafts()
         val session = sessions[e.s] ?: return
         if (!replaying && (session.summary.section == Section.NEEDS_YOU) != needed) needsYouChanged()
     }
@@ -489,7 +480,7 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
     val stopFailures: Set<String> get() = launching.stopFailures
 
     /** The launch that started [session], if this device knows it. */
-    fun launchOf(session: String): Launch? = launching.of(session)
+    fun launchOf(session: String): Launch? = sessions[session]?.launchedBy?.let(launches::get)
 
     /** Whether [request] fits in one channel message. */
     fun fits(request: LaunchRequest) =
@@ -558,7 +549,7 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
     fun continueInCopy(session: SessionModel) {
         val copy = session.copy
         if (copy.starting || session.elsewhere == null) return
-        copy.starting = true
+        copy.begin()
         main.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 val draft = session.draft
@@ -572,22 +563,12 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
                     ?.copy(prompt = named ?: draft.trim(), attachments = uploaded?.ids.orEmpty())
                     ?: throw CommandFailed("not_found")
                 if (!fits(request)) throw CommandFailed("too_large")
-                val command = copy.attempts.commandId(request)
+                val command = copy.command(request)
                 val sent = CopyInProgress.Sent(command, draft, uploaded)
-                val launch = launch(request, command, handedOff = { copy.sent = sent })
-                copy.sent = null
-                launching.waitForCopy(session, launch, sent)
+                copy.taken(launch(request, command, handedOff = { copy.sent(sent) }), sent)
             } catch (e: Trouble) {
-                // With its answer lost, the Mac may have taken it: a launch that names it says so.
-                if (copy.launch != null) return@launch
-                copy.starting = false
-                copy.attempts.failed(e)
-                if (e is CommandFailed) {
-                    copy.sent = null
-                    if (e.code == "bad_attachment") session.images.forgetUploads()
-                }
                 // An image that can't be sent says why itself.
-                if (e !is NotUploaded) copy.error = LaunchRefusal.text(e, LaunchRefusal.Kind.RESUME)
+                copy.failed(e, if (e is NotUploaded) null else LaunchRefusal.text(e, LaunchRefusal.Kind.RESUME))
             }
         }
     }

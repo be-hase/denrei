@@ -416,7 +416,7 @@ fun SessionScreen(host: HostConnection, session: SessionModel, screens: Screens)
     LaunchedEffect(session.copy.opened) {
         // The copy takes this session's place on the screen.
         val id = session.copy.opened ?: return@LaunchedEffect
-        session.copy.opened = null
+        session.copy.openedSeen()
         screens.launch(host, id)
     }
 
@@ -741,5 +741,5 @@ private fun Questions(ui: SessionUi) {
         ) { ui.send(asked.stop) }
     }
     ui.error?.let { Told(tr("Couldn't do that"), it) { ui.error = null } }
-    session.copy.error?.let { Told(tr("Couldn't make a copy"), it) { session.copy.error = null } }
+    session.copy.error?.let { Told(tr("Couldn't make a copy"), it, session.copy::errorSeen) }
 }

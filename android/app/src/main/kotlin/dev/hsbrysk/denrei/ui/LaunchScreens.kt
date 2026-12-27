@@ -702,7 +702,7 @@ fun LaunchScreen(host: HostConnection, id: String, screens: Screens) {
                 Text(what, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 launch.reason?.let { Text(it.userText, textAlign = TextAlign.Center) }
                 LaunchRefusal.advice(launch.agent, launch.reason)?.let { Text(it, textAlign = TextAlign.Center) }
-                if (host.launching.failedRequest(id) != null) {
+                if (launch.changeable) {
                     Button({
                         host.launching.change(id)
                         screens.back()

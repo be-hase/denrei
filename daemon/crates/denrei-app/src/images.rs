@@ -28,11 +28,17 @@ pub(crate) struct ImageChanges {
     /// uploaded anew when they are sent.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub put_back: Vec<String>,
+    /// Written for the session before it was here: they go to its composer as they are.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub take: Vec<String>,
+    /// All there are uploaded anew when they are sent.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub forget: bool,
 }
 
 impl ImageChanges {
     pub fn is_empty(&self) -> bool {
-        self.clear.is_empty() && self.put_back.is_empty()
+        self.clear.is_empty() && self.put_back.is_empty() && self.take.is_empty() && !self.forget
     }
 }
 
@@ -67,6 +73,18 @@ impl Images {
     pub fn clear(&mut self, sent: Uploaded) {
         self.there.retain(|(id, _)| !sent.0.contains(id));
         self.changes.clear.extend(sent.0);
+    }
+
+    pub fn take(&mut self, given: Vec<String>) {
+        self.there.extend(given.iter().map(|id| (id.clone(), None)));
+        self.changes.take.extend(given);
+    }
+
+    pub fn forget(&mut self) {
+        for (_, upload) in &mut self.there {
+            *upload = None;
+        }
+        self.changes.forget = true;
     }
 
     /// False, with nothing changed, when there is no room for them all.

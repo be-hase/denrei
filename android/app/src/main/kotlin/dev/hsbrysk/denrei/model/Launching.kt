@@ -8,6 +8,8 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.delay
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 
 // Launching and resuming sessions from this device (docs/spec/05-protocol.md#launching).
@@ -117,7 +119,12 @@ data class SettledLaunch(
 }
 
 /** A host-wide notice: about a launch with no session. */
-data class HostNotice(val id: Long, val level: String, val text: String, val launch: String?)
+data class HostNotice(val id: Long, val level: String, val text: String, val launch: String?) {
+    companion object {
+        /** As the core gives it. */
+        fun of(o: JsonObject) = HostNotice(o.long("id") ?: 0, o.str("level").orEmpty(), o["text"].said(), o.str("launch"))
+    }
+}
 
 /** A past conversation of an agent in a directory, as `launch.history` lists it. */
 data class PastConversation(
@@ -231,28 +238,59 @@ class PastList {
     }
 }
 
-/** Continue in a Copy, for a session's screen (docs/spec/07-ios-app.md#going-on-in-a-copy). */
-class CopyInProgress {
+/** Continue in a Copy, for a session's screen (docs/spec/07-ios-app.md#going-on-in-a-copy). [did]: has the core do it. */
+class CopyInProgress(private val did: (String, Array<out Pair<String, Any?>>) -> JsonElement?) {
     /** A copy asked for, from when the request is handed to the channel. */
-    class Sent(val commandId: String, val draft: String, val images: ImageDraft.Uploaded?)
+    class Sent(val commandId: String, val draft: String, val images: ImageDraft.Uploaded?) {
+        internal val json get() = jsonOf("command" to commandId, "draft" to draft, "images" to images?.chips)
+    }
 
     /** From the tap until the copy is there, or couldn't be made. */
     var starting by mutableStateOf(false)
-    internal var sent: Sent? = null
-
-    /** The launch the Mac makes it with. */
-    internal var launch: String? = null
+        private set
 
     /** The launch of the copy that is there: its screen opens in place of this one's. */
     var opened by mutableStateOf<String?>(null)
+        private set
     var error by mutableStateOf<String?>(null)
-    internal val attempts = Attempts()
+        private set
 
-    internal fun over() {
-        launch = null
-        sent = null
-        starting = false
-        attempts.over()
+    private fun tell(what: String, vararg fields: Pair<String, Any?>) = did(what, fields)
+
+    fun begin() {
+        tell("copy_begin")
+    }
+
+    /** The command to send [request] with: the same one again while it has no answer. */
+    fun command(request: LaunchRequest): String = tell("copy_command", "request" to request.json).text ?: UuidV7.make()
+
+    fun sent(sent: Sent) {
+        tell("copy_sent", *sent.json.map { it.toPair() }.toTypedArray())
+    }
+
+    /** The Mac took it, and makes it with [launch]. */
+    fun taken(launch: String, sent: Sent) {
+        tell("copy_taken", "launch" to launch, "sent" to sent.json)
+    }
+
+    /** It didn't go through; [why] is what the user is told. */
+    fun failed(error: Trouble, why: String?) {
+        val refused = error as? CommandFailed
+        tell("copy_failed", "refused" to (refused != null), "attachments" to (refused?.code == "bad_attachment"), "why" to why)
+    }
+
+    fun openedSeen() {
+        tell("copy_opened_seen")
+    }
+
+    fun errorSeen() {
+        tell("copy_error_seen")
+    }
+
+    internal fun set(o: JsonObject) {
+        starting = o.isOn("starting")
+        opened = o.str("opened")
+        error = o["error"]?.takeIf { it !is JsonNull }?.said()
     }
 }
 
@@ -270,7 +308,7 @@ class Attempts {
         if (error is CommandFailed) over()
     }
 
-    fun over() {
+    private fun over() {
         last = null
     }
 }

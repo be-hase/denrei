@@ -1,15 +1,17 @@
 //! What the apps make of the Mac's messages, the same on every platform: the sessions, their
-//! timelines, and what waits to be sent. No screen, no connection, no clock and no language of its
-//! own.
+//! timelines, what waits to be sent, and the launches. No screen, no connection, no clock, no
+//! storage and no language of its own.
 //!
 //! An app has a [`Host`] for each paired Mac. It hands over what the Mac says and what the user
 //! does, as JSON ([`Host::call`]), and gets back what changed, to be shown: the fields of a session
-//! that are others now, and the changes of its rows. A text comes as its key in the apps' string
+//! that are others now, the changes of its rows, the launches, and what the app is to keep for the
+//! next [`Host`] of the same Mac. A text comes as its key in the apps' string
 //! catalogs ([`Text`]), for the app to translate.
 
 mod event;
 mod images;
 mod json;
+mod launches;
 mod rows;
 mod session;
 mod side;
@@ -23,6 +25,7 @@ use serde_json::{Error, Value};
 use event::{AsSent, Body, Event, PromptCommand, Summary};
 use images::{ImageChanges, Images, Uploaded};
 use json::{Object, Read};
+use launches::{CopySent, HostDo, LaunchChanges, Launches, Request};
 use rows::Change;
 use session::{Session, View};
 pub use text::{Hole, Text};
@@ -44,6 +47,8 @@ struct Call {
     images: Images,
     #[serde(rename = "do")]
     what: Option<Do>,
+    /// Something done about the Mac's launches.
+    launches: Option<HostDo>,
 }
 
 /// Something the user did in a session, or the app for them.
@@ -66,11 +71,6 @@ enum Do {
         attachments: Vec<String>,
         command: Option<PromptCommand>,
         draft: String,
-    },
-    LaunchedWith {
-        id: String,
-        text: String,
-        attachments: Vec<String>,
     },
     Settled {
         id: String,
@@ -139,6 +139,27 @@ enum Do {
     SideNotCleared {
         side: String,
     },
+    /// Continue in a Copy was tapped.
+    CopyBegin {},
+    /// The command to ask for it with.
+    CopyCommand {
+        request: Request,
+    },
+    /// The request was handed to the channel.
+    CopySent(CopySent),
+    /// The Mac took it, and makes it with `launch`.
+    CopyTaken {
+        launch: String,
+        sent: CopySent,
+    },
+    /// It didn't go through. `attachments`: the Mac couldn't use the images as uploaded.
+    CopyFailed {
+        refused: bool,
+        attachments: bool,
+        why: Option<String>,
+    },
+    CopyOpenedSeen {},
+    CopyErrorSeen {},
 }
 
 /// What changed in one session.
@@ -157,6 +178,8 @@ struct Changed<'a> {
 #[derive(Serialize)]
 struct Answer<'a> {
     answer: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    launches: Option<LaunchChanges>,
     changes: Vec<Changed<'a>>,
 }
 
@@ -171,6 +194,7 @@ struct Shown {
 #[derive(Default)]
 pub struct Host {
     sessions: BTreeMap<String, Shown>,
+    launches: Launches,
     /// The Mac answers side questions, and can take an instruction out of its queue.
     side_chat: bool,
     prompt_cancel: bool,
@@ -198,14 +222,26 @@ impl Host {
             self.message(message, call.images, call.now);
         } else if let (Some(s), Some(what)) = (call.s, call.what) {
             answer = self.does(&s, what, call.now)?;
+        } else if let Some(what) = call.launches {
+            answer = self.does_for_launches(what);
         }
+        let launches = self.launches.changes()?;
+        if launches.is_some() {
+            // Which launch started a session may be another now.
+            self.all().for_each(drop);
+        }
+        let known = &self.launches;
         let changes = self
             .sessions
             .iter_mut()
             .filter(|(_, shown)| shown.touched)
-            .map(|(s, shown)| shown.changed(s))
+            .map(|(s, shown)| shown.changed(s, known.of(s)))
             .collect::<Result<_, _>>()?;
-        serde_json::to_vec(&Answer { answer, changes })
+        serde_json::to_vec(&Answer {
+            answer,
+            launches,
+            changes,
+        })
     }
 
     fn session(&mut self, id: &str) -> Option<&mut Session> {
@@ -245,6 +281,7 @@ impl Host {
             Some("caught_up") => {
                 self.replaying = false;
                 self.all().for_each(Session::caught_up);
+                self.launches_caught_up();
             }
             Some("event") => {
                 if let Some(event) = Event::of(o, &sent, json) {
@@ -302,6 +339,7 @@ impl Host {
                 session.gap(reason.as_str() == Some("reset"), now);
             }
         }
+        self.launches_listed(o);
     }
 
     fn add(&mut self, summary: Summary) {
@@ -323,10 +361,18 @@ impl Host {
     }
 
     fn happened(&mut self, event: Event, images: Images, now: i64) {
-        // Host-wide: the app keeps launches.
         if event.s.is_empty() {
+            match event.body {
+                Body::Launch(launch) => self.launch_updated(*launch),
+                Body::Notice(notice) => self.launches.told(notice, event.seq, event.at, now),
+                _ => {}
+            }
             return;
         }
+        if let Body::Notice(notice) = &event.body {
+            self.launches.about_stop(notice);
+        }
+        let new = !self.sessions.contains_key(&event.s);
         if let Body::Updated(summary) = &event.body
             && !self.sessions.contains_key(&event.s)
         {
@@ -338,10 +384,24 @@ impl Host {
                 session.mark_closed();
             }
         }
+        let undelivered = match &event.body {
+            Body::Prompt(p) if !new && matches!(&*p.state, "discarded" | "rejected") => {
+                let id = &p.command_id;
+                self.launches.sent_as(id).map(|sent| (id.clone(), sent))
+            }
+            _ => None,
+        };
         let live = !self.replaying;
         if let Some(session) = self.session(&event.s) {
             session.images = images;
+            // What a launch was sent with wasn't delivered: its row says so, with the words.
+            if let Some((id, (text, attachments))) = undelivered {
+                session.launched_with(id, text, attachments);
+            }
             session.apply(event, live, now);
+        }
+        if new {
+            self.give_drafts();
         }
     }
 
@@ -356,6 +416,10 @@ impl Host {
                     }
                 }
             }
+            return Ok(Value::Null);
+        }
+        if let Do::CopyTaken { launch, sent } = what {
+            self.wait_for_copy(s, launch, sent);
             return Ok(Value::Null);
         }
         let Some(session) = self.session(s) else {
@@ -378,11 +442,6 @@ impl Host {
                 command,
                 draft,
             } => session.handed_over(id, text, attachments, command, draft),
-            Do::LaunchedWith {
-                id,
-                text,
-                attachments,
-            } => session.launched_with(id, text, attachments),
             Do::Settled { id } => session.settled(&id),
             Do::Refused { id } => session.refused(&id),
             Do::Unanswered { id, draft, images } => {
@@ -396,7 +455,21 @@ impl Host {
             Do::CommandFailed { id, refused } => session.command_failed(&id, refused),
             Do::RunningNotice { name, id } => session.running_notice(&name, &id, now),
             Do::Notice { text, level } => session.local_notice(text, &level, now),
-            Do::Listed { .. } => {}
+            Do::Listed { .. } | Do::CopyTaken { .. } => {}
+            Do::CopyBegin {} => session.copy.begin(),
+            Do::CopyCommand { request } => return Ok(session.copy.command(&request).into()),
+            Do::CopySent(sent) => session.copy.sent(sent),
+            Do::CopyFailed {
+                refused,
+                attachments,
+                why,
+            } => {
+                if session.copy.failed(refused, attachments, why) {
+                    session.images.forget();
+                }
+            }
+            Do::CopyOpenedSeen {} => session.copy.opened_seen(),
+            Do::CopyErrorSeen {} => session.copy.error_seen(),
             Do::SideShown { on } => session.side.show(on),
             Do::SideUnread {} => session.side.open_unread(),
             Do::SideBegin { question } => {
@@ -413,9 +486,9 @@ impl Host {
 }
 
 impl Shown {
-    fn changed<'a>(&mut self, s: &'a str) -> Result<Changed<'a>, Error> {
+    fn changed<'a>(&mut self, s: &'a str, launched: Option<&str>) -> Result<Changed<'a>, Error> {
         self.touched = false;
-        let view = self.session.view();
+        let view = self.session.view(launched);
         let set = view.since(&self.view)?;
         self.view = view;
         Ok(Changed {

@@ -85,7 +85,11 @@ class SessionModel(summary: SessionSummary, val host: HostConnection) {
     /** The images of the instruction being written. */
     val images = ImageDraft()
     val side = SideChat(::did)
-    val copy = CopyInProgress()
+    val copy = CopyInProgress { what, fields -> did(what, *fields) }
+
+    /** The launch that started it, if this device knows it. */
+    var launchedBy by mutableStateOf<String?>(null)
+        private set
 
     /** The approval's card as the user has it, kept while the lock or a turn of the device closes it. */
     var card: Any? = null
@@ -214,11 +218,6 @@ class SessionModel(summary: SessionSummary, val host: HostConnection) {
             "handed_over", "id" to attempt.commandId, "text" to attempt.text, "attachments" to attempt.attachments,
             "command" to attempt.command?.json, "draft" to draft,
         )
-    }
-
-    /** The instruction a launch was sent with, which wasn't delivered: kept as those sent from the composer. */
-    fun handedOver(commandId: String, text: String, attachments: List<String>) {
-        did("launched_with", "id" to commandId, "text" to text, "attachments" to attachments)
     }
 
     /** The Mac refused it in its result: the composer keeps it and says why, so no row shows it. */
@@ -362,7 +361,9 @@ class SessionModel(summary: SessionSummary, val host: HostConnection) {
         change.objects("rows").forEach(::row)
         change.obj("images")?.let { said ->
             images.clear(ImageDraft.Uploaded(emptyList(), said.strings("clear").toSet()))
+            if (said.isOn("forget")) images.forgetUploads()
             said.strings("put_back").takeIf { it.isNotEmpty() }?.let { images.putBack(it, host) }
+            images.take(host.launching.written(said.strings("take")), host)
         }
     }
 
@@ -395,6 +396,8 @@ class SessionModel(summary: SessionSummary, val host: HostConnection) {
             "last_line" -> lastLine = value.text
             "last_seq" -> lastSeq = value.number ?: 0
             "last_activity" -> lastActivity = value.number ?: 0
+            "launched" -> launchedBy = value.text
+            "copy" -> copy.set(value as JsonObject)
             else -> side.set(field, value)
         }
     }
