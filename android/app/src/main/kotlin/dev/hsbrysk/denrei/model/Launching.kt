@@ -499,6 +499,16 @@ fun SessionModel.fresh(host: HostConnection): Pair<String, Boolean> {
     return if (made) (launch?.path ?: cwd.substringBefore(SessionModel.CLAUDE_WORKTREES)) to true else cwd to false
 }
 
+/**
+ * The settings Resume starts from: those it last ran with, Default for each it left to the agent. Never
+ * another session's: one may allow more than this one did.
+ */
+fun SessionModel.resumeSettings(host: HostConnection): SettingsDraft {
+    val agent = summary.agent
+    return SettingsDraft.of(agent, summary.settings, null, host.models[agent].orEmpty(), host.modes[agent])
+        .copy(runs = summary.runs, continues = true)
+}
+
 /** What a resumption of it sends: its agent and directory, with [settings]. */
 fun SessionModel.resumeRequest(
     settings: LaunchSettings,

@@ -51,12 +51,14 @@ import dev.hsbrysk.denrei.model.obj
 import dev.hsbrysk.denrei.model.openAtMac
 import dev.hsbrysk.denrei.model.parseObject
 import dev.hsbrysk.denrei.model.resumable
+import dev.hsbrysk.denrei.model.resumeSettings
 import dev.hsbrysk.denrei.model.settingsBlocked
 import dev.hsbrysk.denrei.model.staysAtMac
 import dev.hsbrysk.denrei.model.str
 import dev.hsbrysk.denrei.model.strings
 import dev.hsbrysk.denrei.model.text
 import dev.hsbrysk.denrei.model.userText
+import dev.hsbrysk.denrei.ui.modelLabel
 import java.io.File
 import kotlin.math.abs
 import kotlinx.coroutines.CoroutineStart
@@ -172,6 +174,9 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
     private var opened: String? = null
     private val preferences = Preferences(KeptInMemory())
 
+    /** The settings of a session, or of its resumption, while they are open. */
+    private var settings: Pair<SessionModel, SettingsDraft>? = null
+
     private fun goes(json: String, id: String) {
         val o = parseObject(json)!!
         val n = "q${sent.size + 1}"
@@ -255,6 +260,17 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
             listing = form to form.generation
             if (form.candidates.isNotEmpty() || form.loading) break
             loads = main.launch(start = CoroutineStart.UNDISPATCHED) { form.load(false) }
+        }
+        // The sheet of a session's settings takes what changes meanwhile.
+        settings = settings?.let { (session, was) ->
+            var draft = was.use(host.models[was.agent] ?: was.catalog).copy(listedModes = host.modes[was.agent] ?: was.listedModes)
+                .use(host, session.summary.cwd)
+            draft.current?.let { current ->
+                val now = session.summary.settings
+                if (now != current) draft = draft.follow(now, current)
+                draft = draft.copy(runs = session.summary.runs)
+            }
+            session to draft
         }
     }
 
@@ -352,6 +368,24 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
                     )
                 }
             }
+            "load_defaults" -> need("agent").let { agent ->
+                ask(need("as")) {
+                    host.loadDefaults(agent, o.str("path"))
+                    host.defaults(agent, o.str("path"))?.let { of("model" to it.model, "effort" to it.effort, "mode" to it.mode) }
+                }
+            }
+            // Model and Effort, or with `on` what Resume begins with.
+            "settings_open" -> session().let { session ->
+                val now = session.summary.settings
+                val agent = session.summary.agent
+                settings = session to if (o.isOn("on")) {
+                    session.resumeSettings(host)
+                } else {
+                    SettingsDraft.of(agent, now, now, host.models[agent].orEmpty(), host.modes[agent])
+                }
+            }
+            "settings_pick" -> settings = settings?.let { it.first to picked(o, it.second) }
+            "settings_close" -> settings = null
             "side_send" -> host.ask(need("text"), session())
             "side_stop" -> session().let { session ->
                 ask(need("as")) {
@@ -431,15 +465,7 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
             "form_pick" -> form.candidates.find { it.path == o.str("path") }?.let(form::pick)
             "form_worktree" -> form.setWorktree(o.isOn("on"))
             "form_write" -> form.prompt = o.str("text")!!
-            "form_settings" -> {
-                var draft = form.draft
-                o.str("model")?.let {
-                    draft = if (it in draft.models(false)) draft.pick(SettingsDraft.Model.Named(it)) else draft.pick(SettingsDraft.Model.Other).typing(it)
-                }
-                o.str("effort")?.let { draft = draft.copy(effort = it) }
-                o.str("mode")?.let { draft = draft.copy(mode = it) }
-                form.draft = draft
-            }
+            "form_settings" -> form.draft = picked(o, form.draft)
             "form_history" -> main.launch(start = CoroutineStart.UNDISPATCHED) { form.loadHistory(o.isOn("on")) }
             "form_conversation" -> form.pick(form.past.list.find { it.id == o.str("id") })
             "form_change" -> form.change()
@@ -459,14 +485,38 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
         }
     }
 
-    private fun seen(form: LaunchForm) = of(
+    private fun picked(o: JsonObject, was: SettingsDraft): SettingsDraft {
+        var draft = was
+        o.str("model")?.let {
+            draft = if (it in draft.models(false) + draft.models(true)) draft.pick(SettingsDraft.Model.Named(it)) else draft.pick(SettingsDraft.Model.Other).typing(it)
+        }
+        // Tapped where it is shown already, nothing changes.
+        o.str("effort")?.takeIf { it != draft.shownEffort }?.let { draft = draft.copy(effort = it) }
+        o.str("mode")?.let { draft = draft.copy(mode = it) }
+        return draft
+    }
+
+    /** The pickers: what they show, and what is sent of it. */
+    private fun seen(d: SettingsDraft) = of(
+        "model" to d.settings?.model, "effort" to d.settings?.effort, "mode" to d.settings?.mode, "settings_wrong" to (d.settings == null),
+        "models" to texts(d.models(false) + d.models(true).map { "earlier $it" }),
+        "efforts" to texts(d.efforts.map(d::effortLabel)), "modes" to texts(d.modes),
+        "shown_model" to when (val shown = d.shownModel) {
+            SettingsDraft.Model.Standard -> null
+            is SettingsDraft.Model.Named -> d.modelName(shown.name)
+            SettingsDraft.Model.Other -> "Other: " + d.typed
+        },
+        "shown_effort" to d.shownEffort, "shown_mode" to d.shownMode,
+        "default" to texts(listOfNotNull("model".takeIf { d.modelDefaultListed }, "effort".takeIf { d.effortDefaultListed }, "mode".takeIf { d.modeDefaultListed })),
+        "settings" to d.summary, "changed" to (d.current != null && d.changed),
+    )
+
+    private fun seen(form: LaunchForm) = seen(form.draft) + of(
         "agent" to form.agent, "query" to form.query.ifEmpty { null },
         "directories" to texts(form.candidates.map { it.path + if (it.git) " git" else "" }), "more" to form.more,
         "loading" to form.loading, "load_error" to form.loadError, "reloaded" to form.reloaded,
         "picked" to form.selected?.path, "worktree" to form.worktree, "prompt" to form.prompt.ifEmpty { null },
-        "images" to texts(form.images.chips.map { it.uploadedId ?: "new" }), "model" to form.draft.settings?.model,
-        "effort" to form.draft.settings?.effort, "mode" to form.draft.settings?.mode, "settings_wrong" to (form.draft.settings == null),
-        "efforts" to texts(form.draft.efforts), "modes" to texts(form.draft.modes), "shows_conversations" to form.showsHistory,
+        "images" to texts(form.images.chips.map { it.uploadedId ?: "new" }), "shows_conversations" to form.showsHistory,
         "conversations" to items(
             form.past.list.map {
                 of(
@@ -538,6 +588,7 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
         if (!host.online) out["offline"] = JsonPrimitive(true)
         items(sent.toList())?.let { out["sent"] = it }
         form?.let { seen(it).forEach { (key, value) -> out["form $key"] = value } }
+        settings?.let { (_, draft) -> seen(draft).forEach { (key, value) -> out["settings $key"] = value } }
         opened?.let { out["opened"] = JsonPrimitive(it) }
         host.launching.unanswered?.let {
             out["unanswered"] =
@@ -570,6 +621,11 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
             "status" to m.summary.status,
             "turn" to m.summary.turn,
             "rc" to m.summary.rc,
+            "chip" to m.summary.takeIf { m.hasSettings }?.let { s ->
+                val (name, effort) = modelLabel(s.settings, s.model, s.runs.effort, s.held == "mac", s.agent, host.models[s.agent].orEmpty())
+                listOfNotNull(name, effort).joinToString(" ")
+            },
+            "mode" to m.summary.takeIf { m.hasSettings }?.let { it.settings.mode ?: it.runs.mode },
             "activity" to m.activity?.text,
             "activity_spoken" to m.activity?.spoken,
             "activity_since" to m.activitySince?.let(::time),

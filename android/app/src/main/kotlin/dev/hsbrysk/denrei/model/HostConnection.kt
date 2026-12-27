@@ -89,6 +89,9 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
     val models = mutableStateMapOf<String, List<AgentModel>>()
     val modes = mutableStateMapOf<String, List<String>>()
 
+    /** What each agent runs with in a directory, or wherever (null), as the Mac last said; null when it couldn't. */
+    private val launchDefaults = mutableStateMapOf<Pair<String, String?>, LaunchSettings?>()
+
     /** The agents whose conversations the Mac resumes. */
     var resumes by mutableStateOf(setOf<String>())
         private set
@@ -447,6 +450,30 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
         modes[agent] = LaunchSettings.permissionModes(data, agent)
         note(agent, data?.isOn("resume") == true)
     }
+
+    /**
+     * Asks the Mac what [agent] runs with in [path] when nothing is chosen; null: wherever. What it said
+     * before is dropped first, as it may have changed; a Mac that can't say (an older one) has none.
+     */
+    suspend fun loadDefaults(agent: String, path: String? = null) {
+        if (!online) return
+        launchDefaults.remove(agent to path)
+        launchDefaults[agent to path] = try {
+            LaunchSettings.checked(send(Op.launchDefaults(agent, path)).data?.obj("defaults"))
+        } catch (_: Trouble) {
+            null
+        }
+    }
+
+    /** As the Mac said. Never what it said of another place: a project may be set up to ask about more. */
+    fun defaults(agent: String, path: String? = null): LaunchSettings? = launchDefaults[agent to path]
+
+    /** Whether the Mac is still to say what [agent] runs with in [path], and may. */
+    fun awaitsDefaults(agent: String, path: String? = null) = online && (agent to path) !in launchDefaults
+
+    /** What of [settings], launched with in [path], isn't the Mac's default there: the next New Session starts from it. */
+    fun own(settings: LaunchSettings, agent: String, path: String): LaunchSettings =
+        SettingsDraft.of(agent, settings, catalog = models[agent].orEmpty()).use(this, path).own
 
     private fun note(agent: String, takesResume: Boolean) {
         resumes = if (takesResume) resumes + agent else resumes - agent

@@ -83,6 +83,7 @@ import dev.hsbrysk.denrei.model.main
 import dev.hsbrysk.denrei.model.maybeOpenAtMac
 import dev.hsbrysk.denrei.model.openAtMac
 import dev.hsbrysk.denrei.model.resumeRequest
+import dev.hsbrysk.denrei.model.resumeSettings
 import dev.hsbrysk.denrei.model.section
 import dev.hsbrysk.denrei.model.settingsBlocked
 import dev.hsbrysk.denrei.model.staysAtMac
@@ -117,6 +118,9 @@ fun NewSessionSheet(host: HostConnection, launched: (String) -> Unit, open: (Str
         form.load(false)
     }
     LaunchedEffect(form.agent, host.online) { if (host.online) host.loadModels(form.agent) }
+    // What it runs with when nothing is chosen, wherever and in the directory picked.
+    LaunchedEffect(form.agent, host.online) { host.loadDefaults(form.agent) }
+    LaunchedEffect(form.agent, form.selected?.path, host.online) { form.selected?.let { host.loadDefaults(form.agent, it.path) } }
     LaunchedEffect(form.agent, form.selected?.path, host.online, form.agent in host.resumes) {
         if (host.online) form.loadHistory(false)
     }
@@ -380,13 +384,13 @@ fun SettingsFields(draft: SettingsDraft, modeless: Boolean = false, enabled: Boo
 
     @Composable
     fun Model(model: SettingsDraft.Model, name: String) =
-        PickRow(name, null, draft.model == model, enabled = enabled) { onChange(draft.pick(model)) }
+        PickRow(name, null, draft.shownModel == model, enabled = enabled) { onChange(draft.pick(model)) }
     SectionTitle(tr("AI Model"))
     Group {
-        if (draft.modelDefaultOffered) Model(SettingsDraft.Model.Standard, tr("Default"))
+        if (draft.modelDefaultListed) Model(SettingsDraft.Model.Standard, draft.defaultName)
         draft.models(false).forEach { Model(SettingsDraft.Model.Named(it), draft.modelName(it)) }
         val earlier = draft.models(true)
-        if (earlier.isNotEmpty() && !older && earlier.none { draft.model == SettingsDraft.Model.Named(it) }) {
+        if (earlier.isNotEmpty() && !older && earlier.none { draft.shownModel == SettingsDraft.Model.Named(it) }) {
             ListRow({ older = true }, enabled = enabled, trailing = { Chevron() }) { Text(tr("Earlier Models")) }
         } else {
             earlier.forEach { Model(SettingsDraft.Model.Named(it), draft.modelName(it)) }
@@ -403,20 +407,23 @@ fun SettingsFields(draft: SettingsDraft, modeless: Boolean = false, enabled: Boo
     }
     SectionTitle(tr("Effort"))
     Group {
-        if (draft.effortDefaultOffered) PickRow(tr("Default"), null, draft.effort == null, enabled = enabled) { onChange(draft.copy(effort = null)) }
+        if (draft.effortDefaultListed) {
+            PickRow(draft.defaultName, null, draft.shownEffort == null, enabled = enabled) { onChange(draft.copy(effort = null)) }
+        }
         for (effort in draft.efforts) {
-            PickRow(draft.effortLabel(effort), null, draft.effort == effort, enabled = enabled) { onChange(draft.copy(effort = effort)) }
+            val shown = draft.shownEffort == effort
+            PickRow(draft.effortLabel(effort), null, shown, enabled = enabled) { if (!shown) onChange(draft.copy(effort = effort)) }
         }
     }
-    if (!draft.modelDefaultOffered || !draft.effortDefaultOffered) {
+    if (draft.defaults == null && (!draft.modelDefaultOffered || !draft.effortDefaultOffered)) {
         Footnote(tr("Codex can't take a running session back to its default model or effort."))
     }
     if (!modeless && draft.modes.isNotEmpty()) {
         SectionTitle(tr("Permission Mode"))
         Group {
-            for (mode in (if (draft.modeDefaultOffered) listOf(null) else emptyList()) + draft.modes) {
+            for (mode in (if (draft.modeDefaultListed) listOf(null) else emptyList()) + draft.modes) {
                 PickRow(
-                    mode?.let { Modes.name(it, draft.agent) } ?: tr("Default"), Modes.about(mode, draft.agent), draft.mode == mode,
+                    mode?.let { Modes.name(it, draft.agent) } ?: draft.defaultName, Modes.about(mode, draft.agent), draft.shownMode == mode,
                     modeIcon(mode, draft.agent), enabled,
                 ) { onChange(draft.copy(mode = mode)) }
             }
@@ -430,19 +437,27 @@ fun SettingsFields(draft: SettingsDraft, modeless: Boolean = false, enabled: Boo
 fun SessionSettingsSheet(host: HostConnection, session: SessionModel, onDismiss: () -> Unit) {
     val agent = session.summary.agent
     val current = session.summary.settings
-    var draft by remember { mutableStateOf(SettingsDraft.of(agent, current, current, host.models[agent].orEmpty(), host.modes[agent])) }
+    val runs = session.summary.runs
+    val cwd = session.summary.cwd
+    var edited by remember {
+        mutableStateOf(SettingsDraft.of(agent, current, current, host.models[agent].orEmpty(), host.modes[agent]).copy(runs = runs))
+    }
+    val draft = edited.use(host, cwd)
     var before by remember { mutableStateOf(current) }
     var sending by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val blocked = session.settingsBlocked(host)
     LaunchedEffect(host.online) { if (host.online) host.loadModels(agent) }
+    // What it runs with when nothing is chosen.
+    LaunchedEffect(host.online) { host.loadDefaults(agent, cwd) }
     LaunchedEffect(host.models[agent], host.modes[agent]) {
-        draft = draft.use(host.models[agent] ?: draft.catalog).copy(listedModes = host.modes[agent] ?: draft.listedModes)
+        edited = edited.use(host.models[agent] ?: edited.catalog).copy(listedModes = host.modes[agent] ?: edited.listedModes)
     }
     LaunchedEffect(current) {
-        if (current != before) draft = draft.follow(current, before)
+        if (current != before) edited = edited.use(host, cwd).follow(current, before)
         before = current
     }
+    LaunchedEffect(runs) { edited = edited.copy(runs = runs) }
 
     fun apply() {
         val settings = draft.settings ?: return
@@ -479,7 +494,7 @@ fun SessionSettingsSheet(host: HostConnection, session: SessionModel, onDismiss:
                     else -> tr("Claude Code restarts to take new settings; the conversation goes on.")
                 },
             )
-            SettingsFields(draft, true, !sending) { draft = it }
+            SettingsFields(draft, true, !sending) { edited = it }
         }
     }
     error?.let { Told(tr("Couldn't change the settings"), it) { error = null } }
@@ -492,7 +507,8 @@ fun SessionSettingsSheet(host: HostConnection, session: SessionModel, onDismiss:
 fun ResumeSheet(host: HostConnection, session: SessionModel, launched: (String) -> Unit, onDismiss: () -> Unit) {
     val preferences = LocalShell.current.preferences
     val s = session.summary
-    var draft by remember { mutableStateOf(SettingsDraft.of(s.agent, s.settings, null, host.models[s.agent].orEmpty(), host.modes[s.agent])) }
+    var edited by remember { mutableStateOf(session.resumeSettings(host)) }
+    val draft = edited.use(host, s.cwd)
     var sending by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var asking by remember { mutableStateOf<AtMac?>(null) }
@@ -511,15 +527,16 @@ fun ResumeSheet(host: HostConnection, session: SessionModel, launched: (String) 
         // Again for as long as something at the Mac has it: it may be done, or closed.
         if (id != null && s.agent in host.resumes) hold.follow(id) { host.history(s.agent, s.cwd, it) }
     }
+    LaunchedEffect(host.online) { host.loadDefaults(s.agent, s.cwd) }
     LaunchedEffect(host.models[s.agent], host.modes[s.agent]) {
-        draft = draft.use(host.models[s.agent] ?: draft.catalog).copy(listedModes = host.modes[s.agent] ?: draft.listedModes)
+        edited = edited.use(host.models[s.agent] ?: edited.catalog).copy(listedModes = host.modes[s.agent] ?: edited.listedModes)
     }
 
     fun start(takeOver: TakeOver?) {
         val settings = if (keepsSettings) s.settings else draft.settings ?: return
         val request = session.resumeRequest(settings, takeOver, read = opened?.read == true) ?: return
         if (sending) return
-        if (!keepsSettings) preferences.remember(settings, request.agent)
+        if (!keepsSettings) preferences.remember(host.own(settings, request.agent, request.candidate.path), request.agent)
         sending = true
         main.launch {
             try {
@@ -578,7 +595,7 @@ fun ResumeSheet(host: HostConnection, session: SessionModel, launched: (String) 
                 Group { Fact(tr("Model and Permissions"), SettingsDraft.summary(s.settings, s.agent, host.models[s.agent].orEmpty())) }
                 Footnote(tr("Claude Code goes on with the settings this session last ran with."))
             } else {
-                SettingsFields(draft, enabled = !sending) { draft = it }
+                SettingsFields(draft, enabled = !sending) { edited = it }
             }
         }
     }

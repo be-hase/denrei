@@ -195,6 +195,10 @@ class Random:
                              "since": T, "copy": self.maybe()}
         if self.maybe(0.05):
             launch["archived"] = True
+        for of in (launch, launch.setdefault("settings", {})):
+            for key, values in (("model", ("large", "claude-opus-5-5", "opus")), ("effort", ("low", "high")), ("mode", ("manual", "plan", "auto"))):
+                if self.maybe(0.3):
+                    of[key] = self.pick(*values)
         out = {"id": s, "agent": agent, "cwd": self.pick("/src/shop", "/src/shop/.claude/worktrees/odd-name", "/Users/me/.codex/worktrees/k3/shop"),
                "surface": self.pick("launched", "launched", "launched", "terminal"), "rc": self.maybe(0.95), "status": "active",
                "turn": self.pick("idle", "running", "running", "awaiting_approval", "stopping"), "queue": self.pick(0, 0, 1, 2), "launch": launch}

@@ -80,7 +80,9 @@ class LaunchForm(private val host: HostConnection, private val preferences: Pref
         get() {
             val draft = settings[agent] ?: SettingsDraft.of(agent, preferences.launchSettings(agent))
             // The catalog may have come since.
-            return draft.use(host.models[agent] ?: draft.catalog).copy(listedModes = host.modes[agent] ?: draft.listedModes)
+            return draft.use(host.models[agent] ?: draft.catalog).use(host, selected?.path)
+                // What a past conversation last ran with isn't known here.
+                .copy(listedModes = host.modes[agent] ?: draft.listedModes, continues = picked != null)
         }
         set(value) {
             settings[agent] = value
@@ -260,7 +262,7 @@ class LaunchForm(private val host: HostConnection, private val preferences: Pref
         if (!resent) launches.sentForm(command)
         // Kept until the Mac answers, also if the sheet closes or the app ends meanwhile.
         launches.keepUnanswered(attempt)
-        preferences.remember(request.settings, request.agent)
+        preferences.remember(host.own(request.settings, request.agent, request.candidate.path), request.agent)
         launching = true
         main.launch(start = CoroutineStart.UNDISPATCHED) {
             var handed = false

@@ -72,8 +72,8 @@ class TextTest {
 
     @Test
     fun `the chip shows the model that replies when none is set`() {
-        assertEquals("Default" to null, modelLabel(LaunchSettings(), null, false, Agent.CLAUDE, emptyList()))
-        val (name, effort) = modelLabel(LaunchSettings(model = "opus"), null, false, Agent.CLAUDE, emptyList())
+        assertEquals("Default" to null, modelLabel(LaunchSettings(), null, null, false, Agent.CLAUDE, emptyList()))
+        val (name, effort) = modelLabel(LaunchSettings(model = "opus"), null, null, false, Agent.CLAUDE, emptyList())
         assertEquals("opus", name)
         assertNull(effort)
     }

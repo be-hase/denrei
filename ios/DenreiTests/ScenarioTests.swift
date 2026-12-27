@@ -77,6 +77,8 @@ final class ScenarioRun {
     private var opened: String?
     /// The list its screen last loaded.
     private var listing: (form: NewSessionForm, generation: Int)?
+    /// The settings of a session, or of its resumption, while they are open.
+    private var settings: (session: SessionModel, draft: SettingsDraft)?
     /// Something was asked: what comes of a step comes a little later.
     private var asks = false
     /// How long the steps took, without reading what is shown.
@@ -99,6 +101,7 @@ final class ScenarioRun {
             taken += try ContinuousClock().measure { try take(step) }
             await settle()
             await loadForm()
+            followSettings()
             guard (n + 1) % every == 0 || n == steps.count - 1 else { continue }
             out.append(.object(changes()))
         }
@@ -163,6 +166,19 @@ final class ScenarioRun {
             Task { await form.load(more: false) }
             await settle()
         }
+    }
+
+    /// The sheet of a session's settings takes what changes meanwhile.
+    private func followSettings() {
+        guard var (session, draft) = settings else { return }
+        draft.use(host.models[draft.agent] ?? draft.catalog)
+        draft.listedModes = host.permissionModes[draft.agent] ?? draft.listedModes
+        draft.use(defaultsOf: host, path: session.summary.cwd)
+        if let current = draft.current {
+            if session.summary.launchSettings != current { draft.follow(session.summary.launchSettings, from: current) }
+            draft.runs = session.summary.launchRuns
+        }
+        settings = (session, draft)
     }
 
     /// Runs `ask`, and keeps what came of it as `name`.
@@ -323,6 +339,23 @@ final class ScenarioRun {
                     "cannot_resume": self.flag(host.cannotResume(agent)),
                 ])
             }
+        case "load_defaults":
+            let agent = Agent(rawValue: try need("agent")), path = o["path"].flatMap { if case .string(let p) = $0 { p } else { nil } }
+            ask(try need("as")) { [host, self] in
+                await host.loadDefaults(agent, path: path)
+                return host.defaults(agent, path: path).map { self.object(["model": self.text($0.model), "effort": self.text($0.effort), "mode": self.text($0.mode)]) }
+            }
+        case "settings_open":
+            // Model and Effort, or with `on` what Resume begins with.
+            let model = try session(), now = model.summary.launchSettings
+            if case .bool(true)? = o["on"] {
+                settings = (model, model.resumeSettings(in: host))
+            } else {
+                settings = (model, SettingsDraft(agent: model.summary.agent, settings: now, current: now, catalog: host.models[model.summary.agent] ?? [],
+                                                 modes: host.permissionModes[model.summary.agent]))
+            }
+        case "settings_pick": if settings != nil { pick(Fields(o: o), in: &settings!.draft) }
+        case "settings_close": settings = nil
         case "side_send":
             let model = try session(), text = try need("text")
             asks = true
@@ -406,12 +439,7 @@ final class ScenarioRun {
         case "form_write": form.prompt = try f.need("text")
         case "form_settings":
             var draft = form.draft
-            if let model = f.text("model") {
-                draft.pick(draft.models(older: false).contains(model) ? .named(model) : .other)
-                if draft.model == .other { draft.otherModel = model }
-            }
-            if let effort = f.text("effort") { draft.effort = effort }
-            if let mode = f.text("mode") { draft.mode = mode }
+            pick(f, in: &draft)
             form.draft = draft
         case "form_history": Task { await form.loadHistory(more: f.on("on")) }
         case "form_conversation": form.conversation.pick(form.conversation.list.conversations.first { $0.id == f.text("id") })
@@ -429,16 +457,41 @@ final class ScenarioRun {
         }
     }
 
+    private func pick(_ f: Fields, in draft: inout SettingsDraft) {
+        if let model = f.text("model") {
+            draft.pick(draft.models.contains(model) ? .named(model) : .other)
+            if draft.model == .other { draft.otherModel = model }
+        }
+        // Tapped where it is shown already, nothing changes.
+        if let effort = f.text("effort"), effort != draft.shownEffort { draft.effort = effort }
+        if let mode = f.text("mode") { draft.mode = mode }
+    }
+
+    /// The pickers: what they show, and what is sent of it.
+    private func seen(_ d: SettingsDraft) -> [String: JSONValue?] {
+        let shown: String? = switch d.shownModel {
+        case .standard: nil
+        case .named(let name): d.modelName(name)
+        case .other: "Other: " + d.otherModel
+        }
+        return [
+            "model": text(d.settings?.model), "effort": text(d.settings?.effort), "mode": text(d.settings?.mode), "settings_wrong": flag(d.settings == nil),
+            "models": list((d.models(older: false) + d.models(older: true).map { "earlier " + $0 }).map(JSONValue.string)),
+            "efforts": list(d.efforts.map { .string(d.effortLabel($0)) }), "modes": list(d.modes.map(JSONValue.string)),
+            "shown_model": text(shown), "shown_effort": text(d.shownEffort), "shown_mode": text(d.shownMode),
+            "default": list([d.modelDefaultListed ? "model" : nil, d.effortDefaultListed ? "effort" : nil, d.modeDefaultListed ? "mode" : nil].compactMap { $0 }.map(JSONValue.string)),
+            "settings": .string(d.summary), "changed": flag(d.current != nil && d.changed),
+        ]
+    }
+
     private func seen(_ form: NewSessionForm) -> [String: JSONValue?] {
         let conversation = form.conversation
-        return [
+        return seen(form.draft).merging([
             "agent": .string(form.agent.rawValue), "query": form.query.isEmpty ? nil : .string(form.query),
             "directories": list(form.candidates.map { .string($0.path + ($0.git ? " git" : "")) }), "more": flag(form.cursor != nil),
             "loading": flag(form.loading), "load_error": text(form.loadError), "reloaded": text(form.reloaded),
             "picked": text(form.selected?.path), "worktree": flag(form.worktree), "prompt": form.prompt.isEmpty ? nil : .string(form.prompt),
-            "images": list(form.images.chips.map { .string($0.uploadedID ?? "new") }), "model": text(form.draft.settings?.model),
-            "effort": text(form.draft.settings?.effort), "mode": text(form.draft.settings?.mode), "settings_wrong": flag(form.draft.settings == nil),
-            "efforts": list(form.draft.efforts.map(JSONValue.string)), "modes": list(form.draft.modes.map(JSONValue.string)),
+            "images": list(form.images.chips.map { .string($0.uploadedID ?? "new") }),
             "shows_conversations": flag(form.showsHistory),
             "conversations": list(conversation.list.conversations.map { c in
                 object(["id": .string(c.id), "title": text(c.title), "updated": c.updated.map(said), "available": flag(c.available),
@@ -449,7 +502,7 @@ final class ScenarioRun {
             "conversation_title": text(conversation.picked?.title), "written": flag(form.written), "reads": flag(form.reads),
             "ready": flag(form.ready), "locked": flag(form.locked), "editing": flag(form.editing), "launching": flag(form.launching),
             "asks": form.asking.map { .string(AtMac.label($0)) }, "alert": text(form.alerted?.text),
-        ]
+        ]) { $1 }
     }
 
     private func tasks(of model: SessionModel) -> BackgroundTasks {
@@ -540,6 +593,7 @@ final class ScenarioRun {
         out["offline"] = flag(host.state != .online)
         out["sent"] = list(sent)
         for (key, value) in form.map(seen) ?? [:] { out["form " + key] = value }
+        for (key, value) in settings.map({ seen($0.draft) }) ?? [:] { out["settings " + key] = value }
         out["opened"] = text(opened)
         out["unanswered"] = host.unansweredLaunch.map { u in
             object(["command": .string(said(u.commandID)), "agent": .string(u.request.agent.rawValue), "path": .string(u.request.candidate.path),
@@ -577,6 +631,13 @@ final class ScenarioRun {
         o["status"] = .string(m.summary.status.rawValue)
         o["turn"] = .string(m.summary.turn.rawValue)
         o["rc"] = flag(m.summary.rc)
+        if m.hasSettings {
+            let s = m.summary
+            let chip = Composer.modelLabel(settings: s.launchSettings, replying: s.launchModel, effort: s.launchRuns.effort, atMac: s.launchHeld == "mac",
+                                           agent: s.agent, catalog: host.models[s.agent] ?? [])
+            o["chip"] = .string([chip.name, chip.effort].compactMap { $0 }.joined(separator: " "))
+            o["mode"] = text(s.launchSettings.mode ?? s.launchRuns.mode)
+        }
         o["activity"] = text(m.activity?.text)
         o["activity_spoken"] = text(m.activity?.spoken)
         o["activity_since"] = m.activitySince.map(said)

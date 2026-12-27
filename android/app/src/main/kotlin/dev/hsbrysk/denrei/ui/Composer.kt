@@ -326,7 +326,7 @@ fun Composer(state: ComposerState, room: Dp, openSettings: () -> Unit, openModes
                     val s = session.summary
                     if (session.hasSettings) {
                         if (Modes.offered(state.agent, host.modes[state.agent]).isNotEmpty()) {
-                            ModeButton(state.agent, s.settings.mode, !s.restarting, openModes)
+                            ModeButton(state.agent, s.settings.mode ?: s.runs.mode, !s.restarting, openModes)
                         }
                         Box(Modifier.weight(1f)) { ModelChip(state, Modifier, openSettings) }
                     } else {
@@ -401,7 +401,7 @@ private fun Action(state: ComposerState, stop: () -> Unit) {
 @Composable
 private fun ModelChip(state: ComposerState, modifier: Modifier, onClick: () -> Unit) {
     val s = state.session.summary
-    val (name, effort) = modelLabel(s.settings, s.model, s.held == "mac", s.agent, state.host.models[s.agent].orEmpty())
+    val (name, effort) = modelLabel(s.settings, s.model, s.runs.effort, s.held == "mac", s.agent, state.host.models[s.agent].orEmpty())
     val spoken = tr("AI Model") + ", " + if (effort != null) tr("%@, effort %@", name, effort) else name
     Row(
         modifier.clickable(!s.restarting, onClick = onClick).heightIn(min = 44.dp).padding(horizontal = 6.dp)
@@ -418,13 +418,15 @@ private fun ModelChip(state: ComposerState, modifier: Modifier, onClick: () -> U
 
 /**
  * The model and its effort, for the chip: the one set, by its catalog name; or with none set, or
- * while the conversation is open at the Mac, which has settings of its own, the model that replies
- * ([replying]). An alias set (`opus`) shows as the model it stands for. Codex with none set runs
- * its catalog's default or first.
+ * while the conversation is open at the Mac, which has settings of its own, the model it runs with
+ * ([replying]). An alias set (`opus`) shows as the model it stands for. Codex with none set, on a Mac
+ * that doesn't say, runs its catalog's default or first. The effort is the one set, the one it runs
+ * with ([running]), or the model's default one when known.
  */
 internal fun modelLabel(
     settings: LaunchSettings,
     replying: String?,
+    running: String?,
     atMac: Boolean,
     agent: String,
     catalog: List<AgentModel>,
@@ -436,9 +438,9 @@ internal fun modelLabel(
         else -> null
     }
     val alias = entry == null && model != null && replying?.contains(model) == true
-    if (replying != null && (atMac || model == null && agent == Agent.CLAUDE || alias)) {
+    if (replying != null && (atMac || model == null || alias)) {
         // Its effort at the Mac isn't known.
-        return AgentModel.nameOfReplying(replying, catalog) to settings.effort?.takeIf { !atMac }?.let(::effortName)
+        return AgentModel.nameOfReplying(replying, catalog) to (settings.effort ?: running)?.takeIf { !atMac }?.let(::effortName)
     }
-    return (entry?.name ?: model ?: tr("Default")) to (settings.effort ?: entry?.defaultEffort)?.let(::effortName)
+    return (entry?.name ?: model ?: tr("Default")) to (settings.effort ?: running ?: entry?.defaultEffort)?.let(::effortName)
 }

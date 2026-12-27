@@ -80,14 +80,18 @@ fun ModeButton(agent: String, mode: String?, enabled: Boolean, onClick: () -> Un
 @Composable
 fun ModeSheet(host: HostConnection, session: SessionModel, onDismiss: () -> Unit, apply: suspend (String?) -> Unit) {
     val agent = session.summary.agent
-    val current = session.summary.settings.mode
+    // The one chosen, or the one it runs in with none.
+    val current = session.summary.settings.mode ?: session.summary.runs.mode
     val offered = Modes.offered(agent, host.modes[agent])
-    val modes = (if (Modes.defaultOffered(agent, current, true)) listOf(null) else emptyList()) +
+    // Default only where the Mac doesn't say which one it is.
+    val unsaid = current == null || host.defaults(agent)?.mode == null && !host.awaitsDefaults(agent)
+    val modes = (if (unsaid && Modes.defaultOffered(agent, current, true)) listOf(null) else emptyList()) +
         if (current == null || current in offered) offered else offered + current
     val blocked = session.settingsBlocked(host)
     var applying by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(host.online) { if (host.online && agent !in host.models) host.loadModels(agent) }
+    LaunchedEffect(host.online) { if (host.awaitsDefaults(agent)) host.loadDefaults(agent) }
 
     fun pick(mode: String?) {
         if (mode == current) return onDismiss()

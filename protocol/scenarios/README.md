@@ -20,6 +20,7 @@ A step with `do` is something the user, or the app for them, does in session `s`
 | `command`, `command_runs`, `command_taken`, `command_failed` | A command the Mac runs: sent `as` a name, its row shown, taken, or failed (with `on`, refused) |
 | `commands`, `commands_failed`, `settings_answered`, `conversation_title` | Answers of the Mac to what the app asked |
 | `side_…` | The side chat: its sheet shown (`on`) or not, a question asked `as` a name, and so on |
+| `settings_open`, `settings_pick`, `settings_close` | The model and effort of `s`, or with `on` what Resume begins with: opened, `model`, `effort` or `mode` picked, and closed |
 | `launch_taken`, `failure_seen`, `dismiss` | The Mac took a launch (`on`: one sent again), its failure was seen, a notice dismissed |
 
 Some steps ask the Mac something, as the app does. What came of it is `answer` and the name in `as`: what the app has then, `done`, or what the user is told when it `failed`.
@@ -27,7 +28,7 @@ Some steps ask the Mac something, as the app does. What came of it is `answer` a
 | `do` | What |
 | --- | --- |
 | `tell` | What a tap in session `s` sends: the command `op`, with what it takes |
-| `load_commands`, `load_models`, `launch` | The slash commands of `s`, what `agent` takes, and a launch in `path` |
+| `load_commands`, `load_models`, `load_defaults`, `launch` | The slash commands of `s`, what `agent` takes, what it runs with in `path` when nothing is chosen, and a launch in `path` |
 | `side_send`, `side_stop`, `side_end` | A question in the side chat, given up, and the side chat ended |
 | `tasks`, `task_output`, `task_log` | The background tasks of `s`, what task `id` wrote, and a subagent's log (`on`: what comes before) |
 | `tasks_stop`, `task_cancel` | Those in `ids` stopped (without it, what Stop All ends), and schedule `id` cancelled |
@@ -61,4 +62,4 @@ What the iPhone's app does is what is expected, so `scripts/scenarios.py record`
 
 ## What they don't cover
 
-How it looks on the screen (`scripts/screens.py` draws that, from the same scenarios), images being uploaded, how a connection is made, and voice. Nor do they load what the agent runs with on the Mac (`launch.defaults`), which only the iPhone's app asks for. Closed by the lock, New Session keeps its list and the directory picked on Android, while the iPhone's has them picked again: no scenario goes there.
+How it looks on the screen (`scripts/screens.py` draws that, from the same scenarios), images being uploaded, how a connection is made, and voice. Closed by the lock, New Session keeps its list and the directory picked on Android, while the iPhone's has them picked again: no scenario goes there.
