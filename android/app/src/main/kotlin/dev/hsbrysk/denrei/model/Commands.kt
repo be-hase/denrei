@@ -12,6 +12,8 @@ data class PromptCommand(val name: String, val args: String = "") {
     fun text(agent: String): String = listOf((if (agent == Agent.CODEX) "$" else "/") + name, args.trim())
         .filter { it.isNotEmpty() }.joinToString(" ")
 
+    val json get() = jsonOf("name" to name, "args" to args)
+
     companion object {
         fun of(o: JsonObject?): PromptCommand? = o?.some("name")?.let { PromptCommand(it, o.str("args").orEmpty()) }
     }

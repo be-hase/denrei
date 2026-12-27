@@ -10,8 +10,11 @@ rust-version.workspace = true
 [features]
 # denrei-rtc's own feature, for end-to-end tests on one machine. Never in a release build.
 e2e-unsignaled-classes = ["denrei-rtc/e2e-unsignaled-classes"]
+# The face to the Android app on this machine too, for the app's unit tests.
+jni = ["dep:jni"]
 
 [dependencies]
+denrei-app.workspace = true
 denrei-proto.workspace = true
 denrei-rtc.workspace = true
 futures-util.workspace = true
@@ -27,6 +30,9 @@ url.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.22"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+jni = { version = "0.22", optional = true }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import dev.hsbrysk.denrei.core.SessionCore
 import dev.hsbrysk.denrei.tr
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -14,6 +15,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
 /**
@@ -80,8 +82,7 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
 
     /** A command meant for one connection's Mac isn't sent on another. */
     private var welcomes = 0
-    private var sideChat = false
-    private var promptCancel = false
+    private val sessionCore = SessionCore()
 
     val sessions = mutableStateMapOf<String, SessionModel>()
 
@@ -95,9 +96,6 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
     /** The agents whose conversations the Mac resumes. */
     var resumes by mutableStateOf(setOf<String>())
         private set
-
-    /** The titles of past conversations, by the id of the session each would be. */
-    private val titles = mutableMapOf<String, String>()
 
     /** The New Session form, kept while the lock closes it. */
     var form: Any? = null
@@ -123,13 +121,19 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
 
     val needsAttention get() = sessions.values.count { it.summary.section == Section.NEEDS_YOU }
 
-    private fun newSession(summary: SessionSummary) = SessionModel(summary, this).also {
-        it.side.offered = sideChat
-        it.cancelsPrompts = promptCancel
-        val title = titles.remove(summary.id)
-        // Of one the user named, it may be that name.
-        if (summary.label.isNullOrEmpty()) it.conversationTitle = title
-        sessions[summary.id] = it
+    /** Has the core do [what] in [session], and shows what changed. Its answer. */
+    fun did(session: String, what: String, vararg fields: Pair<String, Any?>): JsonElement? = take(sessionCore.did(session, what, *fields))
+
+    /** Shows what changed, of a session new here too; the answer that came with it. */
+    private fun take(said: JsonObject?): JsonElement? {
+        for (change in said?.objects("changes").orEmpty()) {
+            val id = change.str("s") ?: continue
+            val session = sessions[id] ?: SessionModel(change.obj("set")?.obj("summary")?.let(SessionSummary::of) ?: continue, this).also { sessions[id] = it }
+            val open = !session.summary.closed
+            session.take(change)
+            if (open && session.summary.closed) closed(session)
+        }
+        return said?.get("answer")
     }
 
     /** A session that closed: the images it showed leave this device's cache. */
@@ -157,12 +161,15 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
         }
     }
 
-    fun message(message: ServerMessage) = when (message) {
-        is ServerMessage.Welcomed -> welcomed(message.welcome)
-        is ServerMessage.CaughtUp -> nowCaughtUp()
-        is ServerMessage.Happened -> happened(message.event)
-        is ServerMessage.Answered -> answered(message.result)
-        is ServerMessage.SidePartial -> sessions[message.s]?.side?.apply(message) ?: Unit
+    /** [json]: the message as it came, for the core. */
+    fun message(message: ServerMessage, json: String) {
+        when (message) {
+            is ServerMessage.Welcomed -> welcomed(message.welcome, json)
+            is ServerMessage.CaughtUp -> nowCaughtUp(json)
+            is ServerMessage.Happened -> happened(message.event, json)
+            is ServerMessage.Answered -> answered(message.result)
+            is ServerMessage.SidePartial -> take(sessionCore.said(json))
+        }
     }
 
     private fun changed(o: JsonObject) {
@@ -247,7 +254,7 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
         }
     }
 
-    private fun welcomed(w: Welcome) {
+    private fun welcomed(w: Welcome, json: String) {
         // A new channel: the results still to come on the last one are lost with it.
         failPending(ConnectionFailed("disconnected"))
         welcomes += 1
@@ -256,29 +263,13 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
         outdatedByMac = false
         replaying = true
         name = w.name
-        sideChat = w.sideChat
-        promptCancel = w.promptCancel
-        sessions.values.forEach {
-            it.side.offered = sideChat
-            it.cancelsPrompts = promptCancel
-        }
-        // A session may have been named, and its name cleared, meanwhile.
-        titles.clear()
-        for (s in w.sessions) (sessions[s.id] ?: newSession(s)).welcomed(s)
-        // The Mac lists open sessions only: one missing has closed meanwhile.
-        val listed = w.sessions.map { it.id }.toSet()
-        for (session in sessions.values.filter { it.id !in listed }) {
-            val open = !session.summary.closed
-            session.markClosed()
-            if (open) closed(session)
-        }
-        w.gaps.forEach { (session, reason) -> sessions[session]?.gap(reason) }
+        take(sessionCore.said(json))
         launching.welcomed(w)
     }
 
-    private fun nowCaughtUp() {
+    private fun nowCaughtUp(json: String) {
         replaying = false
-        sessions.values.forEach { it.caughtUp() }
+        take(sessionCore.said(json))
         launching.caughtUp()
         goOn()
     }
@@ -290,9 +281,10 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
         ready()
     }
 
-    private fun happened(e: Event) {
+    private fun happened(e: Event, json: String) {
+        val body = e.body
         if (e.s.isEmpty()) {
-            when (val body = e.body) {
+            when (body) {
                 is Event.LaunchUpdated -> launching.updated(body.launch)
                 is Event.Notice -> launching.notice(body, e.seq, e.at)
                 else -> {}
@@ -300,20 +292,17 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
             return
         }
         // Before: a session new here that needs you changes that too.
-        val needed = sessions[e.s]?.let { it.summary.section == Section.NEEDS_YOU }
-        val body = e.body
-        if (body is Event.SessionUpdated && e.s !in sessions) {
-            // Replayed, so not in the welcome's list: it has closed.
-            newSession(body.summary).let { if (replaying) it.markClosed() }
-            launching.giveDrafts()
-        }
+        val before = sessions[e.s]
+        val needed = before?.let { it.summary.section == Section.NEEDS_YOU }
         if (body is Event.Notice) launching.notice(body.code, body.launch)
+        if (before != null && body is Event.PromptStateChanged && body.state in setOf("discarded", "rejected")) {
+            launching.undelivered(before, body.commandId)
+        }
+        val known = sessions.size
+        take(sessionCore.said(json, before?.images?.chips.orEmpty().map { it.id to it.uploadedId }))
+        if (sessions.size != known) launching.giveDrafts()
         val session = sessions[e.s] ?: return
-        val open = !session.summary.closed
-        if (body is Event.PromptStateChanged && body.state in setOf("discarded", "rejected")) launching.undelivered(session, body.commandId)
-        session.apply(e, !replaying)
         if (!replaying && (session.summary.section == Section.NEEDS_YOU) != needed) needsYouChanged()
-        if (open && session.summary.closed) closed(session)
     }
 
     // Commands
@@ -428,14 +417,7 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
         val data = send(Op.launchHistory(agent, path, cursor)).data
         val page = Page(data?.objects("conversations").orEmpty().mapNotNull(PastConversation::of), data?.some("cursor"))
         // For the sessions of these conversations that have no title of their own.
-        for (c in page.items) {
-            val session = sessions["$agent:${c.id}"]
-            if (session == null) {
-                if (c.title != null) titles["$agent:${c.id}"] = c.title
-            } else if (session.summary.label.isNullOrEmpty()) {
-                session.conversationTitle = c.title
-            }
-        }
+        for (c in page.items) did("$agent:${c.id}", "listed", "title" to c.title)
         return page
     }
 

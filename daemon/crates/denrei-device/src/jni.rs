@@ -1,8 +1,9 @@
 //! The library's face to the Android app: `dev.hsbrysk.denrei.core.Native`
 //! (android/app/src/main/kotlin/…/core/Native.kt). Text crosses as UTF-8 bytes.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
+use denrei_app::Host;
 use denrei_proto::AppInfo;
 use denrei_proto::ProtoError;
 use denrei_proto::ids::{Signer, parse_pub, unb64};
@@ -231,6 +232,64 @@ pub extern "system" fn Java_dev_hsbrysk_denrei_core_Native_call<'a>(
         let answer = device.call(&env.convert_byte_array(&command)?);
         let answer = answer.map_err(failure)?;
         Ok(env.byte_array_from_slice(answer.to_string().as_bytes())?)
+    })
+    .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+}
+
+/// `Native.open()`: the sessions of one Mac, until `close`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_hsbrysk_denrei_core_Native_open(
+    _env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+) -> jlong {
+    Box::into_raw(Box::<Mutex<Host>>::default()) as jlong
+}
+
+/// `Native.close(host)`: they go, once nothing uses them any more.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_hsbrysk_denrei_core_Native_close(
+    _env: EnvUnowned<'_>,
+    _class: JClass<'_>,
+    host: jlong,
+) {
+    // SAFETY: `open` made it, and the app closes it once, after its last call.
+    drop(unsafe { Box::from_raw(host as *mut Mutex<Host>) });
+}
+
+/// `Native.tell(host, call)`: something the Mac said or the user did (`Host::call`), and what
+/// changed with it.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_hsbrysk_denrei_core_Native_tell<'a>(
+    mut env: EnvUnowned<'a>,
+    _class: JClass<'a>,
+    host: jlong,
+    call: JByteArray<'a>,
+) -> JByteArray<'a> {
+    env.with_env(|env| -> Result<_, Failure> {
+        // SAFETY: `open` made it, and the app closes it after its last call.
+        let host = unsafe { &*(host as *const Mutex<Host>) };
+        let call = env.convert_byte_array(&call)?;
+        let answer = host
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .call(std::str::from_utf8(&call).map_err(failure)?)
+            .map_err(failure)?;
+        Ok(env.byte_array_from_slice(&answer)?)
+    })
+    .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+}
+
+/// `Native.text(detail)`: what a text of the Mac's says to the user (`denrei_app::text`).
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_hsbrysk_denrei_core_Native_text<'a>(
+    mut env: EnvUnowned<'a>,
+    _class: JClass<'a>,
+    detail: JByteArray<'a>,
+) -> JByteArray<'a> {
+    env.with_env(|env| -> Result<_, Failure> {
+        let detail = env.convert_byte_array(&detail)?;
+        let text = denrei_app::text(&detail).map_err(failure)?;
+        Ok(env.byte_array_from_slice(&text)?)
     })
     .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
 }

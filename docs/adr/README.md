@@ -34,5 +34,6 @@ Each record states a decision, its context and its consequences, with the date i
 | [0028](0028-going-on-in-a-copy.md) | Going on in a copy of a Codex conversation another app has open | Accepted, added to by [0029](0029-giving-codex-back-to-the-app.md) |
 | [0029](0029-giving-codex-back-to-the-app.md) | Giving a Codex conversation back to the ChatGPT app | Accepted |
 | [0030](0030-default-is-the-terminals-mode.md) | With no permission mode chosen, Claude Code runs in the terminal's | Accepted |
-| [0031](0031-an-android-app-on-a-rust-core.md) | A native Android app, on a device core in Rust | Accepted |
+| [0031](0031-an-android-app-on-a-rust-core.md) | A native Android app, on a device core in Rust | Accepted, amended by [0033](0033-one-app-core-in-rust.md) |
 | [0032](0032-opening-what-a-reply-names.md) | Opening the pages and images that a reply names | Accepted |
+| [0033](0033-one-app-core-in-rust.md) | What the apps make of the Mac's messages is one core in Rust | Accepted |

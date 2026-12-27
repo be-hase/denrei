@@ -36,7 +36,7 @@ Claude Code and Codex both have official remote control features. Some environme
 | The daemon (`denrei`, Rust) | Runs the sessions you start or resume from the phone: Claude Code as a process of its own, Codex as a thread on your own Codex app-server. Passes on your instructions and your answers to approvals, and keeps each session's event log for the phone |
 | Denrei for Mac | A menu bar app that runs the daemon, and shows pairing and status |
 | The Denrei iOS app | Pairs with the Mac by QR code, shows the sessions and their approvals, and connects to the Macs you keep connected whenever it is open |
-| The Denrei Android app | The same on Android, with the device side of the protocol from the Rust workspace |
+| The Denrei Android app | The same on Android, with the device side of the protocol and the sessions from the Rust workspace |
 | The gateway | A small Cloudflare Worker that the daemon keeps a connection to. It relays the sealed requests that let the two sides find each other over the internet, and stores nothing |
 
 The daemon and the app talk over an end-to-end encrypted channel, directly: over TCP on the same network (your iPhone's Personal Hotspot or a shared Wi-Fi), or over a WebRTC data channel across the internet when the networks allow it, set up through the gateway's relay. The agents run on your Mac, with your own settings and sign-in.
@@ -101,7 +101,7 @@ Then restart the sessions that run ([08-setup-and-operations](docs/spec/08-setup
 | [docs/spec/](docs/spec/00-overview.md) | Design specification |
 | [docs/adr/](docs/adr/README.md) | Architecture decision records |
 | [docs/model/](docs/model/README.md) | Formal models: the session lifecycle and the record layer (Quint), the cryptographic protocol (ProVerif), and bounded proofs of the parsers (Kani) |
-| [daemon/](daemon/) | Rust workspace: the `denrei` binary (daemon and CLI), the daemon library `denrei-daemon`, the protocol crate `denrei-proto`, and `denrei-rtc`, the internet path that the iOS app links too, and `denrei-device`, the device side for the Android app |
+| [daemon/](daemon/) | Rust workspace: the `denrei` binary (daemon and CLI), the daemon library `denrei-daemon`, the protocol crate `denrei-proto`, `denrei-rtc`, the internet path that the iOS app links too, and `denrei-device` and `denrei-app`, the device side and the sessions for the Android app |
 | [mac/](mac/README.md) | Denrei for Mac: the menu bar app that bundles and runs the daemon |
 | [ios/](ios/) | iOS app (`Denrei`) with its extensions, the protocol package [`DenreiKit`](ios/DenreiKit/README.md), and the [App Store record](ios/AppStore/README.md) |
 | [android/](android/README.md) | The Android app |

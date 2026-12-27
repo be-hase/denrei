@@ -40,11 +40,6 @@ object Decision {
     const val ALLOW = "allow"
     const val ALLOW_SESSION = "allow_session"
     const val DENY = "deny"
-
-    // How one was resolved only.
-    const val EXPIRED = "expired"
-    const val PC = "pc"
-    const val HANDED_BACK = "handed_back"
 }
 
 object Level {
@@ -518,9 +513,31 @@ data class ApprovalRequest(
     val waitUntil: Long,
     val displayable: Boolean,
     val digest: String?,
-    /** What is shown of it is all that was sent ([readsBack]). */
+    /** What is shown of it is all that was sent. */
     val exact: Boolean,
 ) {
+    companion object {
+        /** As the core gives it. */
+        fun of(o: JsonObject) = ApprovalRequest(
+            n = o.long("n") ?: 0,
+            tool = o.str("tool").orEmpty(),
+            summary = o.str("summary").orEmpty(),
+            input = o.asSent("input") ?: JsonNull,
+            sessionRules = o.asSent("session_rules"),
+            sessionRulesPartial = o.isOn("session_rules_partial"),
+            diff = o.str("diff"),
+            diffPartial = o.isOn("diff_partial"),
+            diffDetail = o.obj("diff_detail"),
+            command = o.str("command"),
+            cwd = o.str("cwd"),
+            options = o.strings("options"),
+            waitUntil = o.long("wait_until") ?: 0,
+            displayable = o.isOn("displayable"),
+            digest = o.str("digest"),
+            exact = o.isOn("exact"),
+        )
+    }
+
     /** It runs in a directory outside [project], by the parts of the paths as written. */
     fun runsOutside(project: String?): Boolean {
         if (cwd == null || project.isNullOrEmpty()) return false
@@ -540,145 +557,32 @@ data class ApprovalRequest(
     }
 }
 
-/** An entry of a session's log, or a host-wide one, with [s] empty. */
+/**
+ * An entry of a session's log, or a host-wide one, with [s] empty. What it says of a session is the
+ * core's to read; of the rest, the app needs these.
+ */
 data class Event(val s: String, val seq: Long, val at: Long, val body: Body) {
     sealed interface Body
 
-    data class SessionUpdated(val summary: SessionSummary) : Body
-
-    data class SessionConnected(val by: String) : Body
-
-    data class SessionDisconnected(val by: String, val reason: MacText) : Body
-
-    data class MessageUser(
-        val origin: String,
-        val commandId: String?,
-        val text: String,
-        val attachments: List<Attachment>,
-        val command: PromptCommand?,
-    ) : Body
-
-    data class MessageAssistant(val final: Boolean, val markdown: String, val files: List<NamedFile>) : Body
-
-    data class ToolStarted(
-        val id: String?,
-        val name: String,
-        val summary: String,
-        val input: JsonElement,
-        val diff: String?,
-        val diffDetail: JsonObject?,
-    ) : Body
-
-    data class ToolFinished(
-        val id: String?,
-        val ok: Boolean,
-        val excerpt: String?,
-        val image: Attachment?,
-        /** How it went isn't known. */
-        val lost: Boolean,
-    ) : Body
-
-    data class ApprovalRequested(val request: ApprovalRequest) : Body
-
-    data class ApprovalResolved(val n: Long, val decision: String) : Body
-
     data class LaunchUpdated(val launch: Launch) : Body
 
-    data class TurnUpdated(val state: String, val generation: Long) : Body
+    data class PromptStateChanged(val commandId: String, val state: String) : Body
 
-    data class PromptStateChanged(
-        val commandId: String,
-        val state: String,
-        val reason: MacText?,
-        val position: Int?,
-        /** What a queued instruction says, the first time. */
-        val queued: Queued?,
-    ) : Body
+    data class Notice(val level: String, val code: String, val text: MacText, val launch: String?) : Body
 
-    data class Queued(val text: String, val partial: Boolean, val images: Int, val command: PromptCommand?)
-
-    data class Notice(
-        val level: String,
-        val code: String,
-        val text: MacText,
-        val launch: String?,
-        val command: String?,
-    ) : Body
-
-    /** What a command the Mac ran said. [format] is null for Markdown, `diff`, or another for plain text. */
-    data class CommandOutput(
-        val commandId: String?,
-        val name: String,
-        val args: String?,
-        val text: String,
-        val format: String?,
-    ) : Body
-
-    data class SideUpdated(val update: SideUpdate) : Body
-
-    data object Unknown : Body
+    data object Other : Body
 
     companion object {
-        fun of(o: JsonObject, json: String): Event? {
-            val body = runCatching { body(o, json) }.getOrNull() ?: Unknown
-            return Event(o.str("s") ?: return null, o.long("seq") ?: return null, o.long("at") ?: 0, body)
-        }
+        fun of(o: JsonObject): Event? =
+            Event(o.str("s") ?: return null, o.long("seq") ?: return null, o.long("at") ?: 0, body(o) ?: Other)
 
-        private fun body(o: JsonObject, json: String): Body? = when (o.str("kind")) {
-            "session.updated" -> SessionSummary.of(o)?.let(::SessionUpdated)
-            "session.connected" -> SessionConnected(o.str("by").orEmpty())
-            "session.disconnected" ->
-                SessionDisconnected(o.str("by").orEmpty(), MacText.of(o, "reason") ?: MacText("", o.obj("detail")))
-            "message.user" -> MessageUser(
-                o.str("origin").orEmpty(), o.str("command_id"), o.str("text")!!,
-                o.objects("attachments").mapNotNull(Attachment::of), PromptCommand.of(o.obj("command")),
-            )
-            "message.assistant" -> MessageAssistant(
-                o.isOn("final"), o.str("markdown")!!, o.objects("files").mapNotNull(NamedFile::of),
-            )
-            "tool.started" -> ToolStarted(
-                o.str("tool_use_id"), o.str("name").orEmpty(), o.str("summary").orEmpty(), o["input"] ?: JsonNull,
-                o.str("diff"), o.obj("diff_detail"),
-            )
-            "tool.finished" -> ToolFinished(
-                o.str("tool_use_id"), o.isOn("ok"), o.str("excerpt"), Attachment.of(o.obj("image")), o.isOn("lost"),
-            )
-            "approval.requested" -> ApprovalRequested(
-                ApprovalRequest(
-                    n = o.long("n")!!,
-                    tool = o.str("tool").orEmpty(),
-                    summary = o.str("summary").orEmpty(),
-                    input = o["input"] ?: JsonNull,
-                    sessionRules = o["session_rules"]?.takeIf { it !is JsonNull },
-                    sessionRulesPartial = o.isOn("session_rules_partial"),
-                    diff = o.str("diff"),
-                    diffPartial = o.isOn("diff_partial"),
-                    diffDetail = o.obj("diff_detail"),
-                    command = o.str("command"),
-                    cwd = o.str("cwd"),
-                    options = o.strings("options"),
-                    waitUntil = o.long("wait_until") ?: 0,
-                    displayable = o.isOn("displayable"),
-                    digest = o.str("digest"),
-                    exact = readsBack(json),
-                ),
-            )
-            "approval.resolved" -> ApprovalResolved(o.long("n")!!, o.str("decision").orEmpty())
+        private fun body(o: JsonObject): Body? = when (o.str("kind")) {
             "launch.updated" -> Launch.of(o)?.let(::LaunchUpdated)
-            "turn.updated" -> TurnUpdated(o.str("state").orEmpty(), o.long("gen") ?: 0)
-            "prompt.state" -> PromptStateChanged(
-                o.str("command_id")!!, o.str("state").orEmpty(), MacText.of(o, "reason"), o.int("position"),
-                o.str("text")?.let {
-                    Queued(it, o.isOn("partial"), o.int("images") ?: 0, PromptCommand.of(o.obj("command")))
-                },
-            )
+            "prompt.state" -> o.str("command_id")?.let { PromptStateChanged(it, o.str("state").orEmpty()) }
             "notice" -> Notice(
                 o.str("level").orEmpty(), o.str("code").orEmpty(), MacText.of(o, "text") ?: MacText("", o.obj("detail")),
-                o.str("launch"), o.str("command_id"),
+                o.str("launch"),
             )
-            "command.output" ->
-                CommandOutput(o.str("command_id"), o.str("name")!!, o.some("args"), o.str("text")!!, o.str("format"))
-            "side.updated" -> SideUpdate.of(o)?.let(::SideUpdated)
             else -> null
         }
     }
@@ -701,42 +605,13 @@ data class CommandResult(
     }
 }
 
-/** How a question of a side chat stands (`side.updated`). */
-data class SideUpdate(
-    val side: String,
-    val commandId: String,
-    val state: String,
-    val question: String?,
-    val answer: String?,
-    val reason: MacText?,
-) {
-    companion object {
-        const val ASKING = "asking"
-        const val ANSWERED = "answered"
-        const val FAILED = "failed"
-        const val CANCELLED = "cancelled"
-        const val CLEARED = "cleared"
-
-        fun of(o: JsonObject): SideUpdate? = SideUpdate(
-            o.str("side") ?: return null,
-            o.str("command_id") ?: return null,
-            o.str("state")?.takeIf { it in setOf(ASKING, ANSWERED, FAILED, CANCELLED, CLEARED) } ?: return null,
-            o.str("question"), o.str("answer"), MacText.of(o, "reason"),
-        )
-    }
-}
-
 data class Welcome(
     val name: String,
-    val sideChat: Boolean,
-    /** An instruction that waits in the queue can be cancelled ([Op.promptCancel]). */
-    val promptCancel: Boolean,
     val sessions: List<SessionSummary>,
-    val gaps: Map<String, String>,
     val launches: List<Launch>,
 )
 
-/** A message of the Mac's on the channel. */
+/** A message of the Mac's on the channel: what the app needs of it beside the core. */
 sealed interface ServerMessage {
     data class Welcomed(val welcome: Welcome) : ServerMessage
 
@@ -748,7 +623,7 @@ sealed interface ServerMessage {
     data class Answered(val result: CommandResult) : ServerMessage
 
     /** The answer to a side question so far. */
-    data class SidePartial(val s: String, val side: String, val commandId: String, val text: String) : ServerMessage
+    data object SidePartial : ServerMessage
 
     companion object {
         fun of(json: String): ServerMessage? {
@@ -758,20 +633,15 @@ sealed interface ServerMessage {
                     val host = o.obj("host") ?: return null
                     Welcomed(
                         Welcome(
-                            host.str("name").orEmpty(), host.isOn("side_chat"), host.isOn("prompt_cancel"),
-                            o.objects("sessions").mapNotNull(SessionSummary::of),
-                            o.obj("gaps").orEmpty().mapNotNull { (k, v) -> (v as? JsonPrimitive)?.let { k to it.content } }.toMap(),
+                            host.str("name").orEmpty(), o.objects("sessions").mapNotNull(SessionSummary::of),
                             o.objects("launches").mapNotNull(Launch::of),
                         ),
                     )
                 }
                 "caught_up" -> CaughtUp
-                "event" -> Event.of(o, json)?.let(::Happened)
+                "event" -> Event.of(o)?.let(::Happened)
                 "result" -> CommandResult.of(o)?.let(::Answered)
-                "side.partial" -> SidePartial(
-                    o.str("s") ?: return null, o.str("side") ?: return null, o.str("command_id") ?: return null,
-                    o.str("text") ?: return null,
-                )
+                "side.partial" -> SidePartial
                 else -> null
             }
         }

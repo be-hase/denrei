@@ -4,19 +4,28 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 
 /**
  * A session's side chat (docs/spec/07-ios-app.md#side-chat): what was asked beside the
- * conversation, and answered. The Mac's log has it all, so it comes again with the replay.
+ * conversation, and answered. The Mac's log has it all, so it comes again with the replay. [ask]
+ * has the core do something in the session.
  */
-class SideChat {
+class SideChat(private val ask: (String, Array<out Pair<String, Any?>>) -> JsonElement?) {
     data class Exchange(
         /** The command that asked it. */
         val id: String,
         val side: String,
         val question: String,
         val state: State,
-    )
+    ) {
+        companion object {
+            fun of(o: JsonObject) =
+                Exchange(o.str("id").orEmpty(), o.str("side").orEmpty(), o.str("question").orEmpty(), State.of(o["state"]))
+        }
+    }
 
     sealed interface State {
         data object Sending : State
@@ -32,10 +41,23 @@ class SideChat {
 
         /** Nothing more comes. */
         val over get() = this !is Sending && this !is Asking
+
+        companion object {
+            /** As the core says it. */
+            fun of(said: JsonElement?): State {
+                val o = said as? JsonObject ?: return if (said.text == "stopped") Stopped else Sending
+                return when {
+                    "asking" in o -> Asking(o.str("asking"))
+                    "answered" in o -> Answered(o.str("answered").orEmpty())
+                    else -> Failed(o["failed"].said())
+                }
+            }
+        }
     }
 
     /** The Mac answers side questions. */
     var offered by mutableStateOf(false)
+        private set
 
     /** The sheet's draft, kept while it is closed. */
     var draft by mutableStateOf("")
@@ -44,47 +66,27 @@ class SideChat {
     var shown = false
         set(value) {
             field = value
-            if (value) return seen()
-            // One opened for its answer was a visit: next time the latest shows again.
-            if (visiting) current = all.lastOrNull()?.side
-            visiting = false
+            did("side_shown", "on" to value)
         }
-
-    /** The sheet shows a side chat for its answer, not the latest one. */
-    private var visiting = false
-    private var unseen by mutableStateOf(listOf<String>())
-    val unread get() = unseen.isNotEmpty()
-    private var all by mutableStateOf(listOf<Exchange>())
-    private var current by mutableStateOf<String?>(null)
+    var unread by mutableStateOf(false)
+        private set
 
     /** The side chat the Mac is asked to forget, until it has. */
     var clearing by mutableStateOf<String?>(null)
         private set
-    private val cleared = mutableSetOf<String>()
-
-    /**
-     * The questions whose answer is news also when the replay brings it: those asked here since the
-     * app started, and those on their way as the connection was lost.
-     */
-    private val awaited = mutableSetOf<String>()
 
     /** How many questions were asked here: the chat goes to each. */
     var asked by mutableIntStateOf(0)
         private set
 
-    val exchanges get() = all.filter { it.side == current }
-    val asking get() = all.lastOrNull { it.side == current && !it.state.over }
+    /** Those of the side chat the sheet shows. */
+    var exchanges by mutableStateOf(listOf<Exchange>())
+        private set
+    val asking get() = exchanges.lastOrNull { !it.state.over }
 
     /** Shows the side chat that was answered last and hasn't been seen, if there is one. */
     fun openUnread() {
-        val side = unseen.lastOrNull() ?: return
-        visiting = side != all.lastOrNull()?.side
-        current = side
-        if (shown) seen()
-    }
-
-    private fun seen() {
-        unseen = unseen - listOfNotNull(current).toSet()
+        did("side_unread")
     }
 
     fun addToDraft(question: String) {
@@ -92,89 +94,40 @@ class SideChat {
     }
 
     /** One asked while the side chat is being cleared begins another. */
-    fun begin(question: String): Exchange {
-        asked += 1
-        val side = current?.takeIf { it != clearing } ?: UuidV7.make()
-        current = side
-        val exchange = Exchange(UuidV7.make(), side, question, State.Sending)
-        all = all + exchange
-        awaited += exchange.id
-        return exchange
-    }
+    fun begin(question: String): Exchange = Exchange.of(did("side_begin", "question" to question) as JsonObject)
 
     /** One the Mac says it has (its answer was lost, not the question) goes on. */
-    fun failed(id: String, why: String) = update(id) { if (it == State.Sending) State.Failed(why) else it }
+    fun failed(id: String, why: String) {
+        did("side_failed", "id" to id, "why" to why)
+    }
 
     /** Takes a question away that failed or was stopped, to ask it again. */
     fun remove(id: String) {
-        all = all.filterNot { it.id == id && it.state.over }
+        did("side_remove", "id" to id)
     }
 
     /** The side chat is to be over: its id, for the Mac to forget. It stays until the Mac has. */
-    fun clear(): String? {
-        if (clearing != null) return null
-        clearing = current
-        return clearing
-    }
+    fun clear(): String? = did("side_clear").text
 
     /** The Mac didn't say that it forgot it. Whether it is still here. */
-    fun notCleared(side: String): Boolean {
-        if (clearing != side) return false
-        clearing = null
-        return true
-    }
+    fun notCleared(side: String): Boolean = did("side_not_cleared", "side" to side).isTrue
 
     fun forget(side: String) {
-        if (clearing == side) clearing = null
-        cleared += side
-        all = all.filter { it.side != side }
-        if (current == side) current = null
-        unseen = unseen - side
+        did("side_forget", "side" to side)
     }
 
-    /** A replay begins: what is on its way now may have been answered meanwhile. */
-    fun catchingUp() {
-        awaited += all.filter { !it.state.over }.map { it.id }
-    }
-
-    /** Another history. */
-    fun reset() {
-        all = emptyList()
-        current = null
-        clearing = null
-        unseen = emptyList()
-    }
-
-    /** [live]: not from the replay. */
-    fun apply(update: SideUpdate, live: Boolean) {
-        if (update.side in cleared) return
-        when (update.state) {
-            SideUpdate.CLEARED -> forget(update.side)
-            SideUpdate.ASKING -> {
-                if (all.any { it.id == update.commandId }) return update(update.commandId) { State.Asking(null) }
-                all = all + Exchange(update.commandId, update.side, update.question.orEmpty(), State.Asking(null))
-                // The latest side chat, whichever device began it, unless this one is in another.
-                if (!shown || current == null) current = update.side
-            }
-            SideUpdate.ANSWERED -> {
-                update(update.commandId) { State.Answered(update.answer.orEmpty()) }
-                val news = live || update.commandId in awaited
-                if (news && !(shown && update.side == current) && all.any { it.id == update.commandId }) {
-                    unseen = unseen - update.side + update.side
-                }
-            }
-            SideUpdate.FAILED -> update(update.commandId) { State.Failed(update.reason?.userText.orEmpty()) }
-            SideUpdate.CANCELLED -> update(update.commandId) { State.Stopped }
+    /** What the core says of it. */
+    internal fun set(field: String, value: JsonElement) {
+        when (field) {
+            "side" -> exchanges = (value as? JsonArray).orEmpty().filterIsInstance<JsonObject>().map(Exchange::of)
+            "side_offered" -> offered = value.isTrue
+            "side_unread" -> unread = value.isTrue
+            "side_clearing" -> clearing = value.text
+            "side_asked" -> asked = value.number?.toInt() ?: 0
         }
     }
 
-    /** The answer so far. */
-    fun apply(partial: ServerMessage.SidePartial) =
-        update(partial.commandId) { if (it is State.Asking) State.Asking(partial.text) else it }
-
-    private fun update(id: String, change: (State) -> State) {
-        all = all.map { if (it.id == id) it.copy(state = change(it.state)) else it }
-    }
+    private fun did(what: String, vararg fields: Pair<String, Any?>): JsonElement? = ask(what, fields)
 
     companion object {
         /** An answer as a quote, for the session's composer. */

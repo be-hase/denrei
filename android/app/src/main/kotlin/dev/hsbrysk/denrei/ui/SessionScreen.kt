@@ -527,8 +527,8 @@ private fun Timeline(ui: SessionUi, composer: ComposerState, tools: OpenTools, m
                         val kind = item.kind
                         if (kind is TimelineItem.User) {
                             UserBubble(
-                                kind.text, kind.fromDevice, session.delivery(item), host, kind.attachments, 0, item.command,
-                                session.summary.agent, item.id == latest, session.failure(item),
+                                kind.text, kind.fromDevice, item.delivery, host, kind.attachments, 0, item.command,
+                                session.summary.agent, item.id == latest, item.failure,
                                 canResend = composer.online && composer.pristine,
                             ) { session.requestResend(item) }
                         } else {
@@ -537,7 +537,7 @@ private fun Timeline(ui: SessionUi, composer: ComposerState, tools: OpenTools, m
                     }
                     is TimelineEntry.Notice -> {
                         val notice = entry.item.kind as TimelineItem.Notice
-                        val step = session.nextStep(entry.item)
+                        val step = entry.item.next
                         if (step != null) NoticeCard(step, notice.text) else NoticeRow(notice, entry.times)
                     }
                     is TimelineEntry.Tools -> ToolGroup(entry.items, cwd, host)

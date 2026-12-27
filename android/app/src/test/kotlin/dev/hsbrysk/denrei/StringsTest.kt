@@ -13,11 +13,18 @@ import org.junit.Test
 class StringsTest {
     private val table = Json.parseToJsonElement(File(System.getProperty("denrei.strings")!!).readText()).jsonObject
 
-    /** The texts the code names, as they are after their escapes. */
+    /** The texts the code names, here and in the core, as they are after their escapes. */
     private fun used(): Set<String> {
-        val call = Regex("""\b(?:tr|say)\(\s*"((?:[^"\\]|\\.)*)"""")
-        return File(System.getProperty("denrei.sources")!!).walk().filter { it.extension == "kt" }
+        val text = """"((?:[^"\\]|\\.)*)""""
+        val call = Regex("""\b(?:tr|say)\(\s*$text""")
+        val here = File(System.getProperty("denrei.sources")!!).walk().filter { it.extension == "kt" }
             .flatMap { file -> call.findAll(file.readText()).map { it.groupValues[1] } }
+        val core = File(System.getProperty("denrei.core")!!)
+        // `code = "text";` is a line of its table of the Mac's texts.
+        val code = Regex("""\n\s+\w+\s*=\s*$text;""")
+        val there = core.walk().filter { it.extension == "rs" }
+            .flatMap { file -> file.readText().let { call.findAll(it) + code.findAll(it) }.map { it.groupValues[1] } }
+        return (here + there)
             .map { Json.parseToJsonElement("\"${it.replace("\\$", "$").replace("\\'", "'")}\"").let { text -> (text as JsonPrimitive).content } }
             .toSet()
     }

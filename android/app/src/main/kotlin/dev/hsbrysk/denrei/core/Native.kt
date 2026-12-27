@@ -1,6 +1,6 @@
 package dev.hsbrysk.denrei.core
 
-/** The core, `denrei-device` in Rust (`daemon/crates/denrei-device/src/jni.rs`). Text is UTF-8. */
+/** The cores in Rust, `denrei-device` and `denrei-app` (`daemon/crates/denrei-device/src/jni.rs`). Text is UTF-8. */
 internal object Native {
     init {
         System.loadLibrary("denrei_device")
@@ -12,6 +12,22 @@ internal object Native {
     /** Runs a command. Throws for one that can't be read, which is this app's mistake. */
     @JvmStatic
     external fun call(device: Long, command: ByteArray): ByteArray
+
+    /** The sessions of one Mac ([SessionCore]). */
+    @JvmStatic
+    external fun open(): Long
+
+    /** They go. Once, after their last [tell]. */
+    @JvmStatic
+    external fun close(sessions: Long)
+
+    /** What the Mac said or the user did, and what changed with it. Throws for what can't be read. */
+    @JvmStatic
+    external fun tell(sessions: Long, call: ByteArray): ByteArray
+
+    /** What a text of the Mac's says to the user, by what its detail says; null as JSON for one not known. */
+    @JvmStatic
+    external fun text(detail: ByteArray): ByteArray
 }
 
 /**

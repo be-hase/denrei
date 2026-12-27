@@ -1,0 +1,15 @@
+[package]
+name = "denrei-app"
+description = "What the apps make of the Mac's messages: sessions, their timelines and what waits to be sent"
+version.workspace = true
+edition.workspace = true
+repository.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde = { workspace = true, features = ["rc"] }
+# Without `raw_value` and `arbitrary_precision`: with them, a tool's input that has a key of serde_json's
+# own reads as something else, or not at all.
+serde_json.workspace = true
+uuid.workspace = true

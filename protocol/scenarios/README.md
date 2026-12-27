@@ -2,6 +2,8 @@
 
 What a Mac says and what the user does, step by step, and what an app has to show after each step. The iPhone's app and Android's play the same ones in their tests (`ScenarioTests.swift`, `ScenarioTest.kt`), without a connection: the messages go in as they would come from the channel, and what is read is what the screens are made of (names, the list, the timeline's rows and how they fold, deliveries, the approval, the composer, the side chat, launches, background tasks, what a session's menu offers and says), and what goes out to the Mac.
 
+The Rust core that the Android app is on, `denrei-app`, plays those that ask the Mac nothing in tests of its own (`daemon/crates/denrei-app/tests/scenarios.rs`), and reads what it is to show itself.
+
 `<name>.json` has the steps, and `<name>.expected.json` what the iPhone's app shows: one line for each step, with what changed.
 
 ## Steps

@@ -22,7 +22,8 @@ interface CoreEvents {
     /** [link]: the number of the link it comes from, 0 for none. */
     fun event(link: Long, host: String, kind: String, json: String)
 
-    fun message(link: Long, host: String, message: ServerMessage)
+    /** [json]: the message as it came. */
+    fun message(link: Long, host: String, message: ServerMessage, json: String)
 }
 
 /** The core in Rust, with what it asks of Android. */
@@ -73,9 +74,8 @@ class DeviceCore(
             val name = kind.decodeToString()
             val text = json.decodeToString()
             if (name == "msg" || name == "welcome") {
-                // Read here: the main thread only applies it.
                 val message = ServerMessage.of(text) ?: return
-                main.execute { events()?.message(number, id, message) }
+                main.execute { events()?.message(number, id, message, text) }
             } else {
                 main.execute { events()?.event(number, id, name, text) }
             }

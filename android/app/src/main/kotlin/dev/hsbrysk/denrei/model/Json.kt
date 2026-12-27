@@ -17,10 +17,15 @@ import kotlinx.serialization.json.put
 
 fun parseObject(json: String): JsonObject? = runCatching { Json.parseToJsonElement(json) as? JsonObject }.getOrNull()
 
+/** What came as it was sent, which the core passes on as a text; null for none. */
+fun JsonObject.asSent(key: String): JsonElement? = str(key)?.let { runCatching { Json.parseToJsonElement(it) }.getOrNull() }
+
 val JsonElement?.text: String? get() = (this as? JsonPrimitive)?.takeIf { it.isString }?.content
 
 /** A whole number, not a text of one. */
 val JsonElement?.number: Long? get() = (this as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toLongOrNull()
+
+val JsonElement?.isTrue: Boolean get() = (this as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull == true
 
 fun JsonObject.str(key: String): String? = this[key].text
 
@@ -75,46 +80,4 @@ fun JsonElement.containsText(needle: String): Boolean = when (this) {
     is JsonObject -> any { needle in it.key || it.value.containsText(needle) }
     is JsonArray -> any { it.containsText(needle) }
     is JsonPrimitive -> isString && needle in content
-}
-
-/**
- * Whether no object in [json] has two keys that read as the same: only one of the values would
- * show. An approval that has such isn't allowed from what is shown of it. (Numbers show as they
- * were sent, digit for digit.)
- */
-fun readsBack(json: String): Boolean {
-    /** The keys of each open object, and null for an array. */
-    val open = ArrayDeque<MutableSet<String>?>()
-    var key = false
-    var i = 0
-    while (i < json.length) {
-        when (json[i]) {
-            '"' -> {
-                val from = i++
-                while (i < json.length && json[i] != '"') i += if (json[i] == '\\') 2 else 1
-                if (i >= json.length) return false
-                if (key) {
-                    val name = runCatching { Json.parseToJsonElement(json.substring(from, i + 1)).text }.getOrNull()
-                    if (name == null || open.last()?.add(name) != true) return false
-                }
-            }
-            '{' -> {
-                open.addLast(mutableSetOf())
-                key = true
-            }
-            '[' -> {
-                open.addLast(null)
-                key = false
-            }
-            '}', ']' -> {
-                if (open.isEmpty()) return false
-                open.removeLast()
-                key = false
-            }
-            ',' -> key = open.lastOrNull() != null
-            ':' -> key = false
-        }
-        i++
-    }
-    return open.isEmpty()
 }

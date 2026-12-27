@@ -10,7 +10,7 @@ mod command;
 mod fail;
 mod host;
 mod internet;
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", feature = "jni"))]
 mod jni;
 mod link;
 mod pair;

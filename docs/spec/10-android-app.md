@@ -1,6 +1,6 @@
 # 10. Android app
 
-Related ADRs: [0031](../adr/0031-an-android-app-on-a-rust-core.md), [0007](../adr/0007-on-device-speech.md), [0019](../adr/0019-letting-connections-go-in-the-background.md)
+Related ADRs: [0031](../adr/0031-an-android-app-on-a-rust-core.md), [0033](../adr/0033-one-app-core-in-rust.md), [0007](../adr/0007-on-device-speech.md), [0019](../adr/0019-letting-connections-go-in-the-background.md)
 
 The Android app does what the iOS app does, by the same rules. [07-ios-app](07-ios-app.md) describes the screens, what they say and when, for both; this page has what is Android's own. Where the two differ, this page holds for Android.
 
@@ -10,13 +10,16 @@ It runs on Android 10 (API 29) or later, on phones and tablets, and is built fro
 
 | Part | What |
 | --- | --- |
-| `daemon/crates/denrei-device` | The core: pairing, finding a Mac, the channels and their resumption, relay requests, unpairing. A Rust library in the app |
-| `core/` (Kotlin) | What the core asks of the platform, and what the app asks of it: keys, the list of Macs, discovery, the network's state, speech |
-| `model/` | The Macs, their sessions and timelines, launching, drafts and images, from the core's messages. Used on the main thread |
+| `daemon/crates/denrei-device` | The device core: pairing, finding a Mac, the channels and their resumption, relay requests, unpairing. A Rust library in the app |
+| `daemon/crates/denrei-app` | The sessions, in the same library: what a session is called, its timeline, what became of an instruction, the approval, the composer's text and the side chat, from the Mac's messages and what the user does |
+| `core/` (Kotlin) | What the device core asks of the platform, and what the app asks of both: keys, the list of Macs, discovery, the network's state, speech |
+| `model/` | The Macs, what their sessions show as `denrei-app` says it, launching and images. Used on the main thread |
 | `ui/` | The screens, in Jetpack Compose |
 | `strings/Android.xcstrings` | Texts of this app alone ([Texts](#texts)) |
 
-The app and the core talk through two native functions: `create`, and `call` with a command as JSON. The core calls back with its events, and for what the platform does:
+The app and `denrei-app` talk through `open`, for the sessions of a Mac, and `tell`, with a message of the Mac's or something the user did. It answers with what changed: fields of a session, and rows added, replaced or removed. The app makes the same changes in its copy, which the screens show. Texts of the app come as their keys in the string catalogs, and `text` gives that of a code of the Mac's ([05-protocol](05-protocol.md#text-codes)). All of it is JSON, on the main thread, and what can't be read changes nothing.
+
+The app and the device core talk through `create`, and `call` with a command as JSON. The device core calls back with its events, and for what the platform does:
 
 | Asked of the platform | How |
 | --- | --- |
@@ -57,10 +60,11 @@ The app keeps no connection in the background and runs no service. Its channels 
 
 ## Texts
 
-The app is in English and Japanese. Its texts are the iOS app's string catalogs, read at build time with `android/strings/Android.xcstrings` over them: a text of its own, or its own wording of one of theirs ("this phone" where the other says "this iPhone"). The words are those of [the glossary](../../ios/GLOSSARY.md). A unit test fails for a text in the code that has no Japanese, or whose holes differ.
+The app is in English and Japanese. Its texts are the iOS app's string catalogs, read at build time with `android/strings/Android.xcstrings` over them: a text of its own, or its own wording of one of theirs ("this phone" where the other says "this iPhone"). The words are those of [the glossary](../../ios/GLOSSARY.md). A unit test fails for a text in the code, `denrei-app`'s included, that has no Japanese, or whose holes differ.
 
 ## Tests
 
-- `android/app/src/test`: unit tests of the models, the texts and the list of Macs, on the JVM.
-- The core is checked against a real daemon without a device: `scripts/device-e2e.py`.
+- `android/app/src/test`: unit tests of the models, the texts and the list of Macs, on the JVM, with the Rust library built for the machine they run on.
+- `denrei-app` plays the shared scenarios ([protocol/scenarios](../../protocol/scenarios/README.md)) in its own tests.
+- The device core is checked against a real daemon without a device: `scripts/device-e2e.py`.
 - `scripts/android-emulator.py` runs a daemon with fake agents for the app in an emulator, to try the screens ([08-setup-and-operations](08-setup-and-operations.md#running-the-android-app-in-the-emulator)).

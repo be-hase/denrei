@@ -159,8 +159,8 @@ class AppModel(
         findHubs()
     }
 
-    override fun message(link: Long, host: String, message: ServerMessage) {
-        host(host)?.takeIf { it.hears(link) }?.message(message)
+    override fun message(link: Long, host: String, message: ServerMessage, json: String) {
+        host(host)?.takeIf { it.hears(link) }?.message(message, json)
     }
 
     override fun event(link: Long, host: String, kind: String, json: String) {

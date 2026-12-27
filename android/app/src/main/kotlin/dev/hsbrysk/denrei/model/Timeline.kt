@@ -17,7 +17,41 @@ data class TimelineItem(
     val command: PromptCommand? = null,
     /** The files a reply names, which open from its row. */
     val files: ReplyFiles? = null,
+    /** What became of a device's instruction. */
+    val delivery: Delivery? = null,
+    val failure: FailedPrompt? = null,
+    /** For a notice that can be acted on. */
+    val next: NextStep? = null,
 ) {
+    /** The instruction got that far. */
+    fun fared(o: JsonObject) = copy(delivery = Delivery.of(o["delivery"]), failure = o.obj("failure")?.let(FailedPrompt::of))
+
+    companion object {
+        /** One row of [session], as the core gives it. */
+        fun of(o: JsonObject, session: String): TimelineItem {
+            val user = o.obj("user")
+            val reply = o.obj("assistant")
+            val tool = o.obj("tool")
+            val notice = o.obj("notice")
+            val output = o.obj("output") ?: JsonObject(emptyMap())
+            val kind = when {
+                user != null -> User(user.str("text").orEmpty(), user.isOn("device"), user.objects("attachments").mapNotNull(Attachment::of))
+                reply != null -> Assistant(reply.str("markdown").orEmpty(), reply.isOn("final"))
+                tool != null -> Tool(
+                    tool.str("id"), tool["name"].said(), tool.str("summary").orEmpty(), tool.asSent("input") ?: JsonNull,
+                    tool.str("diff"), tool.obj("diff_detail"),
+                ).ended(tool)
+                notice != null -> Notice(notice["text"].said(), notice.str("level").orEmpty())
+                else -> Output(output.str("name").orEmpty(), output.str("text").orEmpty(), output.str("title"), output.str("format"))
+            }
+            return TimelineItem(
+                o.str("id").orEmpty(), o.long("at") ?: 0, kind, o.str("command_id"), PromptCommand.of(o.obj("command")),
+                files = reply?.obj("files")?.let { ReplyFiles.of(session, it.long("seq") ?: 0, it.objects("files").mapNotNull(NamedFile::of)) },
+                next = notice?.obj("next")?.let { NextStep(it["title"].said(), it["next"].said(), it.str("hint")) },
+            ).fared(o)
+        }
+    }
+
     sealed interface Kind
 
     data class User(val text: String, val fromDevice: Boolean, val attachments: List<Attachment> = emptyList()) : Kind
@@ -42,6 +76,12 @@ data class TimelineItem(
         val untold: Boolean = false,
     ) : Kind {
         val running get() = ok == null && !untold
+
+        /** ...as the core says it went, or that it runs. */
+        fun ended(o: JsonObject) = copy(
+            ok = o.bool("ok"), untold = o.isOn("untold"), denied = o.isOn("denied"), excerpt = o.str("excerpt"),
+            image = Attachment.of(o.obj("image")),
+        )
 
         /** The lines its edit added and removed. */
         val changed: Pair<Int, Int>? by lazy { diff?.let { UnifiedDiff.stats(UnifiedDiff.parse(it)) } }
@@ -81,6 +121,9 @@ data class TimelineItem(
     data class Output(val name: String, val text: String, val title: String?, val format: String?) : Kind
 }
 
+/** A notice with a short title, what to do next, and the command for it. */
+data class NextStep(val title: String, val next: String, val hint: String?)
+
 /** How far an instruction sent from a device got, as its `prompt.state` events say. */
 sealed interface Delivery {
     data object Sending : Delivery
@@ -109,13 +152,14 @@ sealed interface Delivery {
         }
 
     companion object {
-        fun of(state: String, position: Int?): Delivery? = when (state) {
-            "queued" -> Queued(position)
+        /** As the core says it. */
+        fun of(said: JsonElement?): Delivery? = when (said.text) {
+            "sending" -> Sending
             "sent" -> Sent
             "delivered" -> Delivered
-            "discarded", "rejected" -> NotDelivered
-            "unknown" -> Unconfirmed
-            else -> null
+            "unconfirmed" -> Unconfirmed
+            "not_delivered" -> NotDelivered
+            else -> (said as? JsonObject)?.takeIf { "queued" in it }?.let { Queued(it.int("queued")) }
         }
     }
 }
@@ -131,11 +175,23 @@ data class PendingPrompt(
     val failures: Int = 0,
     /** Its text isn't all the Mac has of it. */
     val partial: Boolean = false,
-)
+) {
+    companion object {
+        fun of(o: JsonObject) = PendingPrompt(
+            o.str("command_id").orEmpty(), o.str("text").orEmpty(), o.int("images") ?: 0, Delivery.of(o["delivery"]) ?: Delivery.Sending,
+            PromptCommand.of(o.obj("command")), o.int("failures") ?: 0, o.isOn("partial"),
+        )
+    }
+}
 
 /** An instruction the Mac refused or discarded after it was handed over: its row says why. */
 data class FailedPrompt(val reason: String?, val count: Int, val images: Int, val partial: Boolean) {
     val resendable get() = images == 0 && !partial
+
+    companion object {
+        fun of(o: JsonObject) =
+            FailedPrompt(o.obj("reason")?.said() ?: o.str("reason"), o.int("count") ?: 1, o.int("images") ?: 0, o.isOn("partial"))
+    }
 }
 
 /** What the session's running turn is doing, for the row at the end of its timeline. */
@@ -163,6 +219,16 @@ sealed interface Activity {
     val spoken: String get() = if (this is Running) running(name, whole) else text
 
     companion object {
+        /** As the core says it. */
+        fun of(said: JsonElement): Activity? = when (said.text) {
+            "thinking" -> Thinking
+            "approval" -> Approval
+            "waiting_at_mac" -> WaitingAtMac
+            "stopping" -> Stopping
+            else -> (said as? JsonObject)?.obj("running")
+                ?.let { Running(it.str("name").orEmpty(), it.str("about").orEmpty(), it.str("whole").orEmpty()) }
+        }
+
         private fun running(name: String, about: String) =
             if (about.isEmpty()) tr("Running %@", name) else tr("Running %@: %@", name, about)
 

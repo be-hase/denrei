@@ -45,12 +45,21 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.junit.runners.model.FrameworkMethod
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.internal.bytecode.InstrumentationConfiguration
+
+/** The core is loaded once in a process: here too, it is the one the other tests have. */
+class ScreensRunner(of: Class<*>) : RobolectricTestRunner(of) {
+    override fun createClassLoaderConfig(method: FrameworkMethod): InstrumentationConfiguration =
+        InstrumentationConfiguration.Builder(super.createClassLoaderConfig(method))
+            .doNotAcquireClass("dev.hsbrysk.denrei.core.Native").doNotAcquireClass("dev.hsbrysk.denrei.core.Platform").build()
+}
 
 /** When it is on every picture: a few minutes after what the scenarios say happened. */
 private const val NOW = 1765700300000
@@ -61,7 +70,7 @@ private const val SHOP = "claude:shop"
  * another version (`scripts/screens.py`); without it, nothing is drawn. `DENREI_LOOK` is the
  * language and the look: `ja` or `en`, then `light`, `dark` or `large` (twice the text size).
  */
-@RunWith(RobolectricTestRunner::class)
+@RunWith(ScreensRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 // The app's own classes read the test's clock.
 @Config(application = Application::class, sdk = [35], instrumentedPackages = ["dev.hsbrysk.denrei"])

@@ -8,11 +8,11 @@ Remote control for Claude Code and Codex from an iPhone or an Android phone: the
 
 | Path | What | Language |
 | --- | --- | --- |
-| `daemon/` | Cargo workspace: `denrei` (binary: daemon, CLI), `denrei-daemon`, `denrei-proto` (wire protocol), `denrei-rtc` (internet path, also linked by the iOS app), `denrei-device` (the device side, for the Android app). `vendor/` holds changed copies of str0m crates | Rust |
+| `daemon/` | Cargo workspace: `denrei` (binary: daemon, CLI), `denrei-daemon`, `denrei-proto` (wire protocol), `denrei-rtc` (internet path, also linked by the iOS app), `denrei-device` (the device side, for the Android app), `denrei-app` (what an app makes of the Mac's messages; the Android app is on it, the iOS app has its own in Swift). `vendor/` holds changed copies of str0m crates | Rust |
 | `.claude-plugin/`, `.agents/plugins/` | Marketplaces with no plugin in them, for Macs that still have them configured. Keep both ([ADR-0025](docs/adr/0025-no-agent-plugins.md)) | JSON |
 | `mac/` | Denrei for Mac, the menu bar app that bundles and runs the daemon; `DenreiControl/` is its control socket package | Swift |
 | `ios/` | The iOS app and its extensions; `DenreiKit/` is the protocol package shared with them | Swift |
-| `android/` | The Android app; it builds and loads `denrei-device` ([README](android/README.md)) | Kotlin |
+| `android/` | The Android app; it builds and loads `denrei-device`, with `denrei-app` in it ([README](android/README.md)) | Kotlin |
 | `gateway/` | The gateway and its relay, a Cloudflare Worker | TypeScript |
 | `protocol/` | Test vectors (`vectors/denrei-1.json`, used by Rust, Swift and TypeScript), the scenarios both apps play in their tests ([README](protocol/scenarios/README.md)) and the fingerprint word list (Rust and Swift) | JSON, text |
 | `docs/spec/`, `docs/adr/`, `docs/model/` | Specification, decision records, formal models (Quint and ProVerif; the Kani proofs are in the crates) | Markdown, Quint, ProVerif |

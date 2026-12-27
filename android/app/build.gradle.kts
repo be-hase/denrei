@@ -144,6 +144,33 @@ abstract class CargoBuild @Inject constructor(private val exec: ExecOperations) 
     }
 }
 
+/** The core for this machine, which the unit tests load. */
+abstract class CargoTestBuild @Inject constructor(private val exec: ExecOperations) : DefaultTask() {
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val sources: ConfigurableFileCollection
+
+    @get:Internal
+    abstract val workspace: DirectoryProperty
+
+    @get:OutputDirectory
+    abstract val output: DirectoryProperty
+
+    @TaskAction
+    fun build() {
+        val target = workspace.get().dir("target/android").asFile
+        exec.exec {
+            workingDir(workspace)
+            commandLine(
+                "cargo", "rustc", "--locked", "-p", "denrei-device", "--lib", "--crate-type", "cdylib", "--features", "jni",
+                "--target-dir", target.path,
+            )
+        }
+        val built = target.resolve("debug/${System.mapLibraryName("denrei_device")}")
+        built.copyTo(output.get().file(built.name).asFile, overwrite = true)
+    }
+}
+
 /**
  * The texts of the app, from the iOS app's string catalogs, which are the source for both
  * (`ios/GLOSSARY.md`), and this app's own, whose texts stand in place of theirs.
@@ -190,17 +217,24 @@ val strings = tasks.register<StringTable>("stringTable") {
     output = layout.buildDirectory.dir("generated/strings")
 }
 
+val rust = files(
+    repository.files("daemon/Cargo.toml", "daemon/Cargo.lock", "mise.toml"),
+    listOf("denrei-app", "denrei-device", "denrei-proto", "denrei-rtc").map { repository.dir("daemon/crates/$it") },
+    repository.dir("daemon/vendor"),
+    repository.dir("protocol"),
+)
+val cargoTest = tasks.register<CargoTestBuild>("cargoTestBuild") {
+    workspace = repository.dir("daemon")
+    sources.from(rust)
+    output = layout.buildDirectory.dir("generated/cargo/test")
+}
+
 androidComponents {
     onVariants { variant ->
         val isRelease = variant.buildType == "release"
         val cargo = tasks.register<CargoBuild>("cargoBuild${variant.name.replaceFirstChar(Char::uppercase)}") {
             workspace = repository.dir("daemon")
-            sources.from(
-                repository.files("daemon/Cargo.toml", "daemon/Cargo.lock", "mise.toml"),
-                listOf("denrei-device", "denrei-proto", "denrei-rtc").map { repository.dir("daemon/crates/$it") },
-                repository.dir("daemon/vendor"),
-                repository.dir("protocol"),
-            )
+            sources.from(rust)
             this.ndk = sdkComponents.ndkDirectory
             release = isRelease
             // A phone, and the emulator on an Apple silicon Mac, take the first.
@@ -215,8 +249,11 @@ androidComponents {
 
 tasks.withType<Test>().configureEach {
     dependsOn(strings)
+    inputs.files(cargoTest).withPropertyName("core").withPathSensitivity(PathSensitivity.RELATIVE)
+    systemProperty("java.library.path", layout.buildDirectory.dir("generated/cargo/test").get().asFile.path)
     systemProperty("denrei.strings", layout.buildDirectory.file("generated/strings/strings.json").get().asFile.path)
     systemProperty("denrei.sources", layout.projectDirectory.dir("src/main/kotlin").asFile.path)
+    systemProperty("denrei.core", repository.dir("daemon/crates/denrei-app/src").asFile.path)
     // The scenarios both apps play (protocol/scenarios), or those of scripts/scenarios.py.
     val scenarios = System.getenv("DENREI_SCENARIOS") ?: rootProject.file("../protocol/scenarios").canonicalPath
     inputs.dir(scenarios).withPropertyName("scenarios").withPathSensitivity(PathSensitivity.RELATIVE)

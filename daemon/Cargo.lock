@@ -639,6 +639,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "denrei-app"
+version = "0.2.10"
+dependencies = [
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "denrei-daemon"
 version = "0.2.10"
 dependencies = [
@@ -681,6 +690,7 @@ dependencies = [
 name = "denrei-device"
 version = "0.2.10"
 dependencies = [
+ "denrei-app",
  "denrei-proto",
  "denrei-rtc",
  "futures-util",

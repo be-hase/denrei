@@ -67,8 +67,8 @@ import dev.hsbrysk.denrei.model.FailedPrompt
 import dev.hsbrysk.denrei.model.Fold
 import dev.hsbrysk.denrei.model.HostConnection
 import dev.hsbrysk.denrei.model.Level
+import dev.hsbrysk.denrei.model.NextStep
 import dev.hsbrysk.denrei.model.PromptCommand
-import dev.hsbrysk.denrei.model.SessionModel
 import dev.hsbrysk.denrei.model.TimelineEntry
 import dev.hsbrysk.denrei.model.TimelineItem
 import dev.hsbrysk.denrei.model.UnifiedDiff
@@ -112,7 +112,7 @@ fun NoticeRow(notice: TimelineItem.Notice, times: Int) =
 
 /** A notice that can be acted on: what happened, what to do, and the command to copy. */
 @Composable
-fun NoticeCard(step: SessionModel.NextStep, full: String) {
+fun NoticeCard(step: NextStep, full: String) {
     val context = LocalContext.current
     var details by rememberSaveable { mutableStateOf(false) }
     var copied by remember { mutableStateOf(false) }

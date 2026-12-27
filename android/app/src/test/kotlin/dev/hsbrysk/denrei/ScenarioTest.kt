@@ -281,10 +281,11 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
     private fun does(o: JsonObject) {
         o["mac"]?.let { message ->
             // One given as text goes as it is written. One the app can't read is passed over, as on a channel.
-            val said = ServerMessage.of(message.text ?: message.toString()) ?: return
+            val json = message.text ?: message.toString()
+            val said = ServerMessage.of(json) ?: return
             // The first message of a channel.
             if (said is ServerMessage.Welcomed && !host.online) host.event("state", """{"state":"online"}""")
-            host.message(said)
+            host.message(said, json)
             return
         }
         fun need(key: String) = o.str(key) ?: error("no $key in $o")
@@ -315,7 +316,7 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
                 session.items.findLast { it.commandId == need("id") }?.let(session::requestResend)
                 session.resendRequest?.let(session::resending)
             }
-            "conversation_title" -> session().conversationTitle = o.str("text")
+            "conversation_title" -> host.did(session().id, "listed", "title" to o.str("text"))
             "command" -> name(session().sending(need("name"), o.str("args").orEmpty()), need("as"))
             "command_runs" -> session().runningNotice(need("name"), need("id"))
             "command_taken" -> session().commandTaken(need("id"))
@@ -757,8 +758,8 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
         val of = when (val kind = item.kind) {
             is TimelineItem.User -> of(
                 "user" to kind.text, "device" to kind.fromDevice, "attachments" to texts(kind.attachments.map { it.id }),
-                "command" to command(item.command), "delivery" to m.delivery(item)?.text,
-                "failure" to m.failure(item)?.let {
+                "command" to command(item.command), "delivery" to item.delivery?.text,
+                "failure" to item.failure?.let {
                     of(
                         "why" to it.reason, "count" to count(it.count), "images" to count(it.images), "partial" to it.partial,
                         "resendable" to it.resendable,
@@ -782,7 +783,7 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
             )
             is TimelineItem.Notice -> of(
                 "notice" to kind.text, "level" to kind.level,
-                "card" to m.nextStep(item)?.let { of("title" to it.title, "next" to it.next, "hint" to it.hint) },
+                "card" to item.next?.let { of("title" to it.title, "next" to it.next, "hint" to it.hint) },
             )
             is TimelineItem.Output ->
                 of("output" to kind.name, "text" to kind.text, "title" to kind.title, "format" to kind.format)

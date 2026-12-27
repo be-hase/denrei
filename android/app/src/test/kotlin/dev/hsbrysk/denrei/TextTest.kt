@@ -5,13 +5,11 @@ import dev.hsbrysk.denrei.model.Agent
 import dev.hsbrysk.denrei.model.LaunchSettings
 import dev.hsbrysk.denrei.model.SessionExport
 import dev.hsbrysk.denrei.model.Shared
-import dev.hsbrysk.denrei.model.readsBack
 import dev.hsbrysk.denrei.ui.columnWidths
 import dev.hsbrysk.denrei.ui.fileLine
 import dev.hsbrysk.denrei.ui.modelLabel
 import java.time.LocalDate
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -20,17 +18,6 @@ import org.junit.Test
 class TextTest {
     @Before
     fun strings() = useStrings()
-
-    @Test
-    fun `an input with a key twice doesn't read back`() {
-        assertTrue(readsBack("""{"a":1,"b":{"a":2},"c":[{"a":1},{"a":2}]}"""))
-        assertTrue(readsBack("""{"a":"{\"a\":1,\"a\":2}"}"""))
-        assertFalse(readsBack("""{"a":1,"a":2}"""))
-        assertFalse(readsBack("""{"x":[{"a":1,"a":2}]}"""))
-        // The same key, written with an escape.
-        assertFalse(readsBack("{\"a\":1,\"\\u0061\":2}"))
-        assertFalse(readsBack("""{"a":"""))
-    }
 
     @Test
     fun `a link to a file names its line`() {

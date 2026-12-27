@@ -1,6 +1,6 @@
 # ADR-0031: A native Android app, on a device core in Rust
 
-- Status: Accepted
+- Status: Accepted, amended by [ADR-0033](0033-one-app-core-in-rust.md)
 - Date: 2026-12-26
 - Amends [ADR-0002](0002-native-ios-app.md) (no Android client)
 

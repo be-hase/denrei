@@ -1,0 +1,428 @@
+//! What the apps make of the Mac's messages, the same on every platform: the sessions, their
+//! timelines, and what waits to be sent. No screen, no connection, no clock and no language of its
+//! own.
+//!
+//! An app has a [`Host`] for each paired Mac. It hands over what the Mac says and what the user
+//! does, as JSON ([`Host::call`]), and gets back what changed, to be shown: the fields of a session
+//! that are others now, and the changes of its rows. A text comes as its key in the apps' string
+//! catalogs ([`Text`]), for the app to translate.
+
+mod event;
+mod images;
+mod json;
+mod rows;
+mod session;
+mod side;
+mod text;
+
+use std::collections::{BTreeMap, HashMap};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Error, Value};
+
+use event::{AsSent, Body, Event, PromptCommand, Summary};
+use images::{ImageChanges, Images, Uploaded};
+use json::{Object, Read};
+use rows::Change;
+use session::{Session, View};
+pub use text::{Hole, Text};
+
+fn new_id() -> String {
+    uuid::Uuid::now_v7().to_string()
+}
+
+/// What is asked: `message`, one of the Mac's, or something done here. The message is read apart, as
+/// it was sent.
+#[derive(Deserialize)]
+struct Call {
+    /// The device's clock, in milliseconds.
+    now: i64,
+    /// The session it is about, but for a message, which says so itself.
+    s: Option<String>,
+    /// The images in the composer of the session a message is about.
+    #[serde(default)]
+    images: Images,
+    #[serde(rename = "do")]
+    what: Option<Do>,
+}
+
+/// Something the user did in a session, or the app for them.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Do {
+    /// The composer has `text`.
+    Write {
+        text: String,
+    },
+    /// Send was tapped: the command to send it with.
+    Attempt {
+        text: String,
+        attachments: Vec<String>,
+        command: Option<PromptCommand>,
+    },
+    HandedOver {
+        id: String,
+        text: String,
+        attachments: Vec<String>,
+        command: Option<PromptCommand>,
+        draft: String,
+    },
+    LaunchedWith {
+        id: String,
+        text: String,
+        attachments: Vec<String>,
+    },
+    Settled {
+        id: String,
+    },
+    Refused {
+        id: String,
+    },
+    Unanswered {
+        id: String,
+        draft: String,
+        images: Option<Uploaded>,
+    },
+    Resending {
+        id: String,
+        text: String,
+    },
+    CancelBegan {
+        id: String,
+    },
+    CancelAnswered {
+        id: String,
+    },
+    /// A command of the Mac's denrei goes out.
+    Sending {
+        name: String,
+        args: String,
+    },
+    CommandTaken {
+        id: String,
+    },
+    CommandFailed {
+        id: String,
+        refused: bool,
+    },
+    RunningNotice {
+        name: String,
+        id: String,
+    },
+    Notice {
+        text: String,
+        level: String,
+    },
+    /// The Mac listed its conversation among the past ones, with this title. The session may not
+    /// be here yet.
+    Listed {
+        title: Option<String>,
+    },
+    SideShown {
+        on: bool,
+    },
+    SideUnread {},
+    SideBegin {
+        question: String,
+    },
+    SideFailed {
+        id: String,
+        why: String,
+    },
+    SideRemove {
+        id: String,
+    },
+    SideClear {},
+    SideForget {
+        side: String,
+    },
+    SideNotCleared {
+        side: String,
+    },
+}
+
+/// What changed in one session.
+#[derive(Serialize)]
+struct Changed<'a> {
+    s: &'a str,
+    /// The fields of its [`View`] that are others now.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    set: BTreeMap<&'static str, Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    rows: Vec<Change>,
+    #[serde(skip_serializing_if = "ImageChanges::is_empty")]
+    images: ImageChanges,
+}
+
+#[derive(Serialize)]
+struct Answer<'a> {
+    answer: Value,
+    changes: Vec<Changed<'a>>,
+}
+
+struct Shown {
+    session: Session,
+    /// As the app has it.
+    view: View,
+    touched: bool,
+}
+
+/// One paired Mac: its sessions.
+#[derive(Default)]
+pub struct Host {
+    sessions: BTreeMap<String, Shown>,
+    /// The Mac answers side questions, and can take an instruction out of its queue.
+    side_chat: bool,
+    prompt_cancel: bool,
+    /// Between `welcome` and `caught_up`: events are history and don't change state.
+    replaying: bool,
+    /// The titles of past conversations, by the id of the session each would be.
+    titles: HashMap<String, String>,
+}
+
+/// What a text of the Mac's says to the user, by what its `detail` says: null for one this version
+/// doesn't know, which is shown as it came.
+pub fn text(detail: &[u8]) -> Result<Vec<u8>, Error> {
+    let detail: Object = serde_json::from_slice(detail)?;
+    serde_json::to_vec(&text::known(&detail))
+}
+
+impl Host {
+    /// Takes one [`Call`], and gives its answer with what changed. Fails for one it can't read,
+    /// and nothing is changed then.
+    pub fn call(&mut self, json: &str) -> Result<Vec<u8>, Error> {
+        let call: Call = serde_json::from_str(json)?;
+        let mut answer = Value::Null;
+        let mut fields = json::fields(json).into_iter();
+        if let Some((_, message)) = fields.find(|(key, _)| key == "message") {
+            self.message(message, call.images, call.now);
+        } else if let (Some(s), Some(what)) = (call.s, call.what) {
+            answer = self.does(&s, what, call.now)?;
+        }
+        let changes = self
+            .sessions
+            .iter_mut()
+            .filter(|(_, shown)| shown.touched)
+            .map(|(s, shown)| shown.changed(s))
+            .collect::<Result<_, _>>()?;
+        serde_json::to_vec(&Answer { answer, changes })
+    }
+
+    fn session(&mut self, id: &str) -> Option<&mut Session> {
+        let shown = self.sessions.get_mut(id)?;
+        shown.touched = true;
+        Some(&mut shown.session)
+    }
+
+    fn all(&mut self) -> impl Iterator<Item = &mut Session> {
+        self.sessions.values_mut().map(|shown| {
+            shown.touched = true;
+            &mut shown.session
+        })
+    }
+
+    fn message(&mut self, json: &str, images: Images, now: i64) {
+        let mut sent = AsSent::default();
+        let mut fields = Object::new();
+        for (key, value) in json::fields(json) {
+            match &*key {
+                "input" => sent.input = Some(value),
+                "session_rules" => sent.session_rules = Some(value),
+                _ => {
+                    if let Ok(value) = serde_json::from_str(value) {
+                        fields.insert(key, value);
+                    }
+                }
+            }
+        }
+        let o = &fields;
+        match o.str("t") {
+            Some("welcome") => {
+                if let Some(host) = o.obj("host") {
+                    self.welcomed(o, host, now);
+                }
+            }
+            Some("caught_up") => {
+                self.replaying = false;
+                self.all().for_each(Session::caught_up);
+            }
+            Some("event") => {
+                if let Some(event) = Event::of(o, &sent, json) {
+                    self.happened(event, images, now);
+                }
+            }
+            Some("side.partial") => {
+                if let (Some(s), Some(_), Some(id), Some(text)) = (
+                    o.str("s"),
+                    o.str("side"),
+                    o.str("command_id"),
+                    o.str("text"),
+                ) && let Some(session) = self.session(s)
+                {
+                    session.side.partial(id, text);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn welcomed(&mut self, o: &Object, host: &Object, now: i64) {
+        self.replaying = true;
+        self.side_chat = host.on("side_chat");
+        self.prompt_cancel = host.on("prompt_cancel");
+        let (side_chat, prompt_cancel) = (self.side_chat, self.prompt_cancel);
+        for session in self.all() {
+            session.side.offered = side_chat;
+            session.cancels = prompt_cancel;
+        }
+        // A session may have been named, and its name cleared, meanwhile.
+        self.titles.clear();
+        let mut listed = Vec::new();
+        for summary in o.objects("sessions").filter_map(Summary::of) {
+            let id = summary.id().to_owned();
+            if !self.sessions.contains_key(&id) {
+                self.add(summary.clone());
+            }
+            if let Some(session) = self.session(&id) {
+                session.welcomed(summary, now);
+            }
+            listed.push(id);
+        }
+        // The Mac lists open sessions only: one missing has closed meanwhile.
+        for (id, shown) in &mut self.sessions {
+            if !listed.contains(id) {
+                shown.touched = true;
+                shown.session.mark_closed();
+            }
+        }
+        for (id, reason) in o.obj("gaps").into_iter().flatten() {
+            if !(reason.is_object() || reason.is_array())
+                && let Some(session) = self.session(id)
+            {
+                session.gap(reason.as_str() == Some("reset"), now);
+            }
+        }
+    }
+
+    fn add(&mut self, summary: Summary) {
+        let id = summary.id().to_owned();
+        let mut session = Session::new(summary);
+        session.side.offered = self.side_chat;
+        session.cancels = self.prompt_cancel;
+        let title = self.titles.remove(&id);
+        // Of one the user named, it may be that name.
+        if !session.named() {
+            session.set_conversation_title(title);
+        }
+        let shown = Shown {
+            session,
+            view: View::default(),
+            touched: true,
+        };
+        self.sessions.insert(id, shown);
+    }
+
+    fn happened(&mut self, event: Event, images: Images, now: i64) {
+        // Host-wide: the app keeps launches.
+        if event.s.is_empty() {
+            return;
+        }
+        if let Body::Updated(summary) = &event.body
+            && !self.sessions.contains_key(&event.s)
+        {
+            self.add(summary.clone());
+            // Replayed, so not in the welcome's list: it has closed.
+            if self.replaying
+                && let Some(session) = self.session(summary.id())
+            {
+                session.mark_closed();
+            }
+        }
+        let live = !self.replaying;
+        if let Some(session) = self.session(&event.s) {
+            session.images = images;
+            session.apply(event, live, now);
+        }
+    }
+
+    fn does(&mut self, s: &str, what: Do, now: i64) -> Result<Value, Error> {
+        if let Do::Listed { title } = what {
+            match self.session(s) {
+                Some(session) if session.named() => {}
+                Some(session) => session.set_conversation_title(title),
+                None => {
+                    if let Some(title) = title {
+                        self.titles.insert(s.to_owned(), title);
+                    }
+                }
+            }
+            return Ok(Value::Null);
+        }
+        let Some(session) = self.session(s) else {
+            return Ok(Value::Null);
+        };
+        match what {
+            Do::Write { text } => session.draft = text,
+            Do::Attempt {
+                text,
+                attachments,
+                command,
+            } => {
+                let attempt = session.attempt(text, attachments, command, now);
+                return serde_json::to_value(attempt);
+            }
+            Do::HandedOver {
+                id,
+                text,
+                attachments,
+                command,
+                draft,
+            } => session.handed_over(id, text, attachments, command, draft),
+            Do::LaunchedWith {
+                id,
+                text,
+                attachments,
+            } => session.launched_with(id, text, attachments),
+            Do::Settled { id } => session.settled(&id),
+            Do::Refused { id } => session.refused(&id),
+            Do::Unanswered { id, draft, images } => {
+                return Ok(session.unanswered(id, draft, images).into());
+            }
+            Do::Resending { id, text } => session.resending(&id, text),
+            Do::CancelBegan { id } => session.cancel_began(id),
+            Do::CancelAnswered { id } => session.cancel_answered(&id),
+            Do::Sending { name, args } => return Ok(session.sending(name, args, now).into()),
+            Do::CommandTaken { id } => session.command_taken(&id),
+            Do::CommandFailed { id, refused } => session.command_failed(&id, refused),
+            Do::RunningNotice { name, id } => session.running_notice(&name, &id, now),
+            Do::Notice { text, level } => session.local_notice(text, &level, now),
+            Do::Listed { .. } => {}
+            Do::SideShown { on } => session.side.show(on),
+            Do::SideUnread {} => session.side.open_unread(),
+            Do::SideBegin { question } => {
+                return serde_json::to_value(session.side.begin(question));
+            }
+            Do::SideFailed { id, why } => session.side.failed(&id, why),
+            Do::SideRemove { id } => session.side.remove(&id),
+            Do::SideClear {} => return Ok(session.side.clear().into()),
+            Do::SideForget { side } => session.side.forget(&side),
+            Do::SideNotCleared { side } => return Ok(session.side.not_cleared(&side).into()),
+        }
+        Ok(Value::Null)
+    }
+}
+
+impl Shown {
+    fn changed<'a>(&mut self, s: &'a str) -> Result<Changed<'a>, Error> {
+        self.touched = false;
+        let view = self.session.view();
+        let set = view.since(&self.view)?;
+        self.view = view;
+        Ok(Changed {
+            s,
+            set,
+            rows: self.session.rows.take_changes(),
+            images: std::mem::take(&mut self.session.images).into_changes(),
+        })
+    }
+}

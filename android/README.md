@@ -1,6 +1,6 @@
 # Denrei for Android
 
-The Android app: Kotlin and Jetpack Compose, on the Rust core in [`daemon/crates/denrei-device`](../daemon/crates/denrei-device). [docs/spec/10-android-app.md](../docs/spec/10-android-app.md) describes it.
+The Android app: Kotlin and Jetpack Compose, on the Rust cores [`denrei-device`](../daemon/crates/denrei-device), which connects to the Macs, and [`denrei-app`](../daemon/crates/denrei-app), which has the sessions. [docs/spec/10-android-app.md](../docs/spec/10-android-app.md) describes it.
 
 ## Building
 
@@ -13,7 +13,7 @@ It needs:
 ```sh
 cd android
 ./gradlew :app:installDebug          # builds the core too, and installs the app on the connected device
-./gradlew :app:testDebugUnitTest     # the unit tests; the first run downloads Android for Robolectric
+./gradlew :app:testDebugUnitTest     # the unit tests, with the core built for this machine; the first run downloads Android for Robolectric
 ./gradlew :app:assembleRelease       # both ABIs, minified and unsigned
 ```
 
