@@ -22,7 +22,7 @@
 {"claude:a last_activity": 1765700019000, "claude:a pending": [{"delivery": "Queued", "id": "c", "queued": true, "text": "q"}], "claude:a seq": 19},
 {"claude:a last_activity": 1765700020000, "claude:a pending": {"keep": 1, "then": [{"delivery": "Queued (position 1)", "id": "c2", "queued": true, "text": "q"}]}, "claude:a seq": 20},
 {"claude:a last_activity": 1765700021000, "claude:a seq": 21},
-{"claude:a approval": {"answerable": true, "exact": true, "input": null, "n": 3, "options": [], "summary": "", "tool": ""}, "claude:a last_activity": 1765700022000, "claude:a seq": 22},
+{"claude:a approval": {"answerable": true, "exact": true, "input": null, "n": 3, "options": [], "rules_known": true, "session_exact": true, "summary": "", "tool": ""}, "claude:a last_activity": 1765700022000, "claude:a seq": 22},
 {"claude:a approval": null, "claude:a last_activity": 1765700023000, "claude:a layout": {"keep": 5, "then": ["notice 23 x1"]}, "claude:a rows": {"keep": 8, "then": [{"at": 1765700023000, "id": "23", "level": "info", "notice": ""}]}, "claude:a seq": 23},
 {"claude:a last_activity": 1765700024000, "claude:a seq": 24},
 {"claude:a last_activity": 1765700025000, "claude:a seq": 25},

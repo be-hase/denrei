@@ -308,7 +308,8 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
             "command_runs" -> session().runningNotice(need("name"), need("id"))
             "command_taken" -> session().commandTaken(need("id"))
             "command_failed" -> session().commandFailed(need("id"), o.isOn("on"))
-            "commands" -> session().commandsLoaded(SlashCommand.list(o.obj("data")), o.isOn("on"))
+            // `on`: the Mac is too old to list them.
+            "commands" -> session().let { if (o.isOn("on")) it.commandsUnsupported() else it.commandsListed(o.obj("data")) }
             "commands_failed" -> session().commandsFailed(need("why"))
             "settings_answered" -> session().settingsAnswered(MacText.of(o, "text"))
             "side_shown" -> session().side.shown = o.isOn("on")
@@ -636,7 +637,8 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
                 of(
                     "n" to a.n, "tool" to a.tool, "summary" to a.summary, "input" to a.input.takeIf { a.exact }, "command" to a.command, "cwd" to a.cwd,
                     "options" to JsonArray(a.options.map(::JsonPrimitive)), "digest" to a.digest, "displayable" to a.displayable,
-                    "rules" to a.sessionRules, "rules_partial" to a.sessionRulesPartial, "diff" to a.diff,
+                    "rules_partial" to a.sessionRulesPartial, "rules_say" to texts(a.sessionRules), "rules_known" to a.sessionRulesKnown,
+                    "session_exact" to a.sessionExact, "diff" to a.diff,
                     "diff_partial" to a.diffPartial, "exact" to a.exact, "answerable" to m.canAnswer(a),
                 )
             },
@@ -659,13 +661,29 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
             "seq" to m.lastSeq,
             "last_activity" to m.lastActivity.takeIf { it != 0L }?.let(::time),
             "images" to texts(m.imageIds),
-            "palette" to texts(m.paletteCommands.map { it.name + " " + it.run.text }),
+            "palette" to texts(m.commands.map { it.name + " " + it.run.name.lowercase() }),
             "palette_state" to when (val state = m.commandsState) {
                 CommandsState.NotLoaded -> null
                 CommandsState.Loading -> "loading"
                 CommandsState.Loaded -> "loaded"
                 CommandsState.Unsupported -> "unsupported"
                 is CommandsState.Failed -> "failed: " + state.why
+            },
+            // What the draft names, and what the palette lists while a name is typed.
+            "typing" to m.typed?.query,
+            "suggests" to texts(
+                m.typed?.sections.orEmpty().flatMap { (title, commands) ->
+                    commands.map { "$title: ${it.written}${it.tag?.let { tag -> " [$tag]" }.orEmpty()} ${it.about}" }
+                },
+            ),
+            "names" to m.typed?.let { typed ->
+                typed.command?.let {
+                    of(
+                        "command" to it.name, "args" to typed.args.ifEmpty { null }, "app" to it.isLocal, "waits" to it.takesArguments,
+                        "now" to it.runsNow, "hint" to typed.hint,
+                        "sends" to if (it.run == SlashCommand.Run.AGENT) m.instruction().text else null,
+                    )
+                }
             },
             // What a device may do with it, and what it is told of that.
             "at_mac" to m.atMac?.let<AtMac, String>(::atMacLabel),

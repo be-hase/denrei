@@ -289,7 +289,11 @@ final class ScenarioRun {
         case "command_runs": try session().runningNotice(need("name"), need("id"))
         case "command_taken": try session().commandTaken(need("id"))
         case "command_failed": try session().commandFailed(need("id"), refused: on)
-        case "commands": try session().commandsLoaded(SlashCommand.list(data: o["data"]), unsupported: on)
+        // `on`: the Mac is too old to list them.
+        case "commands" where on:
+            let model = try session()
+            model.commandsLoaded(SlashCommand.fallback(launched: model.summary.surface == .launched), unsupported: true)
+        case "commands": try session().commandsLoaded(SlashCommand.list(data: o["data"]))
         case "commands_failed": try session().commandsFailed(need("why"))
         case "settings_answered": try session().settingsAnswered(text("text").map { MacText($0, detail: o["detail"]) })
         case "side_shown": try session().side.shown = on
@@ -653,7 +657,9 @@ final class ScenarioRun {
             object([
                 "n": .integer(a.n), "tool": .string(a.tool), "summary": .string(a.summary), "input": a.exactNumbers ? a.input : nil, "command": text(a.command),
                 "cwd": text(a.cwd), "options": .array(a.options.map { .string($0.rawValue) }), "digest": text(a.digest),
-                "displayable": flag(a.displayable), "rules": a.sessionRules, "rules_partial": flag(a.sessionRulesPartial),
+                "displayable": flag(a.displayable), "rules_partial": flag(a.sessionRulesPartial),
+                "rules_say": list(SessionRules.lines(a.sessionRules).map(JSONValue.string)), "rules_known": flag(SessionRules.allKnown(a.sessionRules)),
+                "session_exact": flag(SessionRules.allKnown(a.sessionRules) && !a.sessionRulesPartial && a.exactNumbers),
                 "diff": text(a.diff), "diff_partial": flag(a.diffPartial), "exact": flag(a.exactNumbers),
                 "answerable": flag(m.canAnswer(a)),
             ])
@@ -682,6 +688,27 @@ final class ScenarioRun {
         case .loaded: .string("loaded")
         case .unsupported: .string("unsupported")
         case .failed(let why): .string("failed: " + why)
+        }
+        // What the draft names, and what the palette lists while a name is typed.
+        let agent = m.summary.agent
+        if m.summary.status != .closed, let query = SlashPalette.query(m.draft, agent: agent) {
+            o["typing"] = .string(query)
+            let anytime = m.takesSettingsAnytime
+            o["suggests"] = list(SlashPalette.sections(m.paletteCommands, query: query, agent: agent).flatMap { section, commands in
+                commands.map { c in
+                    let tag = SlashPalette.tag(c).map { " [\($0)]" } ?? ""
+                    let about = SlashPalette.about(c, agent: agent, inPlace: anytime)
+                    return .string("\(section.title): \(SlashPalette.written(c, agent: agent))\(tag) \(about)")
+                }
+            })
+        }
+        if let (command, args) = SlashPalette.named(m.draft, in: m.paletteCommands, agent: agent) {
+            o["names"] = object([
+                "command": .string(command.name), "args": args.isEmpty ? nil : .string(args), "app": flag(SlashPalette.isLocal(command)),
+                "waits": flag(SlashPalette.takesArguments(command)), "now": flag([.daemon, .settings, .newSession].contains(command.run)),
+                "hint": command.run != .none && args.isEmpty && command.hint != "" ? text(command.hint) : nil,
+                "sends": command.run == .agent ? .string(PromptCommand(name: command.name, args: args).text(for: agent)) : nil,
+            ])
         }
         // What a device may do with it, and what it is told of that.
         o["at_mac"] = m.atMac.map { .string(AtMac.label($0)) }

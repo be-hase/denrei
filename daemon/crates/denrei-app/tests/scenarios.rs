@@ -1,7 +1,7 @@
 //! The scenarios both apps play (`protocol/scenarios`), played here as an app would: it keeps what
 //! [`Host::call`] says changed, and what it has then is what is expected of a session. Those that
-//! ask the Mac something are left to the apps, and so is what they make of it themselves (the
-//! palette, how rows fold, what a menu offers).
+//! ask the Mac something are left to the apps, and so is what they make of it themselves (how
+//! rows fold, what a menu offers).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 type Object = Map<String, Value>;
 
 /// The facts of a session that are the core's, by their names in a scenario.
-const FACTS: [&str; 39] = [
+const FACTS: [&str; 44] = [
     "title",
     "directory",
     "status",
@@ -53,6 +53,11 @@ const FACTS: [&str; 39] = [
     "has_settings",
     "command_at_mac",
     "fresh",
+    "palette",
+    "palette_state",
+    "typing",
+    "suggests",
+    "names",
 ];
 
 #[test]
@@ -368,7 +373,10 @@ impl App {
             "side_cleared" => self.act(s, "side_forget", json!({"side": step["side"]})),
             "side_not_cleared" => self.act(s, "side_not_cleared", json!({"side": step["side"]})),
             // The app's own.
-            "side_write" | "side_add" | "commands" | "commands_failed" => Value::Null,
+            "side_write" | "side_add" => Value::Null,
+            "commands" if on => self.act(s, "commands_unsupported", json!({})),
+            "commands" => self.act(s, "commands_listed", json!({"data": step["data"]})),
+            "commands_failed" => self.act(s, "commands_failed", json!({"why": step["why"]})),
             "launch_taken" => {
                 let mut taken = step.clone();
                 taken["resent"] = on.into();
@@ -417,7 +425,11 @@ impl App {
     }
 
     /// A fact of a session as a scenario says it: null for what is off, empty or absent.
-    fn fact(&self, session: &str, fact: &str) -> Value {
+    fn fact(&mut self, session: &str, fact: &str) -> Value {
+        let sent = match fact {
+            "names" => self.act(&session.into(), "instruction", json!({})),
+            _ => Value::Null,
+        };
         let Some(shown) = self.sessions.get(session) else {
             return Value::Null;
         };
@@ -466,6 +478,53 @@ impl App {
             "status" | "turn" => {
                 return field("summary")[fact].as_str().unwrap_or_default().into();
             }
+            "palette" => {
+                let name = |c: &Value| {
+                    let words = [&c["name"], &c["run"]].map(|word| word.as_str().unwrap());
+                    Value::from(words.join(" "))
+                };
+                objects("commands").iter().map(name).collect()
+            }
+            "palette_state" => match &field("commands_state") {
+                Value::String(state) if state == "not_loaded" => Value::Null,
+                Value::String(state) => state.as_str().into(),
+                state => format!("failed: {}", state["failed"].as_str().unwrap()).into(),
+            },
+            // The palette is open, also with nothing typed after the `/`.
+            "typing" => return field("typed")["query"].clone(),
+            "suggests" => {
+                let commands = objects("commands");
+                let row = |title: &Value, at: &Value| {
+                    let c = &commands[usize::try_from(at.as_u64().unwrap()).unwrap()];
+                    let tag = match &c["tag"] {
+                        Value::Null => String::new(),
+                        tag => format!(" [{}]", english(tag)),
+                    };
+                    let (written, about) = (c["written"].as_str().unwrap(), english(&c["about"]));
+                    Value::from(format!("{}: {written}{tag} {about}", english(title)))
+                };
+                let typed = field("typed");
+                let sections = typed["sections"].as_array().cloned().unwrap_or_default();
+                let sections = sections.iter();
+                sections
+                    .flat_map(|section| {
+                        let listed = section[1].as_array().unwrap().iter();
+                        listed.map(|at| row(&section[0], at)).collect::<Vec<_>>()
+                    })
+                    .collect()
+            }
+            "names" => {
+                let typed = field("typed");
+                let Some(at) = typed["command"].as_u64() else {
+                    return Value::Null;
+                };
+                let c = &objects("commands")[usize::try_from(at).unwrap()];
+                let args = typed["args"].as_str().filter(|args| !args.is_empty());
+                given(json!({
+                    "command": c["name"], "args": args, "app": c["app"], "waits": c["waits"], "now": c["now"],
+                    "hint": says(&typed["hint"]), "sends": (c["run"] == "agent").then_some(&sent["text"]),
+                }))
+            }
             "stop_gen" if field("stoppable") != true => Value::Null,
             "approval" => {
                 let a = field("approval");
@@ -480,8 +539,9 @@ impl App {
                 given(json!({
                     "n": a["n"], "tool": a["tool"], "summary": a["summary"], "input": input,
                     "command": a["command"], "cwd": a["cwd"], "options": a["options"], "digest": a["digest"],
-                    "displayable": a["displayable"], "rules": as_sent(&a["session_rules"]),
-                    "rules_partial": a["session_rules_partial"], "diff": a["diff"],
+                    "displayable": a["displayable"], "rules_partial": a["session_rules_partial"],
+                    "rules_say": given_list(&a["session_rules"]), "rules_known": a["session_rules_known"],
+                    "diff": a["diff"], "session_exact": a["session_exact"],
                     "diff_partial": a["diff_partial"], "exact": a["exact"],
                     "answerable": field("catching_up") != true,
                 }))
@@ -594,6 +654,15 @@ fn known(detail: &Value) -> Option<Value> {
 }
 
 /// Without what is absent or off.
+/// The texts in English; null for none.
+fn given_list(texts: &Value) -> Value {
+    let texts: Vec<_> = texts.as_array().unwrap().iter().map(english).collect();
+    if texts.is_empty() {
+        return Value::Null;
+    }
+    texts.into()
+}
+
 fn given(value: Value) -> Value {
     let Value::Object(mut o) = value else {
         return value;

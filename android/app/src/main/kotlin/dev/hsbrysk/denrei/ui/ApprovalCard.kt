@@ -46,7 +46,6 @@ import dev.hsbrysk.denrei.model.Agent
 import dev.hsbrysk.denrei.model.ApprovalRequest
 import dev.hsbrysk.denrei.model.Decision
 import dev.hsbrysk.denrei.model.SessionModel
-import dev.hsbrysk.denrei.model.SessionRules
 import dev.hsbrysk.denrei.model.indentedJson
 import dev.hsbrysk.denrei.model.main
 import dev.hsbrysk.denrei.tr
@@ -193,8 +192,7 @@ private fun Card(
             }
             if (session) {
                 // Not next to a rule that can't be shown exactly.
-                val shown = SessionRules.allKnown(approval.sessionRules) && !approval.sessionRulesPartial && approval.exact
-                OutlinedButton({ send(Decision.ALLOW_SESSION, null) }, enabled = can && shown) { Text(tr("Allow for this session")) }
+                OutlinedButton({ send(Decision.ALLOW_SESSION, null) }, enabled = can && approval.sessionExact) { Text(tr("Allow for this session")) }
             }
             if (Decision.ALLOW in approval.options) {
                 Button({ send(Decision.ALLOW, null) }, enabled = can && approval.exact) { Text(tr("Allow")) }
@@ -227,13 +225,12 @@ private fun TimeLeft(until: Long, atMac: Boolean) {
 }
 
 private fun rulesText(approval: ApprovalRequest): String {
-    val lines = SessionRules.lines(approval.sessionRules)
-    val said = lines.joinToString("; ")
+    val said = approval.sessionRules.joinToString("; ")
     return when {
         approval.sessionRulesPartial ->
             tr("Allow for this session would also add rules that masking changed, so they can't be shown in full here: %@. Only this request can be allowed.", said)
-        lines.isEmpty() -> tr("Allow for this session adds no rule here: it allows this request only.")
-        !SessionRules.allKnown(approval.sessionRules) ->
+        approval.sessionRules.isEmpty() -> tr("Allow for this session adds no rule here: it allows this request only.")
+        !approval.sessionRulesKnown ->
             tr("Allow for this session would also change rules that can't be shown in full here: %@. Only this request can be allowed.", said)
         else -> tr("Allow for this session also applies, until the session ends: %@", said)
     }

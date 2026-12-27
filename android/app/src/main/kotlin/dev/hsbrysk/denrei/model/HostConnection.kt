@@ -466,18 +466,13 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
     /** It hasn't said, or it didn't resume conversations, which it does once it is updated. */
     fun asksAgain(agent: String) = agent !in resumes || agent !in models
 
-    /** A Mac too old for it gets the device's own built-ins. */
-    suspend fun loadCommands(session: SessionModel) {
-        if (!online || session.commandsState == CommandsState.Loading) return
-        session.commandsLoading()
+    /** Asks for the slash commands of [session]. [old]: only if there are none, or they are old. */
+    suspend fun loadCommands(session: SessionModel, old: Boolean = false) {
+        if (!online || !session.loadsCommands(old)) return
         try {
-            session.commandsLoaded(SlashCommand.list(send(Op.commandsList(session.id)).data))
+            session.commandsListed(send(Op.commandsList(session.id)).data)
         } catch (e: Trouble) {
-            if ((e as? CommandFailed)?.code == "unsupported") {
-                session.commandsLoaded(SlashCommand.fallback(session.summary.surface == SessionSummary.LAUNCHED), true)
-            } else {
-                session.commandsFailed(e.userText)
-            }
+            if ((e as? CommandFailed)?.code == "unsupported") session.commandsUnsupported() else session.commandsFailed(e.userText)
         }
     }
 
@@ -561,14 +556,11 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
         main.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 val draft = session.draft
-                val agent = session.summary.agent
                 // A skill goes as the agent takes it, as in an instruction.
-                val named = SlashPalette.named(draft, session.paletteCommands, agent)
-                    ?.takeIf { (command, _) -> command.run == SlashCommand.Run.AGENT }
-                    ?.let { (command, args) -> PromptCommand(command.name, args).text(agent) }
+                val text = session.instruction().text
                 val uploaded = if (session.images.isEmpty) null else session.images.upload(this@HostConnection)
                 val request = session.resumeRequest(session.summary.settings, copy = true)
-                    ?.copy(prompt = named ?: draft.trim(), attachments = uploaded?.ids.orEmpty())
+                    ?.copy(prompt = text, attachments = uploaded?.ids.orEmpty())
                     ?: throw CommandFailed("not_found")
                 if (!fits(request)) throw CommandFailed("too_large")
                 val command = copy.command(request)

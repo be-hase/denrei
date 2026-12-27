@@ -1,6 +1,6 @@
 //! What the apps make of the Mac's messages, the same on every platform: the sessions, their
-//! timelines, what waits to be sent, the launches, and what may be done with a session. No screen,
-//! no connection, no clock, no storage and no language of its own.
+//! timelines, what waits to be sent, the slash commands, the launches, and what may be done with a
+//! session. No screen, no connection, no clock, no storage and no language of its own.
 //!
 //! An app has a [`Host`] for each paired Mac. It hands over what the Mac says and what the user
 //! does, as JSON ([`Host::call`]), and gets back what changed, to be shown: the fields of a session
@@ -10,12 +10,14 @@
 //!
 //! What depends on nothing but what is asked needs no [`Host`]: [`ask`].
 
+mod commands;
 mod event;
 mod images;
 mod json;
 mod launches;
 mod may;
 mod rows;
+mod rules;
 mod session;
 mod settings;
 mod side;
@@ -120,6 +122,21 @@ enum Do {
         text: String,
         level: String,
     },
+    /// The Mac's slash commands are wanted. `old`: only if there are none, or they are old.
+    LoadCommands {
+        old: bool,
+    },
+    CommandsListed {
+        #[serde(default)]
+        data: Object,
+    },
+    /// The Mac is too old to list them.
+    CommandsUnsupported {},
+    CommandsFailed {
+        why: String,
+    },
+    /// What the composer has is sent: as what?
+    Instruction {},
     /// The Mac listed its conversation among the past ones, with this title. The session may not
     /// be here yet.
     Listed {
@@ -480,6 +497,14 @@ impl Host {
             Do::RunningNotice { name, id } => session.running_notice(&name, &id, now),
             Do::Notice { text, level } => session.local_notice(text, &level, now),
             Do::Listed { .. } | Do::CopyTaken { .. } => {}
+            Do::LoadCommands { old } => return Ok(session.commands.load(old, now).into()),
+            Do::CommandsListed { data } => session.commands.listed(&data, now),
+            Do::CommandsUnsupported {} => {
+                let launched = session.summary().surface() == "launched";
+                session.commands.unsupported(launched, now);
+            }
+            Do::CommandsFailed { why } => session.commands.failed(why),
+            Do::Instruction {} => return serde_json::to_value(session.instruction()),
             Do::CopyBegin {} => session.copy.begin(),
             Do::CopyCommand { request } => return Ok(session.copy.command(&request).into()),
             Do::CopySent(sent) => session.copy.sent(sent),

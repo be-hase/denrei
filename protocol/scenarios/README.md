@@ -20,7 +20,7 @@ A step with `do` is something the user, or the app for them, does in session `s`
 | `cancel`, `cancel_answered` | Cancel was tapped for the queued instruction `id`, and the Mac answered |
 | `send_again` | Send Again on the row of `id` |
 | `command`, `command_runs`, `command_taken`, `command_failed` | A command the Mac runs: sent `as` a name, its row shown, taken, or failed (with `on`, refused) |
-| `commands`, `commands_failed`, `settings_answered`, `conversation_title` | Answers of the Mac to what the app asked |
+| `commands`, `commands_failed`, `settings_answered`, `conversation_title` | Answers of the Mac to what the app asked (`commands` with `on`: it is too old to list them) |
 | `side_…` | The side chat: its sheet shown (`on`) or not, a question asked `as` a name, and so on |
 | `settings_open`, `settings_pick`, `settings_close` | The model and effort of `s`, or with `on` what Resume begins with: opened, `model`, `effort` or `mode` picked, and closed |
 | `launch_taken`, `failure_seen`, `dismiss` | The Mac took a launch (`on`: one sent again), its failure was seen, a notice dismissed |

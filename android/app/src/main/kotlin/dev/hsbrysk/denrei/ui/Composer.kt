@@ -55,11 +55,9 @@ import dev.hsbrysk.denrei.model.Modes
 import dev.hsbrysk.denrei.model.NotUploaded
 import dev.hsbrysk.denrei.model.Op
 import dev.hsbrysk.denrei.model.PromptAttempt
-import dev.hsbrysk.denrei.model.PromptCommand
 import dev.hsbrysk.denrei.model.Section
 import dev.hsbrysk.denrei.model.SessionModel
 import dev.hsbrysk.denrei.model.SlashCommand
-import dev.hsbrysk.denrei.model.SlashPalette
 import dev.hsbrysk.denrei.model.Trouble
 import dev.hsbrysk.denrei.model.Turn
 import dev.hsbrysk.denrei.model.modelLabel
@@ -108,18 +106,16 @@ class ComposerState(
     private val text get() = session.draft.trim()
     val pristine get() = text.isEmpty() && session.images.isEmpty
 
-    private val named get() = SlashPalette.named(session.draft, session.paletteCommands, agent)
-    private val runsNow get() = named?.first?.runsNow == true
+    private val runsNow get() = session.typed?.command?.runsNow == true
 
     /** What is sent waits: for the turn to end, or for the conversation to be closed at the Mac. */
     val queues get() = (session.summary.turn != Turn.IDLE || session.may.openAtMac) && !runsNow
 
     /** The name being typed after `/`, while the palette is open. */
-    val query get() = if (session.summary.closed || sending) null else SlashPalette.query(session.draft, agent)
+    val query get() = if (sending) null else session.typed?.query
 
     /** What the command named takes, while nothing is written after it. */
-    val hint: String?
-        get() = named?.let { (command, args) -> command.hint?.takeIf { command.run != SlashCommand.Run.NONE && args.isEmpty() && it.isNotEmpty() } }
+    val hint get() = session.typed?.hint
 
     /** What is written while another Codex has the conversation goes with a copy of it. */
     val canSend
@@ -138,7 +134,7 @@ class ComposerState(
 
     fun choose(command: SlashCommand) {
         if (command.takesArguments) {
-            session.draft = command.written(agent) + " "
+            session.draft = command.written + " "
         } else {
             session.draft = ""
             perform(command, "")
@@ -192,11 +188,8 @@ class ComposerState(
     fun submit() {
         if (!canSend) return
         val raw = session.draft
-        val named = named
-        if (named != null && named.first.runsNow) return perform(named.first, named.second)
-        // One the agent runs is named in the instruction: the Mac checks it, and builds what the agent gets.
-        val command = named?.takeIf { it.first.run == SlashCommand.Run.AGENT }?.let { PromptCommand(it.first.name, it.second) }
-        val text = command?.text(agent) ?: text
+        session.typed?.let { typed -> typed.command?.takeIf { it.runsNow }?.let { return perform(it, typed.args) } }
+        val (text, command) = session.instruction()
         sending = true
         error = null
         note = null
@@ -271,8 +264,9 @@ fun Composer(state: ComposerState, room: Dp, openSettings: () -> Unit, openModes
     val focused = LocalFocusManager.current
     val query = state.query
     LaunchedEffect(query != null, host.online) {
-        // Asked for as the palette opens, and again once the Mac's list is old.
-        if (query != null && session.commandsStale) host.loadCommands(session)
+        // Asked for as the palette opens, and again once the Mac's list is old. The answer is waited for
+        // also when the palette closes meanwhile.
+        if (query != null) main.launch { host.loadCommands(session, old = true) }
     }
     LaunchedEffect(state.online) {
         if (state.online && session.may.settings && state.agent !in host.models) host.loadModels(state.agent)

@@ -5,7 +5,7 @@
     {"mac": {"t": "caught_up"}},
     {"do": "commands", "s": "claude:a", "data": {"commands": [{"name": "compact", "description": "Compact", "kind": "builtin", "run": "daemon"}, {"name": "btw", "kind": "builtin", "run": "daemon"}, {"name": "review", "description": "Review", "kind": "skill", "source": "plugin:tools", "run": "agent"}, {"name": "compact", "run": "agent"}, {"name": "copy", "run": "agent"}, {"name": "odd", "run": "later"}, {"description": "no name"}]}},
     {"do": "commands_failed", "s": "claude:a", "why": "offline"},
-    {"do": "commands", "s": "codex:c", "data": {"commands": [{"name": "compact", "run": "daemon"}]}, "on": true},
+    {"do": "commands", "s": "codex:c", "on": true},
     {"mac": {"t": "event", "s": "codex:c", "seq": 1, "at": 1765700001000, "kind": "session.updated", "id": "codex:c", "agent": "codex", "cwd": "/src/shop", "surface": "launched", "rc": true, "status": "active", "turn": "idle", "launch": {"id": "l-c", "archived": true}}},
     {"mac": {"t": "event", "s": "codex:c", "seq": 2, "at": 1765700002000, "kind": "session.updated", "id": "codex:c", "agent": "codex", "cwd": "/src/shop", "surface": "launched", "rc": true, "status": "active", "turn": "idle", "launch": {"id": "l-c", "mac": {"place": "codex_app", "state": "idle", "app": "ChatGPT", "copy": true}}}},
     {"do": "write", "s": "claude:a", "text": "/context"},

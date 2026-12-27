@@ -11,7 +11,7 @@ It runs on Android 10 (API 29) or later, on phones and tablets, and is built fro
 | Part | What |
 | --- | --- |
 | `daemon/crates/denrei-device` | The device core: pairing, finding a Mac, the channels and their resumption, relay requests, unpairing. A Rust library in the app |
-| `daemon/crates/denrei-app` | The sessions, in the same library: what a session is called, its timeline, what became of an instruction, the approval, the composer's text, the side chat, the launches, what may be done with a session, and what the pickers of a model, an effort and a permission mode show, from the Mac's messages and what the user does |
+| `daemon/crates/denrei-app` | The sessions, in the same library: what a session is called, its timeline, what became of an instruction, the approval and what its rules say, the composer's text, the slash commands with those its palette lists, the side chat, the launches, what may be done with a session, and what the pickers of a model, an effort and a permission mode show, from the Mac's messages and what the user does |
 | `core/` (Kotlin) | What the device core asks of the platform, and what the app asks of both: keys, the list of Macs, discovery, the network's state, speech |
 | `model/` | The Macs, what their sessions and launches show as `denrei-app` says it, New Session and images. Used on the main thread |
 | `ui/` | The screens, in Jetpack Compose |

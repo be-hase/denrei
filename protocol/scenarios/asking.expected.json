@@ -4,7 +4,7 @@
 {"claude:a activity": "Thinking…", "claude:a activity_since": 1765700001000, "claude:a activity_spoken": "Thinking…", "claude:a end_asks": true, "claude:a end_says": "Its agent stops on the Mac, and the work under way is interrupted.\nThe conversation stays, and you can resume it at any time.", "claude:a last_activity": 1765700001000, "claude:a seq": 1, "claude:a stop_gen": 4, "claude:a stoppable": true, "claude:a turn": "running", "claude:a turn_runs": true, "list.idle": {"keep": 0, "then": ["codex:b"]}, "list.running": ["claude:a"]},
 {"sent": [{"command_id": "{{q1.command}}", "gen": 4, "op": "turn.stop", "s": "claude:a", "sent_at": "now", "t": "cmd"}]},
 {"answer stop": "Nothing runs."},
-{"claude:a approval": {"answerable": true, "digest": "d3", "displayable": true, "exact": true, "input": {"command": "ls"}, "n": 3, "options": ["allow", "allow_session", "deny"], "summary": "Bash: ls", "tool": "Bash"}, "claude:a last_activity": 1765700002000, "claude:a seq": 2},
+{"claude:a approval": {"answerable": true, "digest": "d3", "displayable": true, "exact": true, "input": {"command": "ls"}, "n": 3, "options": ["allow", "allow_session", "deny"], "rules_known": true, "session_exact": true, "summary": "Bash: ls", "tool": "Bash"}, "claude:a last_activity": 1765700002000, "claude:a seq": 2},
 {"sent": {"keep": 1, "then": [{"command_id": "{{q2.command}}", "decision": "deny", "digest": "d3", "n": 3, "op": "approval.decide", "reason": "Not here", "s": "claude:a", "sent_at": "now", "t": "cmd"}]}},
 {"answer deny": {"failed": "The Mac refused (changed)."}},
 {"sent": {"keep": 2, "then": [{"command_id": "{{q3.command}}", "decision": "allow", "digest": "d3", "n": 3, "op": "approval.decide", "s": "claude:a", "sent_at": "now", "t": "cmd"}]}},

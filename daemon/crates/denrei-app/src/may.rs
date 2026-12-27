@@ -84,9 +84,9 @@ pub(crate) struct May {
     /// Something at the Mac has it: the Mac queues instructions meanwhile.
     open_at_mac: bool,
     /// Another Codex at the Mac has its thread: this device can go on in a copy.
-    copy: bool,
+    pub copy: bool,
     /// Its Codex thread is archived: nothing goes on in it until it is taken out.
-    archived: bool,
+    pub archived: bool,
     /// It ended here, and something at the Mac may still have it.
     maybe_open_at_mac: bool,
 
@@ -113,7 +113,7 @@ pub(crate) struct May {
     /// It has settings to change.
     settings: bool,
     /// It takes them in place, during a turn too: Claude Code that the Mac's denrei runs.
-    settings_anytime: bool,
+    pub settings_anytime: bool,
     /// Why they can't be changed now.
     settings_blocked: Option<Text>,
 

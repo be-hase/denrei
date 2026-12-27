@@ -29,19 +29,17 @@ import dev.hsbrysk.denrei.model.CommandsState
 import dev.hsbrysk.denrei.model.HostConnection
 import dev.hsbrysk.denrei.model.SessionModel
 import dev.hsbrysk.denrei.model.SlashCommand
-import dev.hsbrysk.denrei.model.SlashPalette
 import dev.hsbrysk.denrei.tr
 
 /** Above the composer while a command's name is typed: those that match, by section. Choosing doesn't send. */
 @Composable
 fun Palette(session: SessionModel, host: HostConnection, query: String, room: Dp, choose: (SlashCommand) -> Unit) {
-    val agent = session.summary.agent
-    val sections = SlashPalette.sections(session.paletteCommands, query, agent)
+    val sections = session.typed?.sections.orEmpty()
     val note = when (val state = session.commandsState) {
         CommandsState.Loading -> tr("Loading commands…")
         CommandsState.NotLoaded -> if (host.online) tr("Loading commands…") else tr("Connect to the Mac to see commands")
         // With an earlier list, that shows on.
-        is CommandsState.Failed -> tr("The commands couldn't be loaded: %@", state.why).takeIf { session.commandsMissing }
+        is CommandsState.Failed -> tr("The commands couldn't be loaded: %@", state.why).takeIf { !session.commandsKnown }
         else -> null
     }
     Surface(
@@ -51,7 +49,7 @@ fun Palette(session: SessionModel, host: HostConnection, query: String, room: Dp
         LazyColumn(Modifier.heightIn(max = minOf(room, 290.dp)), contentPadding = PaddingValues(bottom = 8.dp)) {
             for ((title, commands) in sections) {
                 item(title) { SectionTitle(title, Modifier.padding(top = 0.dp)) }
-                items(commands, { it.name }) { Row(it, agent, query, session.may.settingsAnytime, choose) }
+                items(commands, { it.name }) { Row(it, query, choose) }
             }
             if (note != null || sections.isEmpty()) {
                 item("note") { Quiet(note ?: tr("No command matches"), Modifier.padding(16.dp)) }
@@ -61,7 +59,7 @@ fun Palette(session: SessionModel, host: HostConnection, query: String, room: Dp
 }
 
 @Composable
-private fun Row(command: SlashCommand, agent: String, query: String, inPlace: Boolean, choose: (SlashCommand) -> Unit) {
+private fun Row(command: SlashCommand, query: String, choose: (SlashCommand) -> Unit) {
     val runs = command.run != SlashCommand.Run.NONE
     Column(
         Modifier.fillMaxWidth().clickable(runs) { choose(command) }.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -69,13 +67,13 @@ private fun Row(command: SlashCommand, agent: String, query: String, inPlace: Bo
     ) {
         Row(Modifier.alpha(if (runs) 1f else 0.45f), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
             Text(
-                highlighted(command.written(agent), query, MaterialTheme.colorScheme.primary), Modifier.weight(1f),
+                highlighted(command.written, query, MaterialTheme.colorScheme.primary), Modifier.weight(1f),
                 fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.MiddleEllipsis,
                 style = MaterialTheme.typography.bodyMedium.mono,
             )
             command.tag?.let { Quiet(it, maxLines = 1) }
         }
-        command.about(agent, inPlace).takeIf { it.isNotEmpty() }?.let { Quiet(it, maxLines = 2) }
+        command.about.takeIf { it.isNotEmpty() }?.let { Quiet(it, maxLines = 2) }
     }
 }
 

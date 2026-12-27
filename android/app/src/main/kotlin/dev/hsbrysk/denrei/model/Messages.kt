@@ -486,9 +486,13 @@ data class ApprovalRequest(
     val tool: String,
     val summary: String,
     val input: JsonElement,
-    /** What Allow for this session adds. */
-    val sessionRules: JsonElement?,
+    /** What Allow for this session adds, a line each; masking may have changed it. */
+    val sessionRules: List<String>,
     val sessionRulesPartial: Boolean,
+    /** All of that is known exactly. */
+    val sessionRulesKnown: Boolean,
+    /** Allow for this session can be offered: not next to a rule that isn't shown exactly. */
+    val sessionExact: Boolean,
     val diff: String?,
     val diffPartial: Boolean,
     val diffDetail: JsonObject?,
@@ -508,8 +512,10 @@ data class ApprovalRequest(
             tool = o.str("tool").orEmpty(),
             summary = o.str("summary").orEmpty(),
             input = o.asSent("input") ?: JsonNull,
-            sessionRules = o.asSent("session_rules"),
+            sessionRules = o.list("session_rules").orEmpty().map { it.said() },
             sessionRulesPartial = o.isOn("session_rules_partial"),
+            sessionRulesKnown = o.isOn("session_rules_known"),
+            sessionExact = o.isOn("session_exact"),
             diff = o.str("diff"),
             diffPartial = o.isOn("diff_partial"),
             diffDetail = o.obj("diff_detail"),

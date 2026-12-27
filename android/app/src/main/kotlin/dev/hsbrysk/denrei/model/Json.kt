@@ -68,16 +68,6 @@ private fun sorted(e: JsonElement): JsonElement = when (e) {
 /** The whole value as indented JSON with sorted keys. Numbers are as they were sent. */
 val JsonElement.indentedJson: String get() = indented.encodeToString(JsonElement.serializer(), sorted(this))
 
-/** On one line, with sorted keys. */
-val JsonElement.compactJson: String get() = sorted(this).toString()
-
 /** For showing a tool's input: its only text as it is, anything else as JSON. */
 val JsonElement.pretty: String
     get() = (this as? JsonObject)?.values?.singleOrNull()?.text ?: if (this is JsonNull) "" else indentedJson
-
-/** Whether a string anywhere in it, keys included, contains [needle]. */
-fun JsonElement.containsText(needle: String): Boolean = when (this) {
-    is JsonObject -> any { needle in it.key || it.value.containsText(needle) }
-    is JsonArray -> any { it.containsText(needle) }
-    is JsonPrimitive -> isString && needle in content
-}

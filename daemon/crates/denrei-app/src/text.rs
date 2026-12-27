@@ -34,6 +34,12 @@ pub(crate) fn say<const N: usize>(key: &'static str, holes: [Hole; N]) -> Text {
     Text::Known(key, holes.into())
 }
 
+impl From<&str> for Text {
+    fn from(s: &str) -> Self {
+        Text::Plain(s.to_owned())
+    }
+}
+
 impl From<&str> for Hole {
     fn from(s: &str) -> Self {
         Hole::Text(Text::Plain(s.to_owned()))

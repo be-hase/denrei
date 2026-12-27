@@ -153,6 +153,29 @@ class Random:
     """What a Mac could say, and a user do, in any order. Few ids, so that they are about each other."""
 
     TEXTS = ["go on", "run it", "", " ", "one\ntwo", "**done**", "日本語です。", "/review 42", "a\r\nb\r\n", "```\ncode\n```"]
+    # What a command is written with, or begun with, and what only looks like it.
+    SLASHED = ["/", "$", "/r", "/RE", "/o", "$odd", "/review", " /review  42 and\n43 ", "$review 42", "/compact", "/plan", "/clear now", "/btw",
+               "/rename Mine", "/zzz", "/ review", "a /review", "/blocked", "/tools:lint", "/tools:lint x"]
+    COMMANDS = [{"name": "review", "description": "Review a change", "hint": "[number]", "source": "project", "run": "agent"},
+                {"name": "tools:lint", "description": "Lint", "kind": "skill", "source": "plugin:tools", "run": "agent", "hint": ""},
+                {"name": "odd", "source": "elsewhere", "run": "later"}, {"name": "Résumé", "kind": "skill", "source": "synced", "run": "agent"},
+                {"name": "blocked", "kind": "skill", "source": "repo", "run": "none", "why": "user_only", "hint": "[x]"},
+                {"name": "compact", "description": "Compact", "kind": "builtin", "run": "daemon", "hint": "[what to keep]"},
+                {"name": "btw", "kind": "builtin", "run": "daemon", "hint": "[question]"}, {"name": "copy", "run": "agent"},
+                {"name": "model", "kind": "builtin", "run": "none", "why": "launched_only"}, {"name": "effort", "kind": "builtin", "run": "settings"},
+                {"name": "plan", "kind": "builtin", "run": "settings"}, {"name": "clear", "kind": "builtin", "run": "new_session"},
+                {"name": "review", "run": "daemon"}, {"name": ""}, "review", {"name": "user-one", "source": "user", "run": "agent"}]
+    RULES = [{"type": "addRules", "behavior": "allow", "rules": [{"toolName": "Bash", "ruleContent": "npm test"}, {"toolName": "Read"}]},
+             {"type": "addRules", "behavior": "deny", "rules": [{"toolName": "Bash"}]}, {"type": "addRules", "behavior": "ask", "rules": []},
+             {"type": "addRules", "behavior": "later", "rules": [{"toolName": "Bash"}]}, {"type": "addRules", "behavior": "allow", "rules": [{"toolName": ""}]},
+             {"type": "addRules", "behavior": "allow", "rules": [{"toolName": "Bash", "ruleContent": None}]},
+             {"type": "addRules", "behavior": "allow", "rules": [{"toolName": "Bash", "ruleContent": "[REDACTED] x"}]},
+             {"type": "replaceRules", "behavior": "allow", "rules": []},
+             {"type": "replaceRules", "behavior": "ask", "rules": [{"toolName": "Bash"}, {"toolName": "Edit", "ruleContent": ""}]},
+             {"type": "removeRules", "behavior": "deny", "rules": [{"toolName": "Bash"}]}, {"type": "addDirectories", "directories": ["/a", "/b/日本"]},
+             {"type": "addDirectories", "directories": ["/a", 1]}, {"type": "removeDirectories", "directories": ["/a"]},
+             {"type": "setMode", "mode": "acceptEdits"}, {"type": "setMode", "mode": "other"}, {"type": "later", "b": [1, None, True], "a": {"z": "é/\n", "y": 2}},
+             "text", 7]
     REASONS = [None, {"code": "attachment_gone"}, {"code": "cancelled"}, {"code": "codex_open_in_app"}, {"code": "codex_archived"},
                {"code": "session_ended"}, {"code": "rc_turned_off", "reason": {"code": "turned_off_at_pc"}}, {"code": "later"}]
 
@@ -279,7 +302,9 @@ class Random:
                        images=self.pick(None, 1) if told else None)
         elif kind == "approval.requested":
             n = self.r.randint(1, 3)
-            self.event(s, kind, n=n, tool="Bash", summary="Bash: ls", input={"command": "ls"}, options=["allow", "deny"], displayable=True, digest=f"d{n}")
+            self.event(s, kind, n=n, tool="Bash", summary="Bash: ls", input={"command": "ls"}, options=["allow", "deny"], displayable=True, digest=f"d{n}",
+                       session_rules=self.pick(None, {}, self.r.sample(self.RULES, self.r.randint(0, 3)), [self.r.choice(self.RULES)]),
+                       session_rules_partial=True if self.maybe(0.1) else None)
         elif kind == "approval.resolved":
             self.event(s, kind, n=self.r.randint(1, 3), decision=self.pick("allow", "allow_session", "deny", "expired", "pc", "handed_back"))
         elif kind == "notice":
@@ -312,10 +337,10 @@ class Random:
     def done(self, here):
         s = self.r.choice(here)
         mine = [a for a, its in self.sent.items() if its == s]
-        what = self.r.choices(["write", "send", "answer", "cancel", "again", "command", "command_end", "side", "side_end", "title", "launch"],
-                              [5, 10, 8, 5, 4, 3, 3, 4, 3, 1, 1])[0]
+        what = self.r.choices(["write", "send", "answer", "cancel", "again", "command", "command_end", "side", "side_end", "title", "launch", "commands"],
+                              [7, 10, 8, 5, 4, 3, 3, 4, 3, 1, 1, 2])[0]
         if what == "write":
-            self.do("write", s=s, text=self.pick(*self.TEXTS))
+            self.do("write", s=s, text=self.pick(*self.TEXTS, *self.SLASHED))
         elif what == "send":
             text = self.pick("go on", "run it", "one\ntwo", "look")
             name = f"c{len(self.sent) + 1}"
@@ -354,6 +379,10 @@ class Random:
                       "side_remove": {"id": "{{" + one + "}}"}, "side_cleared": {"side": "{{" + one + ".side}}"},
                       "side_not_cleared": {"side": "{{" + one + ".side}}"}}.get(how, {})
             self.do(how, s=s, **fields)
+        elif what == "commands":
+            offered = [c for c in self.COMMANDS if self.maybe(0.7)]
+            self.r.shuffle(offered)
+            self.do("commands", s=s, **({"on": True} if self.maybe(0.1) else {"data": {"commands": offered}}))
         elif what == "title":
             self.do("conversation_title", s=s, text="From the history")
         elif what == "launch":

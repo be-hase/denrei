@@ -6,6 +6,7 @@ use std::sync::Arc;
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::commands::{self, Case, Commands, Instruction, Offered, Typed};
 use crate::event::{
     Approval, AtMac, Body, Event, Notice, PromptCommand, PromptState, Raw, Summary, ToolFinished,
     ToolStarted, turn,
@@ -229,6 +230,7 @@ pub(crate) struct Session {
     /// Those cancelled from here, whose words come back.
     cancelled_here: HashSet<String>,
     pub copy: Copying,
+    pub commands: Commands,
 }
 
 impl Session {
@@ -267,6 +269,7 @@ impl Session {
             cancelling: Vec::new(),
             cancelled_here: HashSet::new(),
             copy: Copying::default(),
+            commands: Commands::default(),
         }
     }
 
@@ -293,6 +296,11 @@ impl Session {
     /// The user named it.
     pub fn named(&self) -> bool {
         self.summary.label().is_some_and(|l| !l.is_empty())
+    }
+
+    /// What the composer has, as it is sent.
+    pub fn instruction(&self) -> Instruction {
+        Instruction::of(&self.draft, self.commands.latest(), self.summary.agent())
     }
 
     pub fn set_conversation_title(&mut self, title: Option<String>) {
@@ -1291,8 +1299,19 @@ impl Session {
     // What the app shows
 
     /// `launched`: the launch that started it, if this device knows it.
-    pub fn view(&self, launched: Option<&str>, may: May) -> View {
+    pub fn view(&mut self, launched: Option<&str>, may: May) -> View {
+        let commands = self.commands.offered(Case {
+            agent: self.summary.agent().to_owned(),
+            goes_on: !may.copy && !may.archived,
+            side: self.side.offered,
+            in_place: may.settings_anytime,
+        });
+        let (agent, closed) = (self.summary.agent(), self.summary.closed());
         View {
+            typed: Typed::of(&self.draft, &commands, agent, closed),
+            commands,
+            commands_known: self.commands.known(),
+            commands_state: self.commands.state.clone(),
             summary: self.summary.clone(),
             section: Section::of(&self.summary),
             may,
@@ -1393,6 +1412,10 @@ view! {
         side_unread: bool,
         side_clearing: Option<String>,
         side_asked: u32,
+        commands: Arc<Vec<Offered>>,
+        commands_known: bool,
+        commands_state: commands::State,
+        typed: Option<Typed>,
     }
 }
 

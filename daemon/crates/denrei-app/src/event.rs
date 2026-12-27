@@ -7,8 +7,9 @@ use serde_json::Value;
 
 use crate::json::{Object, Read, reads_back};
 use crate::launches::Launch;
+use crate::rules;
 use crate::settings::Choice;
-use crate::text::MacText;
+use crate::text::{MacText, Text};
 
 pub(crate) mod turn {
     pub const IDLE: &str = "idle";
@@ -235,9 +236,13 @@ pub(crate) struct Approval {
     pub tool: String,
     pub summary: String,
     pub input: Option<Raw>,
-    /// What Allow for this session adds.
-    pub session_rules: Option<Raw>,
+    /// What Allow for this session adds, a line each; masking may have changed it.
+    pub session_rules: Vec<Text>,
     pub session_rules_partial: bool,
+    /// All of that is known exactly.
+    pub session_rules_known: bool,
+    /// Allow for this session can be offered: not next to a rule that isn't shown exactly.
+    pub session_exact: bool,
     pub diff: Option<String>,
     pub diff_partial: bool,
     pub diff_detail: Option<Object>,
@@ -444,24 +449,31 @@ fn body(o: &Object, sent: &AsSent, json: &str) -> Option<Body> {
             image: o.obj("image").and_then(image),
             lost: o.on("lost"),
         }),
-        "approval.requested" => Body::ApprovalRequested(Arc::new(Approval {
-            n: o.long("n")?,
-            tool: o.text("tool"),
-            summary: o.text("summary"),
-            input: raw(sent.input),
-            session_rules: raw(sent.session_rules),
-            session_rules_partial: o.on("session_rules_partial"),
-            diff: o.string("diff"),
-            diff_partial: o.on("diff_partial"),
-            diff_detail: o.obj("diff_detail").cloned(),
-            command: o.string("command"),
-            cwd: o.string("cwd"),
-            options: o.list("options").to_vec(),
-            wait_until: o.long("wait_until").unwrap_or(0),
-            displayable: o.on("displayable"),
-            digest: o.string("digest"),
-            exact: reads_back(json),
-        })),
+        "approval.requested" => {
+            let (session_rules, session_rules_known) = rules::read(sent.session_rules);
+            let session_rules_partial = o.on("session_rules_partial");
+            let exact = reads_back(json);
+            Body::ApprovalRequested(Arc::new(Approval {
+                n: o.long("n")?,
+                tool: o.text("tool"),
+                summary: o.text("summary"),
+                input: raw(sent.input),
+                session_exact: session_rules_known && !session_rules_partial && exact,
+                session_rules,
+                session_rules_partial,
+                session_rules_known,
+                diff: o.string("diff"),
+                diff_partial: o.on("diff_partial"),
+                diff_detail: o.obj("diff_detail").cloned(),
+                command: o.string("command"),
+                cwd: o.string("cwd"),
+                options: o.list("options").to_vec(),
+                wait_until: o.long("wait_until").unwrap_or(0),
+                displayable: o.on("displayable"),
+                digest: o.string("digest"),
+                exact,
+            }))
+        }
         "approval.resolved" => Body::ApprovalResolved {
             n: o.long("n")?,
             decision: o.text("decision"),

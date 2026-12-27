@@ -2,7 +2,7 @@
 //! ignored, and a field that is missing or of another type reads as absent
 //! (docs/spec/05-protocol.md#application-messages).
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use serde_json::{Map, Value};
 
@@ -105,6 +105,65 @@ pub fn fields(json: &str) -> Vec<(String, &str)> {
     fields
 }
 
+/// The values of the array `json` as they are written there.
+pub fn elements(json: &str) -> Vec<&str> {
+    let bytes = json.as_bytes();
+    let mut elements = Vec::new();
+    let (mut depth, mut from, mut i) = (0, 0, 0);
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => {
+                i += 1;
+                while i < bytes.len() && bytes[i] != b'"' {
+                    i += if bytes[i] == b'\\' { 2 } else { 1 };
+                }
+            }
+            b'{' | b'[' => {
+                depth += 1;
+                if depth == 1 {
+                    from = i + 1;
+                }
+            }
+            b',' if depth == 1 => {
+                elements.push(json[from..i].trim());
+                from = i + 1;
+            }
+            b'}' | b']' => {
+                depth -= 1;
+                if depth == 0 {
+                    let last = json[from..i].trim();
+                    if !(last.is_empty() && elements.is_empty()) {
+                        elements.push(last);
+                    }
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    elements
+}
+
+/// `json`, which can be read, on one line and with its keys sorted. Its numbers keep their digits.
+pub fn compact(json: &str) -> String {
+    let json = json.trim();
+    if json.starts_with('{') {
+        // Of a key given twice, the last.
+        let fields: BTreeMap<_, _> = fields(json).into_iter().collect();
+        let fields = fields.into_iter();
+        let fields = fields.map(|(key, value)| format!("{}:{}", Value::from(key), compact(value)));
+        format!("{{{}}}", fields.collect::<Vec<_>>().join(","))
+    } else if json.starts_with('[') {
+        let elements = elements(json).into_iter().map(compact);
+        format!("[{}]", elements.collect::<Vec<_>>().join(","))
+    } else {
+        match serde_json::from_str(json) {
+            Ok(Value::String(text)) => Value::String(text).to_string(),
+            _ => json.to_owned(),
+        }
+    }
+}
+
 /// Whether no object in `json` has two keys that read as the same: only one of the values would
 /// show. An approval that has such isn't allowed from what is shown of it. (Numbers show as they
 /// were sent, digit for digit.)
@@ -161,7 +220,7 @@ pub fn reads_back(json: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{fields, reads_back};
+    use super::{compact, elements, fields, reads_back};
 
     #[test]
     fn values_as_they_were_sent() {
@@ -179,6 +238,20 @@ mod tests {
         assert_eq!(said, whole);
         assert!(fields("{}").is_empty());
         assert!(fields(r#"["a",{"b":1}]"#).is_empty());
+    }
+
+    #[test]
+    fn on_one_line_as_it_was_sent() {
+        assert!(elements(" [ ] ").is_empty());
+        assert_eq!(
+            elements(r#"[ 1 , "a,]\"" , [2, 3], {"b": [4]} ]"#),
+            ["1", r#""a,]\"""#, "[2, 3]", r#"{"b": [4]}"#]
+        );
+        let json = r#" { "b" : [ 18446744073709551617 , 1.0, -0 , "\u00e9\/\n" , { } ] , "a" : null, "b2": [], "\u0061": true } "#;
+        assert_eq!(
+            compact(json),
+            r#"{"a":true,"b":[18446744073709551617,1.0,-0,"é/\n",{}],"b2":[]}"#
+        );
     }
 
     #[test]

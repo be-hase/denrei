@@ -1,5 +1,6 @@
 package dev.hsbrysk.denrei.model
 
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -53,6 +54,16 @@ sealed interface CommandsState {
     data object Unsupported : CommandsState
 
     data class Failed(val why: String) : CommandsState
+
+    companion object {
+        fun of(e: JsonElement): CommandsState = when (e.text) {
+            null -> Failed((e as JsonObject).str("failed").orEmpty())
+            "loading" -> Loading
+            "loaded" -> Loaded
+            "unsupported" -> Unsupported
+            else -> NotLoaded
+        }
+    }
 }
 
 /**
@@ -141,10 +152,19 @@ class SessionModel(summary: SessionSummary, val host: HostConnection) {
     var lastLine by mutableStateOf<String?>(null)
         private set
 
-    private var commands by mutableStateOf(listOf<SlashCommand>())
+    /** The slash commands it offers, the app's own among them. */
+    var commands by mutableStateOf(listOf<SlashCommand>())
+        private set
+
+    /** Any of the session's own is known. */
+    var commandsKnown by mutableStateOf(false)
+        private set
     var commandsState by mutableStateOf<CommandsState>(CommandsState.NotLoaded)
         private set
-    private var commandsAt = 0L
+    private var typedAs by mutableStateOf<JsonObject?>(null)
+
+    /** What the draft says of commands; null while it begins as none does. */
+    val typed by derivedStateOf { typedAs?.let { TypedCommand.of(it, commands) } }
 
     /** The user's name for it, else the agent's title, else its conversation's or its latest instruction. */
     var title by mutableStateOf("")
@@ -194,6 +214,9 @@ class SessionModel(summary: SessionSummary, val host: HostConnection) {
         approvalActionable && approval?.n == request.n && approval?.digest == request.digest
 
     // Instructions
+
+    /** What the composer has, as it is sent. */
+    fun instruction(): Instruction = Instruction.of(did("instruction") as JsonObject)
 
     /** The command for this instruction: the unanswered one if it is the same, else a new one. */
     fun attempt(text: String, attachments: List<String>, command: PromptCommand? = null): PromptAttempt =
@@ -272,33 +295,20 @@ class SessionModel(summary: SessionSummary, val host: HostConnection) {
 
     // Slash commands
 
-    val paletteCommands: List<SlashCommand>
-        get() {
-            // Nothing goes on in a Codex thread another Codex has, or an archived one.
-            val open = !may.copy && !may.archived
-            return SlashCommand.merged(if (open) commands else commands.filter { it.name != "compact" }, side.offered)
-        }
+    /** Whether the Mac is to be asked for them, which goes out then. [old]: only if there are none, or they are old. */
+    fun loadsCommands(old: Boolean): Boolean = did("load_commands", "old" to old).isTrue
 
-    /** None of the session's own commands is known. */
-    val commandsMissing get() = commands.isEmpty()
-
-    /** The list is older than the Mac keeps one, or there is none. */
-    val commandsStale: Boolean
-        get() = commandsState != CommandsState.Loaded && commandsState != CommandsState.Unsupported ||
-            System.currentTimeMillis() - commandsAt > 600_000
-
-    fun commandsLoading() {
-        commandsState = CommandsState.Loading
+    fun commandsListed(data: JsonObject?) {
+        did("commands_listed", "data" to (data ?: JsonObject(emptyMap())))
     }
 
-    fun commandsLoaded(list: List<SlashCommand>, unsupported: Boolean = false) {
-        commands = list
-        commandsState = if (unsupported) CommandsState.Unsupported else CommandsState.Loaded
-        commandsAt = System.currentTimeMillis()
+    /** The Mac is too old to list them. */
+    fun commandsUnsupported() {
+        did("commands_unsupported")
     }
 
     fun commandsFailed(why: String) {
-        commandsState = CommandsState.Failed(why)
+        did("commands_failed", "why" to why)
     }
 
     /**
@@ -400,6 +410,10 @@ class SessionModel(summary: SessionSummary, val host: HostConnection) {
             "last_activity" -> lastActivity = value.number ?: 0
             "launched" -> launchedBy = value.text
             "copy" -> copy.set(value as JsonObject)
+            "commands" -> commands = objects().map(SlashCommand::of)
+            "commands_known" -> commandsKnown = value.isTrue
+            "commands_state" -> commandsState = CommandsState.of(value)
+            "typed" -> typedAs = value as? JsonObject
             else -> side.set(field, value)
         }
     }
