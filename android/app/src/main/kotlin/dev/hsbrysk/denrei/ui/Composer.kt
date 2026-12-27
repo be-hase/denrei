@@ -43,9 +43,9 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import dev.hsbrysk.denrei.AppLock
-import dev.hsbrysk.denrei.MainActivity
 import dev.hsbrysk.denrei.core.Dictation
 import dev.hsbrysk.denrei.model.Agent
 import dev.hsbrysk.denrei.model.AgentModel
@@ -81,7 +81,7 @@ class ComposerState(
     val host: HostConnection,
     val session: SessionModel,
     val voice: Dictation,
-    private val activity: MainActivity,
+    private val activity: FragmentActivity,
     private val lock: AppLock,
 ) {
     var sending by mutableStateOf(false)

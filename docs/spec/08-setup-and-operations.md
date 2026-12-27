@@ -513,7 +513,17 @@ python3 scripts/internet-e2e.py daemon/target/e2e/debug/denrei --swift ios/Denre
 
 The iPhone's app and Android's make the same of what a Mac says. The scenarios in [protocol/scenarios](../../protocol/scenarios/README.md) hold them to it: each is a conversation as a list of messages and of what the user does, with what has to show after each step, and both apps' unit tests play them.
 
-`scripts/scenarios.py compare` goes further than what somebody thought of. It makes random scenarios, plays them in both apps and compares what they show after every step; with `--log` it also plays the events this Mac's Denrei has stored, from a copy that is deleted afterwards, and says only where the apps differ. `scripts/scenarios.py record` writes what the scenarios expect, from the iPhone's app.
+`scripts/scenarios.py compare` goes further than what somebody thought of. It makes random scenarios, plays them in both apps and compares what they show after every step; with `--log` it also plays the events this Mac's Denrei has stored, from a copy that is deleted afterwards, and says only where the apps differ. `scripts/scenarios.py record` writes what the scenarios expect, from the iPhone's app. `scripts/scenarios.py speed` says how long each app takes for a long conversation, without drawing it.
+
+### How the screens look
+
+`scripts/screens.py take <directory>` draws both apps' screens as the code is, and `scripts/screens.py compare <before> <after>` lists the pictures that differ between two versions and shows each one before, after and where it differs. The pictures aren't kept in the repository: fonts and controls change with the system they are drawn on, so both versions are drawn on one Mac.
+
+- **After every step of the scenarios,** the session or the list, drawn by the apps' unit tests in one to two minutes. Android's run on Robolectric, which has Android's own drawing code, without an emulator; Roborazzi takes the picture, sheets and menus included. Both are libraries of the tests only.
+- **What is opened by tapping.** Android's tests open the sheets and menus on a made-up Mac; a dialog with a text field isn't among them, since it never settles there. The iPhone's are the UI tests of `DenreiScreens`, in simulators the script makes and deletes: with `--taps`, a quarter of an hour. About one in four of these differs from one time to the next, by the clock, the cursor or where a scroll stopped, so they are looked at rather than relied on.
+- `--look ja-dark` draws another language and look: `en` or `ja`, and `light`, `dark` or `large`.
+
+Pictures don't show what moves, such as scrolling, the keyboard or an animation.
 
 ## Releasing
 

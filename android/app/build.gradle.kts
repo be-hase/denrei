@@ -48,6 +48,7 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    testOptions.unitTests.isIncludeAndroidResources = true
     androidResources { localeFilters += listOf("en", "ja") }
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1,LICENSE*,NOTICE*,DEPENDENCIES}" }
 }
@@ -75,6 +76,11 @@ dependencies {
     implementation(libs.commonmark.strikethrough)
     testImplementation(libs.junit)
     testImplementation(libs.coroutines.test)
+    // The screens are drawn on the Mac, without an emulator.
+    testImplementation(platform(libs.compose.bom))
+    testImplementation(libs.compose.ui.test)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.roborazzi)
 }
 
 // What a release ships is listed in app/gradle.lockfile, which scripts/third-party-notices.py reads.
@@ -216,5 +222,8 @@ tasks.withType<Test>().configureEach {
     inputs.dir(scenarios).withPropertyName("scenarios").withPathSensitivity(PathSensitivity.RELATIVE)
     systemProperty("denrei.scenarios", scenarios)
     val written = System.getenv("DENREI_SCENARIOS_OUT")
-    outputs.upToDateWhen { written == null }
+    // Pictures of the screens (ScreensTest), drawn when asked for.
+    val pictures = System.getenv("DENREI_PICTURES")
+    outputs.upToDateWhen { written == null && pictures == null }
+    outputs.cacheIf { written == null && pictures == null }
 }

@@ -4,6 +4,7 @@
     scripts/scenarios.py record               write what the iPhone's app shows as what is expected
     scripts/scenarios.py compare              play random scenarios in both, and compare them
     scripts/scenarios.py compare --log        and what this Mac's Denrei has stored
+    scripts/scenarios.py speed                how long both take for a long conversation
 
 Each app's own tests check the scenarios of the repository. This is for what they don't: `record`
 after a scenario was added or something was changed on purpose (look at the diff before it is
@@ -457,6 +458,26 @@ def compare(args):
         sys.exit(f"{len(wrong)} of {len(scenarios(source))} differ.")
 
 
+def speed(args):
+    """How long both apps take for one long conversation: what they make of it, not to draw it."""
+    with tempfile.TemporaryDirectory(prefix="denrei-scenarios-") as temp:
+        source, *outs = (Path(temp) / name for name in ("source", "iPhone", "Android"))
+        for directory in (source, *outs):
+            directory.mkdir()
+        # The same one several times: the first is slower, and the fastest says most.
+        for length in args.lengths:
+            text = json.dumps({"every": length, "steps": Random(1).scenario(length)["steps"][:length]})
+            for n in range(args.times):
+                (source / f"long-{length}-{n}.json").write_text(text)
+        # One after the other, so that neither slows the other down.
+        play_ios(source, outs[0], args.simulator)
+        play_android(source, outs[1])
+        for length in args.lengths:
+            for out in outs:
+                took = min(float((out / f"long-{length}-{n}.ms").read_text()) for n in range(args.times))
+                print(f"{length:>6} steps  {out.name:<8}{took:>8.0f} ms{took * 1000 / length:>8.0f} µs a step")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--simulator", default="iPhone 17 Pro")
@@ -468,8 +489,11 @@ def main():
     c.add_argument("--seed", type=int)
     c.add_argument("--log", action="store_true", help="also this Mac's own events, which stay private")
     c.add_argument("--show", type=int, default=5, help="how many that differ are described")
+    s = commands.add_parser("speed")
+    s.add_argument("--lengths", type=int, nargs="+", default=[1000, 4000, 16000])
+    s.add_argument("--times", type=int, default=3)
     args = parser.parse_args()
-    {"record": record, "compare": compare}[args.command](args)
+    {"record": record, "compare": compare, "speed": speed}[args.command](args)
 
 
 if __name__ == "__main__":

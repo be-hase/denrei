@@ -34,4 +34,4 @@ What the iPhone's app does is what is expected, so `scripts/scenarios.py record`
 
 ## What they don't cover
 
-How it looks on the screen, images being uploaded, a connection that is made and lost, New Session's form, background tasks, and voice.
+How it looks on the screen (`scripts/screens.py` draws that, from the same scenarios), images being uploaded, a connection that is made and lost, New Session's form, background tasks, and voice.

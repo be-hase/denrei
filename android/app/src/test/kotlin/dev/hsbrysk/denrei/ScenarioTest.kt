@@ -3,6 +3,7 @@ package dev.hsbrysk.denrei
 import dev.hsbrysk.denrei.model.AtMac
 import dev.hsbrysk.denrei.model.CommandsState
 import dev.hsbrysk.denrei.model.Delivery
+import dev.hsbrysk.denrei.model.HostConnection
 import dev.hsbrysk.denrei.model.Launch
 import dev.hsbrysk.denrei.model.MacText
 import dev.hsbrysk.denrei.model.PromptAttempt
@@ -76,13 +77,15 @@ class ScenarioTest {
         assertTrue(scenarios.isNotEmpty())
         val wrong = scenarios.flatMap { file ->
             val name = file.name.removeSuffix(".json")
+            val run = ScenarioRun(file.readText())
             val came = try {
-                ScenarioRun(file.readText()).run()
+                run.run()
             } catch (e: IllegalStateException) {
                 throw AssertionError("$name: ${e.message}", e)
             }
             if (out != null) {
                 out.resolve(file.name).writeText(JsonArray(came).toString())
+                out.resolve("$name.ms").writeText((run.taken / 1e6).toString())
                 return@flatMap emptyList()
             }
             val expected = Json.parseToJsonElement(file.resolveSibling("$name.expected.json").readText()).jsonArray.map { plain(it) as JsonObject }
@@ -108,9 +111,8 @@ private fun plain(e: JsonElement): JsonElement = when (e) {
 }
 
 /** One scenario, played on a Mac's connection that has no channel. */
-private class ScenarioRun(text: String) {
+class ScenarioRun(text: String, val host: HostConnection = host()) {
     private val scenario = parseObject(text) ?: error("not JSON")
-    private val host = host()
 
     /** What is shown is read after every step, or after every so many of a long one. */
     private val every = scenario.int("every") ?: 1
@@ -123,10 +125,23 @@ private class ScenarioRun(text: String) {
     private val written = UUID.findAll(text).map { it.value }.toSet()
     private var shown = emptyMap<String, JsonElement>()
 
+    /** Plays every step, with [then] after each. */
+    fun play(then: (Int, JsonObject) -> Unit) = scenario.list("steps")!!.forEachIndexed { n, step ->
+        val filled = filled(step) as JsonObject
+        take(filled)
+        then(n, filled)
+    }
+
+    /** How long the steps took, in nanoseconds, without reading what is shown. */
+    var taken = 0L
+        private set
+
     fun run(): List<JsonObject> {
         val steps = scenario.list("steps") ?: error("no steps")
         return steps.mapIndexedNotNull { n, step ->
+            val began = System.nanoTime()
             take(filled(step) as JsonObject)
+            taken += System.nanoTime() - began
             if ((n + 1) % every == 0 || n == steps.lastIndex) JsonObject(changes()) else null
         }
     }

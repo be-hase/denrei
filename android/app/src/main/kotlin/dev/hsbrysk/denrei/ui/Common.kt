@@ -5,8 +5,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -73,11 +73,11 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
-import androidx.compose.ui.window.DialogProperties
+import androidx.fragment.app.FragmentActivity
 import dev.hsbrysk.denrei.AppLock
-import dev.hsbrysk.denrei.MainActivity
 import dev.hsbrysk.denrei.model.AppModel
 import dev.hsbrysk.denrei.tr
 import kotlinx.coroutines.delay
@@ -86,7 +86,7 @@ import kotlinx.coroutines.delay
 val sideMargin = 20.dp
 
 /** What every screen uses. */
-class Shell(val activity: MainActivity, val model: AppModel, val lock: AppLock) {
+class Shell(val activity: FragmentActivity, val model: AppModel, val lock: AppLock) {
     val preferences get() = model.preferences
 }
 

@@ -8,7 +8,7 @@
     {"mac": {"t": "event", "s": "claude:a", "seq": 2, "at": 1765700002000, "kind": "session.disconnected", "by": "device", "reason": "turned off", "detail": {"code": "turned_off_from_device"}}},
     {"mac": {"t": "event", "s": "claude:a", "seq": 3, "at": 1765700003000, "kind": "session.connected", "by": "device"}},
     {"mac": {"t": "event", "s": "claude:a", "seq": 4, "at": 1765700004000, "kind": "session.connected", "by": "pc"}},
-    {"mac": {"t": "event", "s": "claude:a", "seq": 5, "at": 1765700005000, "kind": "session.disconnected", "by": "pc", "reason": "ended", "detail": {"code": "ended_from", "device": "Hase's iPad"}}},
+    {"mac": {"t": "event", "s": "claude:a", "seq": 5, "at": 1765700005000, "kind": "session.disconnected", "by": "pc", "reason": "ended", "detail": {"code": "ended_from", "device": "Ana's iPad"}}},
     {"mac": {"t": "event", "s": "claude:a", "seq": 6, "at": 1765700006000, "kind": "session.disconnected", "by": "pc", "reason": "the session ended", "detail": {"code": "session_ended"}}},
     {"mac": {"t": "event", "s": "claude:a", "seq": 7, "at": 1765700007000, "kind": "session.disconnected", "by": "pc", "reason": "A crash"}},
     {"mac": {"t": "event", "s": "claude:a", "seq": 8, "at": 1765700008000, "kind": "session.disconnected", "by": "pc", "reason": ""}},

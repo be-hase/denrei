@@ -13,7 +13,7 @@ It needs:
 ```sh
 cd android
 ./gradlew :app:installDebug          # builds the core too, and installs the app on the connected device
-./gradlew :app:testDebugUnitTest     # the unit tests
+./gradlew :app:testDebugUnitTest     # the unit tests; the first run downloads Android for Robolectric
 ./gradlew :app:assembleRelease       # both ABIs, minified and unsigned
 ```
 

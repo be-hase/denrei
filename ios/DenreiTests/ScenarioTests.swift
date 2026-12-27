@@ -21,8 +21,11 @@ struct ScenarioTests {
 
     @Test(arguments: names) func shows(_ name: String) throws {
         let text = try String(contentsOf: Self.directory.appending(path: name + ".json"), encoding: .utf8)
-        let came = try ScenarioRun(text).run()
+        let run = try ScenarioRun(text)
+        let came = try run.run()
         if let out = Self.environment["DENREI_SCENARIOS_OUT"] {
+            try "\(run.taken / .milliseconds(1))".write(
+                to: URL(fileURLWithPath: out).appending(path: name + ".ms"), atomically: true, encoding: .utf8)
             try JSONEncoder().encode(came).write(to: URL(fileURLWithPath: out).appending(path: name + ".json"))
             return
         }
@@ -51,7 +54,7 @@ final class ScenarioRun {
     private struct Failed: Error, CustomStringConvertible { var description: String }
 
     private let hosts = FakeHosts()
-    private var host: HostConnection { hosts.connection }
+    var host: HostConnection { hosts.connection }
     private let steps: [JSONValue]
     /// What is shown is read after every step, or after every so many of a long one.
     private let every: Int
@@ -62,6 +65,8 @@ final class ScenarioRun {
     /// The ids the scenario itself has: they stay as they are.
     private let written: Set<String>
     private var shown: [String: JSONValue] = [:]
+    /// How long the steps took, without reading what is shown.
+    private(set) var taken = Duration.zero
 
     init(_ text: String) throws {
         guard case .object(let o) = try JSONDecoder().decode(JSONValue.self, from: Data(text.utf8)), case .array(let steps)? = o["steps"]
@@ -74,11 +79,20 @@ final class ScenarioRun {
     func run() throws -> [JSONValue] {
         var out: [JSONValue] = []
         for (n, step) in steps.enumerated() {
-            try take(step)
+            taken += try ContinuousClock().measure { try take(step) }
             guard (n + 1) % every == 0 || n == steps.count - 1 else { continue }
             out.append(.object(changes()))
         }
         return out
+    }
+
+    /// Plays every step, with `then` after each.
+    func play(then: (Int, [String: JSONValue]) async throws -> Void) async throws {
+        for (n, step) in steps.enumerated() {
+            let filled = filled(step)
+            try take(step)
+            if case .object(let o) = filled { try await then(n + 1, o) }
+        }
     }
 
     // MARK: Ids and times
