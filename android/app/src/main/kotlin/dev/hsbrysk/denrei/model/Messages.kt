@@ -382,7 +382,9 @@ data class AtMac(
 }
 
 /** The Mac closes the terminal that has a conversation, so it goes on here. */
-data class TakeOver(val hold: String, val interrupt: Boolean = false, val whenIdle: Boolean = false)
+data class TakeOver(val hold: String, val interrupt: Boolean = false, val whenIdle: Boolean = false) {
+    internal val json get() = jsonOf("hold" to hold, "interrupt" to interrupt, "when_idle" to whenIdle)
+}
 
 data class BackgroundTask(
     val id: String,

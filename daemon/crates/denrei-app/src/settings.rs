@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Error, Value};
 
 use crate::json::{Object, Read};
+use crate::may::Mac;
 use crate::text::{Text, say, tr};
 
 const CLAUDE: &str = "claude";
@@ -22,6 +23,14 @@ pub(crate) struct Choice {
 }
 
 impl Choice {
+    pub fn of(o: &Object) -> Self {
+        Self {
+            model: o.string("model"),
+            effort: o.string("effort"),
+            mode: o.string("mode"),
+        }
+    }
+
     /// Without a value that isn't one.
     pub fn checked(o: &Object) -> Self {
         let is = |key: &str, valid: fn(&str) -> bool| {
@@ -97,8 +106,8 @@ fn has(list: &[String], one: &str) -> bool {
 }
 
 /// What the Mac said it takes for an agent (`launch.models`).
-#[derive(Serialize)]
-struct Catalog {
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Catalog {
     models: Vec<Model>,
     modes: Vec<String>,
 }
@@ -387,6 +396,48 @@ struct Shown {
 }
 
 impl Draft {
+    pub fn begin(agent: &str, with: Choice) -> Self {
+        let mut draft = Self {
+            agent: agent.to_owned(),
+            ..<Self as Default>::default()
+        };
+        draft.change(Change::Begin(with));
+        draft
+    }
+
+    /// Takes what is known of the Mac by now, for a launch in `path`.
+    pub fn fit(&mut self, mac: &Mac, path: Option<&str>, continues: bool) {
+        if let Some(catalog) = mac.catalog(&self.agent) {
+            self.take(catalog);
+            self.listed_modes = Some(catalog.modes.clone());
+        }
+        self.leave_to(mac, path);
+        self.continues = continues;
+    }
+
+    fn take(&mut self, catalog: &Catalog) {
+        if catalog.models != self.catalog {
+            self.change(Change::Use(catalog.models.clone()));
+        }
+    }
+
+    /// What isn't chosen is the Mac's to say.
+    fn leave_to(&mut self, mac: &Mac, path: Option<&str>) {
+        self.defaults = mac.defaults(&self.agent, path).cloned();
+        self.awaits_defaults = mac.awaits_defaults(&self.agent, path);
+    }
+
+    /// What of `settings`, launched with in `path`, isn't the Mac's default there: the next New
+    /// Session starts from it.
+    pub fn own(agent: &str, settings: Choice, mac: &Mac, path: &str) -> Choice {
+        let mut draft = Self::begin(agent, settings);
+        if let Some(catalog) = mac.catalog(agent) {
+            draft.take(catalog);
+        }
+        draft.leave_to(mac, Some(path));
+        draft.shown().own
+    }
+
     fn pick_named(&mut self, model: Option<String>) {
         (self.model, self.typed) = match model {
             None => (Picked::Standard, String::new()),
@@ -652,7 +703,7 @@ impl Draft {
     }
 
     /// What is sent. None while it can't be.
-    fn settings(&self) -> Option<Choice> {
+    pub fn settings(&self) -> Option<Choice> {
         let model = match &self.model {
             Picked::Standard => None,
             Picked::Named(name) => Some(&**name),

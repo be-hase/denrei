@@ -1,6 +1,6 @@
 //! What the apps make of the Mac's messages, the same on every platform: the sessions, their
-//! timelines, what waits to be sent, the slash commands, the launches, and what may be done with a
-//! session. No screen, no connection, no clock, no storage and no language of its own.
+//! timelines, what waits to be sent, the slash commands, the launches, New Session, and what may be
+//! done with a session. No screen, no connection, no clock, no storage and no language of its own.
 //!
 //! An app has a [`Host`] for each paired Mac. It hands over what the Mac says and what the user
 //! does, as JSON ([`Host::call`]), and gets back what changed, to be shown: the fields of a session
@@ -12,10 +12,12 @@
 
 mod commands;
 mod event;
+mod form;
 mod images;
 mod json;
 mod launches;
 mod may;
+mod past;
 mod rows;
 mod rules;
 mod session;
@@ -29,6 +31,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Error, Value};
 
 use event::{AsSent, Body, Event, PromptCommand, Summary};
+use form::{Form, FormCall, FormChanges, Going};
 use images::{ImageChanges, Images, Uploaded};
 use json::{Object, Read};
 use launches::{CopySent, HostDo, LaunchChanges, Launches, Request};
@@ -56,6 +59,8 @@ struct Call {
     what: Option<Do>,
     /// Something done about the Mac's launches.
     launches: Option<HostDo>,
+    /// ...or in New Session.
+    form: Option<FormCall>,
     /// What the app knows of the Mac, as it is now.
     mac: Option<Mac>,
 }
@@ -204,6 +209,8 @@ struct Answer<'a> {
     answer: Value,
     #[serde(skip_serializing_if = "Option::is_none")]
     launches: Option<LaunchChanges>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    form: Option<FormChanges>,
     changes: Vec<Changed<'a>>,
 }
 
@@ -219,6 +226,12 @@ struct Shown {
 pub struct Host {
     sessions: BTreeMap<String, Shown>,
     launches: Launches,
+    /// New Session, while it is open, or was when the lock closed it.
+    form: Option<Form>,
+    /// How many were opened.
+    forms: u64,
+    /// The launches on their way, by their commands.
+    going: HashMap<String, Going>,
     mac: Mac,
     /// The Mac answers side questions, and can take an instruction out of its queue.
     side_chat: bool,
@@ -237,6 +250,10 @@ enum Question {
     /// version doesn't know, which is shown as it came.
     Text(Object),
     Settings(Box<settings::Ask>),
+    /// What an answer to `launch.history` lists.
+    History(Object),
+    /// What a list says of a conversation something at the Mac has.
+    AtMac(Object),
 }
 
 /// Answers one [`Question`]. Fails for one it can't read.
@@ -244,6 +261,8 @@ pub fn ask(question: &[u8]) -> Result<Vec<u8>, Error> {
     match serde_json::from_slice(question)? {
         Question::Text(detail) => serde_json::to_vec(&text::known(&detail)),
         Question::Settings(ask) => serde_json::to_vec(&settings::ask(*ask)?),
+        Question::History(data) => serde_json::to_vec(&past::Page::of(&data)),
+        Question::AtMac(mac) => serde_json::to_vec(&past::label(Some(&mac))),
     }
 }
 
@@ -253,24 +272,33 @@ impl Host {
     pub fn call(&mut self, json: &str) -> Result<Vec<u8>, Error> {
         let call: Call = serde_json::from_str(json)?;
         let mut answer = Value::Null;
+        let mut form = false;
         let mut fields = json::fields(json).into_iter();
         if let Some((_, message)) = fields.find(|(key, _)| key == "message") {
             self.message(message, call.images, call.now);
         } else if let (Some(s), Some(what)) = (call.s, call.what) {
             answer = self.does(&s, what, call.now)?;
         } else if let Some(what) = call.launches {
-            answer = self.does_for_launches(what);
+            self.does_for_launches(what);
+        } else if let Some(done) = call.form {
+            form = true;
+            answer = self.does_in_form(done, call.now)?;
         } else if let Some(mac) = call.mac
             && mac != self.mac
         {
             self.mac = mac;
+            form = true;
             self.all().for_each(drop);
         }
         let launches = self.launches.changes()?;
         if launches.is_some() {
+            form = true;
             // Which launch started a session may be another now, and what may be done with it.
             self.all().for_each(drop);
         }
+        let unanswered = self.launches.unanswered.is_some();
+        let shown = self.form.as_mut().filter(|_| form);
+        let form = shown.and_then(|f| f.changes(&self.mac, unanswered));
         let (known, mac) = (&self.launches, &self.mac);
         let changes = self
             .sessions
@@ -281,6 +309,7 @@ impl Host {
         serde_json::to_vec(&Answer {
             answer,
             launches,
+            form,
             changes,
         })
     }
@@ -446,17 +475,22 @@ impl Host {
         }
     }
 
-    fn does(&mut self, s: &str, what: Do, now: i64) -> Result<Value, Error> {
-        if let Do::Listed { title } = what {
-            match self.session(s) {
-                Some(session) if session.named() => {}
-                Some(session) => session.set_conversation_title(title),
-                None => {
-                    if let Some(title) = title {
-                        self.titles.insert(s.to_owned(), title);
-                    }
+    /// The Mac listed the conversation of session `s`, which may not be here yet, with this title.
+    fn listed(&mut self, s: &str, title: Option<String>) {
+        match self.session(s) {
+            Some(session) if session.named() => {}
+            Some(session) => session.set_conversation_title(title),
+            None => {
+                if let Some(title) = title {
+                    self.titles.insert(s.to_owned(), title);
                 }
             }
+        }
+    }
+
+    fn does(&mut self, s: &str, what: Do, now: i64) -> Result<Value, Error> {
+        if let Do::Listed { title } = what {
+            self.listed(s, title);
             return Ok(Value::Null);
         }
         if let Do::CopyTaken { launch, sent } = what {

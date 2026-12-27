@@ -1,12 +1,13 @@
 //! What a device may do with a session, and what the user is told of that.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
 use crate::event::{AtMac, Summary, turn};
 use crate::launches::Launches;
 use crate::session::{CLAUDE_WORKTREES, CODEX_WORKTREES, Session};
+use crate::settings::{Catalog, Choice};
 use crate::text::{Text, tr};
 
 const CLAUDE: &str = "claude";
@@ -18,14 +19,49 @@ pub(crate) struct Mac {
     pub online: bool,
     /// The agents whose conversations it resumes.
     resumes: BTreeSet<String>,
-    /// ...and those it said what it takes for.
-    models: BTreeSet<String>,
+    /// What it said it takes, for each agent it did.
+    catalogs: BTreeMap<String, Catalog>,
+    #[serde(default)]
+    defaults: Vec<Unchosen>,
+}
+
+/// What an agent runs with when nothing is chosen, as the Mac last said.
+#[derive(PartialEq, Eq, Deserialize)]
+struct Unchosen {
+    agent: String,
+    /// None: wherever.
+    path: Option<String>,
+    /// None when it couldn't say.
+    runs: Option<Choice>,
 }
 
 impl Mac {
     /// It said what it takes for `agent`, and doesn't resume its conversations.
     fn cannot_resume(&self, agent: &str) -> bool {
-        self.models.contains(agent) && !self.resumes.contains(agent)
+        self.catalogs.contains_key(agent) && !self.resumes(agent)
+    }
+
+    pub fn resumes(&self, agent: &str) -> bool {
+        self.resumes.contains(agent)
+    }
+
+    pub fn catalog(&self, agent: &str) -> Option<&Catalog> {
+        self.catalogs.get(agent)
+    }
+
+    fn unchosen(&self, agent: &str, path: Option<&str>) -> Option<&Unchosen> {
+        let mut said = self.defaults.iter();
+        said.find(|d| d.agent == agent && d.path.as_deref() == path)
+    }
+
+    /// Never what it said of another place: a project may be set up to ask about more.
+    pub fn defaults(&self, agent: &str, path: Option<&str>) -> Option<&Choice> {
+        self.unchosen(agent, path)?.runs.as_ref()
+    }
+
+    /// It is still to say what `agent` runs with in `path`, and may.
+    pub fn awaits_defaults(&self, agent: &str, path: Option<&str>) -> bool {
+        self.online && self.unchosen(agent, path).is_none()
     }
 }
 
@@ -146,7 +182,7 @@ pub(crate) fn may(id: &str, session: &Session, launches: &Launches, mac: &Mac) -
         // Its stop failed: End tries again.
         && (stop_failed
             // A Mac that runs device sessions itself ends the launch with the session.
-            || (s.rc() || held.is_none() && !mac.resumes.contains(agent))
+            || (s.rc() || held.is_none() && !mac.resumes(agent))
                 // Once its launch has ended, it is on its way out.
                 && s.launch_id()
                     .and_then(|id| launches.active(id))
@@ -263,9 +299,9 @@ pub(crate) fn may(id: &str, session: &Session, launches: &Launches, mac: &Mac) -
     };
     let opening = if agent != CODEX {
         Opening::There
-    } else if mac.resumes.contains(CODEX) {
+    } else if mac.resumes(CODEX) {
         Opening::Besides
-    } else if mac.models.contains(CODEX) {
+    } else if mac.catalogs.contains_key(CODEX) {
         Opening::OnceEnded
     } else {
         Opening::There
@@ -290,7 +326,7 @@ pub(crate) fn may(id: &str, session: &Session, launches: &Launches, mac: &Mac) -
         end_says,
         disconnect,
         disconnect_says: Some(disconnect_says),
-        resume: !live && conversation.is_some() && mac.resumes.contains(agent) && !end,
+        resume: !live && conversation.is_some() && mac.resumes(agent) && !end,
         ended_says,
         settings: launched && live,
         settings_anytime,

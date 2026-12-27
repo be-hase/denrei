@@ -189,6 +189,9 @@ class Random:
         self.asked = {}
         self.asks = asks
         self.sends = 0
+        # Some play New Session most of the time.
+        self.forms = self.pick(0, 0.1, 0.8, 0.8) if asks else 0
+        self.form = False
 
     def pick(self, *of):
         return self.r.choice(of)
@@ -422,11 +425,76 @@ class Random:
         else:
             self.do(what, **how)
 
+    def new_session(self):
+        """Something in New Session, which is opened first."""
+        if not self.form:
+            self.form = True
+            self.asks_for("form_open")
+            if self.maybe(0.7):
+                self.new_session_models()
+            return
+        what = self.r.choices(["agent", "search", "more", "reload", "pick", "worktree", "write", "settings", "history", "conversation", "change",
+                               "as_it_was", "launch", "take_over", "settled", "read", "connected", "image", "close", "load_models"],
+                              [2, 1, 1, 1, 9, 2, 5, 3, 5, 5, 2, 1, 9, 4, 3, 6, 1, 2, 2, 3])[0]
+        fields = {}
+        if what == "load_models":
+            self.new_session_models()
+            return
+        if what == "agent":
+            fields = {"agent": self.pick("claude", "claude", "codex")}
+        elif what == "search":
+            fields = {"text": self.pick("", "", "sh", "shop")}
+        elif what == "pick":
+            fields = {"path": self.pick("/src/shop", "/src/shop", "/src/notes")}
+        elif what in ("worktree", "history"):
+            fields = {"on": self.maybe(0.6 if what == "worktree" else 0.2)}
+        elif what == "write":
+            fields = {"text": self.pick(*self.TEXTS)}
+        elif what == "settings":
+            fields = self.pick({"model": self.pick("large", "small", "past", "mine", "-wrong")}, {"effort": self.pick("low", "high")}, {"mode": self.pick("manual", "plan")})
+        elif what == "conversation":
+            fields = {"id": self.pick("c1", "c1", "c2", "c3", "c4", "none")}
+        elif what == "take_over":
+            fields = {"interrupt": self.maybe()}
+        elif what == "image":
+            fields = {"ids": self.pick(["i1"], ["i1", "i2"])}
+        if what == "close":
+            self.form = False
+        if what in ("agent", "search", "more", "reload", "history", "launch", "take_over"):
+            self.asks_for("form_" + what, **fields)
+        else:
+            self.do("form_" + what, **fields)
+        if what == "pick" and self.maybe(0.7):
+            self.asks_for("form_history", on=False)
+            if self.maybe(0.6):
+                self.do("form_conversation", id=self.pick("c1", "c2", "c3", "c4"))
+                if self.maybe(0.7):
+                    # One that goes on is asked for in two commands.
+                    self.asks_for("form_launch")
+                    self.asks_for("form_take_over", interrupt=self.maybe())
+
+    def new_session_models(self):
+        self.asks_for("load_models", agent=self.pick("claude", "claude", "codex"), **{"as": f"r{self.sends + 1}"})
+
+    def asks_for(self, what, **fields):
+        """...of the Mac, which mostly answers next."""
+        self.sends += 1
+        self.do(what, **fields)
+        if self.maybe(0.7):
+            self.answer()
+
+    def mac_has(self):
+        """What has a past conversation at the Mac."""
+        return self.pick({}, {}, {"running": True}, {"at_mac": True}, *({"at_mac": True, "running": self.maybe(0.3), "mac": mac} for mac in (
+            {"place": "terminal", "state": self.pick("idle", "busy", "waiting"), "take_over": True, "hold": "h", "remote": self.maybe()},
+            {"place": self.pick("codex_app", "codex"), "state": self.pick("idle", "busy"), "copy": self.maybe(), "read": True, "app": "Codex"},
+            {"place": "claude_app", "state": "busy"})))
+
     def answer(self):
         """To one of the last commands, or to none. It has all that any of them is answered with."""
-        q = "{{q%d}}" % self.r.randint(max(1, self.sends - 3), self.sends + 3)
+        q = "{{unanswered}}" if self.maybe(0.8) else "{{q%d}}" % self.r.randint(max(1, self.sends - 3), self.sends + 3)
         if self.maybe(0.25):
-            self.mac(t="result", id=q, ok=False, code=self.pick("unsupported", "not_found", "unavailable", "busy", "queue_full", "limit"),
+            self.mac(t="result", id=q, ok=False, code=self.pick(None, "unsupported", "not_found", "unavailable", "busy", "queue_full", "limit", "bad_request", "bad_attachment"),
                      **self.pick({}, {"message": "Said the Mac."}))
             return
         items = [self.pick({"id": f"i{n}", "at": T + n, "kind": "text", "text": f"Said {n}"}, {"id": f"i{n}", "at": T + n, "kind": "prompt", "text": "Do it"},
@@ -441,6 +509,9 @@ class Random:
                 "launch": "l-" + self.pick("a", "b", "1"), "resume": self.maybe(0.8), "copy": self.maybe(),
                 "models": [{"model": "large", "name": "Large", "efforts": ["low"], "default_effort": "low", "default": self.maybe(), "older": self.maybe(0.2)}], "permission_modes": ["manual", "plan"],
                 "commands": [{"name": "review", "run": "agent"}, {"name": "compact", "kind": "builtin", "run": "daemon"}]}
+        data |= {"candidates": [{"name": n, "path": "/src/" + n, "git": self.maybe(), "last_used": T} for n in ("shop", "notes", "more") if self.maybe(0.8)],
+                 "conversations": [{"id": c, "title": self.pick(None, " Fix it ", "Other"), "updated_at": T, **self.mac_has()} for c in ("c1", "c2", "c3", "c4") if self.maybe(0.8)],
+                 "defaults": self.pick({}, {"model": "large", "effort": "low", "mode": "manual"}), **({"cursor": self.pick("n1", "n2")} if self.maybe(0.3) else {})}
         self.mac(t="result", id=q, ok=True, **self.pick({}, {}, {"message": "Done, said the Mac."}), **({"data": data} if self.maybe(0.95) else {}))
 
     def scenario(self, length):
@@ -451,6 +522,9 @@ class Random:
                 self.welcome()
             elif self.maybe(0.08):
                 self.mac(t="caught_up")
+            elif self.maybe(self.forms):
+                # It is answered more often than not.
+                (self.new_session if self.maybe(0.65) else self.answer)()
             elif self.asks and self.maybe(0.3):
                 (self.answer if self.maybe(0.6) else self.ask)()
             elif self.maybe(0.7):

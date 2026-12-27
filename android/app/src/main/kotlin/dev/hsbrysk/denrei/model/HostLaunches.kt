@@ -38,19 +38,11 @@ class Launching(private val host: HostConnection, private val kept: Kept) {
     var settled by mutableStateOf<SettledLaunch?>(null)
         private set
 
-    /** Uploads a launch was refused for: a form sending them again uploads them anew. */
-    var refusedAttachments = setOf<String>()
-        private set
-
     /** A launch started from a session's screen (`/clear`): the Mac's screen opens it in its place. */
     var open by mutableStateOf<String?>(null)
 
     /** A launch that failed is asked for again: New Session opens with what was asked. */
     var changeRequest by mutableStateOf(false)
-        private set
-
-    /** The images written with what New Session has to change, which weren't sent: it has them as they are. */
-    var changedImages: List<ImageChip> = emptyList()
         private set
 
     /** The images the core has by their ids, for a session that isn't here yet or for New Session. */
@@ -65,14 +57,6 @@ class Launching(private val host: HostConnection, private val kept: Kept) {
     private fun key(name: String) = "$name.${host.id}"
 
     private fun did(what: String, vararg fields: Pair<String, Any?>): JsonElement? = host.launchesDid(what, *fields)
-
-    fun keepUnanswered(launch: UnansweredLaunch?) {
-        did("keep_unanswered", "launch" to launch?.json)
-    }
-
-    fun settle(launch: SettledLaunch?) {
-        did("settle", "settled" to launch?.json)
-    }
 
     /** What was kept, when the Mac is forgotten. */
     fun forget() {
@@ -114,10 +98,6 @@ class Launching(private val host: HostConnection, private val kept: Kept) {
         )
     }
 
-    fun refused(attachments: List<String>) {
-        did("attachments_refused", "ids" to attachments)
-    }
-
     // What was written for a launch
 
     fun keep(request: LaunchRequest, id: String?, commandId: String) {
@@ -132,11 +112,13 @@ class Launching(private val host: HostConnection, private val kept: Kept) {
         did("give_draft", "text" to text, "launch" to id, "images" to given.map { it.id })
     }
 
-    /** Of [ids], for a session's composer. */
-    fun written(ids: List<String>): List<ImageChip> = ids.mapNotNull(chips::get)
+    /** New Session's images, which may go to a session's composer. */
+    internal fun lend(images: List<ImageChip>) {
+        images.associateByTo(chips) { it.id }
+    }
 
-    /** Launch [id] opened a conversation to be read: what was written with it was taken here. */
-    fun wasRead(id: String) = did("was_read", "launch" to id).isTrue
+    /** Of [ids], for a session's composer or New Session. */
+    fun written(ids: List<String>): List<ImageChip> = ids.mapNotNull(chips::get)
 
     /** Puts what was asked for with launch [id], which failed, in New Session. */
     fun change(id: String) {
@@ -145,19 +127,6 @@ class Launching(private val host: HostConnection, private val kept: Kept) {
 
     fun changeSeen() {
         did("change_seen")
-    }
-
-    /** New Session sent what it has. */
-    fun sentForm(commandId: String) {
-        did("sent_form", "command" to commandId)
-    }
-
-    /** Whether launch [commandId] is what New Session has, not an earlier one unanswered until now. */
-    fun isForm(commandId: String) = did("is_form", "command" to commandId).isTrue
-
-    /** New Session is done with the request it had to change. [taken]: the Mac took it. */
-    fun changed(taken: Boolean) {
-        did("changed", "taken" to taken)
     }
 
     // What the core says
@@ -185,9 +154,7 @@ class Launching(private val host: HostConnection, private val kept: Kept) {
             "unseen" -> unseen = texts().toSet()
             "unanswered" -> unanswered = UnansweredLaunch.of(value as? JsonObject)
             "settled" -> settled = SettledLaunch.of(value as? JsonObject)
-            "refused" -> refusedAttachments = texts().toSet()
             "change_request" -> changeRequest = value.isTrue
-            "changed_images" -> changedImages = written(texts())
             "held_images" -> held = texts().toSet()
         }
     }

@@ -49,9 +49,18 @@ class SessionCore {
     fun did(what: String, fields: JsonObject): JsonObject? =
         tell(jsonOf("now" to System.currentTimeMillis(), "launches" to jsonOf(what to fields)).toString())
 
-    /** What the app knows of the Mac beside its messages: the agents whose conversations it resumes, and those it said its [models] for. */
-    fun knows(online: Boolean, resumes: Set<String>, models: Set<String>): JsonObject? =
-        tell(jsonOf("now" to System.currentTimeMillis(), "mac" to jsonOf("online" to online, "resumes" to resumes.toList(), "models" to models.toList())).toString())
+    /** ...or in New Session, [form]: `FormDo` there. [images]: those it has, by their own ids. */
+    fun form(form: Long, what: JsonObject, images: List<String>): JsonObject? =
+        tell(jsonOf("now" to System.currentTimeMillis(), "form" to jsonOf("n" to form, "images" to images, "do" to what)).toString())
+
+    /**
+     * What the app knows of the Mac beside its messages: the agents whose conversations it resumes, what
+     * it takes for each agent, and what each runs with when nothing is chosen (`Mac` in the core).
+     */
+    fun knows(online: Boolean, resumes: Set<String>, catalogs: JsonObject, defaults: JsonArray): JsonObject? {
+        val mac = jsonOf("online" to online, "resumes" to resumes, "catalogs" to catalogs, "defaults" to defaults)
+        return tell(jsonOf("now" to System.currentTimeMillis(), "mac" to mac).toString())
+    }
 
     private fun tell(call: String): JsonObject? = try {
         parseObject(Native.tell(sessions, call.toByteArray()).decodeToString())

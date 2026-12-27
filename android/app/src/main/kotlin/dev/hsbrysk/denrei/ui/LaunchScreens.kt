@@ -88,7 +88,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun NewSessionSheet(host: HostConnection, launched: (String) -> Unit, open: (String) -> Unit, onDismiss: () -> Unit) {
     val preferences = LocalShell.current.preferences
-    val form = remember { host.form as? LaunchForm ?: LaunchForm(host, preferences).also { host.form = it } }
+    val form = remember { host.newSession(preferences) }
     val scope = rememberCoroutineScope()
     var picking by remember { mutableStateOf(false) }
     var settings by remember { mutableStateOf(false) }
@@ -100,8 +100,11 @@ fun NewSessionSheet(host: HostConnection, launched: (String) -> Unit, open: (Str
             launched(it)
         }
     }
-    LaunchedEffect(form.generation, host.online) {
-        if (form.candidates.isNotEmpty() || form.loading) return@LaunchedEffect
+    LaunchedEffect(host.online) { if (host.online) form.connected() }
+    val generation = form.generation
+    LaunchedEffect(generation) {
+        // Begun anew since this was drawn: the list is asked for once that is.
+        if (generation != form.generation || form.candidates.isNotEmpty() || form.loading) return@LaunchedEffect
         // Typing: a pause before asking the Mac.
         if (form.query.isNotEmpty()) delay(300)
         form.load(false)
@@ -114,7 +117,7 @@ fun NewSessionSheet(host: HostConnection, launched: (String) -> Unit, open: (Str
         if (host.online) form.loadHistory(false)
     }
     val settled = launching.settled
-    LaunchedEffect(settled, form.launching, settled?.launch in host.launches, host.sessions.size) { settled?.let(form::show) }
+    LaunchedEffect(settled, form.launching, settled?.launch in host.launches, host.sessions.size) { if (settled != null) form.showSettled() }
 
     fun close() {
         form.cancel()
@@ -127,7 +130,7 @@ fun NewSessionSheet(host: HostConnection, launched: (String) -> Unit, open: (Str
             if (form.launching) {
                 Spinner(22.dp, Modifier.padding(end = 20.dp))
             } else {
-                Button(form::launch, Modifier.padding(end = 12.dp), form.ready) { Text(if (form.opens) tr("Open") else tr("Launch")) }
+                Button({ form.launch() }, Modifier.padding(end = 12.dp), form.ready) { Text(if (form.opens) tr("Open") else tr("Launch")) }
             }
         },
     ) { padding ->
@@ -166,7 +169,7 @@ fun NewSessionSheet(host: HostConnection, launched: (String) -> Unit, open: (Str
                         ValueRow(tr("Conversation"), picked?.let(::nameOf) ?: tr("New Conversation"), !form.locked) { picking = true }
                     }
                     if (form.selected?.git == true && picked == null) {
-                        SwitchRow(tr("Worktree"), form.worktree, !form.locked, form::setWorktree)
+                        SwitchRow(tr("Worktree"), form.worktree, !form.locked, form::chooseWorktree)
                     }
                     ValueRow(
                         if (form.draft.shown.hasModes) tr("Model and Permissions") else tr("Model and Effort"), form.draft.shown.summary,
@@ -175,7 +178,7 @@ fun NewSessionSheet(host: HostConnection, launched: (String) -> Unit, open: (Str
                 }
                 val mac = form.picked?.mac
                 if (mac?.opens == true) {
-                    ReadNote(mac, form.written)
+                    ReadNote(mac, form.hasWritten)
                 } else if (mac?.hold != null) {
                     Footnote(
                         if (mac.state == "idle") {
@@ -224,7 +227,7 @@ fun NewSessionSheet(host: HostConnection, launched: (String) -> Unit, open: (Str
                     form.loading -> Row(Modifier.fillMaxWidth().padding(16.dp), Arrangement.Center) { Spinner(24.dp) }
                     error != null -> {
                         Footnote(error)
-                        SmallButton(tr("Try Again")) { form.restart() }
+                        SmallButton(tr("Try Again"), onClick = form::reload)
                     }
                     form.more -> SmallButton(tr("Load More")) { scope.launch { form.load(true) } }
                     form.candidates.isEmpty() -> Footnote(
@@ -260,7 +263,7 @@ fun NewSessionSheet(host: HostConnection, launched: (String) -> Unit, open: (Str
             { more, shows -> scope.launch { form.loadHistory(more, shows) } }, form::pick,
         ) { picking = false }
     }
-    form.asking?.let { mac -> TakeOverQuestion(mac, { form.asking = null }, form::launch) }
+    form.asking?.let { mac -> TakeOverQuestion(mac, form::notTaken, form::launch) }
     (launching.settled?.refusal ?: form.error)?.let { Told(tr("Couldn't launch"), it, form::acknowledge) }
 }
 
@@ -336,9 +339,8 @@ private fun ConversationPicker(
             items(list, { it.id }) { c ->
                 // One in use in a session of the list: that is where it goes on.
                 val shown = if (c.available) null else open(c)
-                val state = if (c.atMac) atMacLabel(c.mac) else if (c.running) tr("In use") else null
                 val time = c.updated?.let { ago(now(60_000) - it) }
-                PickRow(nameOf(c), listOfNotNull(time, state).joinToString(" · "), picked?.id == c.id, enabled = c.available || shown != null) {
+                PickRow(nameOf(c), listOfNotNull(time, c.says).joinToString(" · "), picked?.id == c.id, enabled = c.available || shown != null) {
                     onDismiss()
                     if (shown != null) shown() else pick(c)
                 }

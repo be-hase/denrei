@@ -15,6 +15,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
@@ -97,8 +98,15 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
     var resumes by mutableStateOf(setOf<String>())
         private set
 
-    /** The New Session form, kept while the lock closes it. */
-    var form: Any? = null
+    /** New Session, while it is open, or was when the lock closed it. */
+    var form: LaunchForm? = null
+        internal set
+
+    /** Opens New Session, or again the one the lock closed. */
+    fun newSession(preferences: Preferences): LaunchForm = form ?: LaunchForm(this, preferences).also {
+        form = it
+        it.open()
+    }
 
     /** The links up to this number were of an earlier pairing with the Mac. */
     var earlierLinks = 0L
@@ -126,7 +134,15 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
 
     /** Tells the core what it goes by beside the Mac's messages. */
     private fun knows() {
-        take(sessionCore.knows(online, resumes, models.keys))
+        val catalogs = models.mapValues { (agent, models) -> jsonOf("models" to models.json, "modes" to modes[agent].orEmpty()) }
+        val defaults = launchDefaults.map { (of, runs) -> jsonOf("agent" to of.first, "path" to of.second, "runs" to runs?.json) }
+        take(sessionCore.knows(online, resumes, JsonObject(catalogs), JsonArray(defaults)))
+    }
+
+    /** ...or do it in New Session, which has [images]. */
+    internal fun formDid(form: Long, what: JsonObject, images: List<ImageChip>): JsonElement? {
+        launching.lend(images)
+        return take(sessionCore.form(form, what, images.map { it.id }))
     }
 
     /** ...or do it about the Mac's launches. */
@@ -145,6 +161,7 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
             session.take(change)
             if (open && session.summary.closed) closed(session)
         }
+        said?.obj("form")?.let { form?.take(it) }
         launching.letGo()
         return said?.get("answer")
     }
@@ -289,7 +306,7 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
     /** Uploads cut off by the connection go on, also of drafts not shown now, and so do shares. */
     private fun goOn() {
         sessions.values.forEach { it.images.resume(this) }
-        (form as? LaunchForm)?.images?.resume(this)
+        form?.images?.resume(this)
         ready()
     }
 
@@ -403,16 +420,9 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
 
     // What the Mac offers
 
-    /** One page of the directories [agent] was used in, newest first. */
-    suspend fun candidates(agent: String, query: String, cursor: String?): Page<LaunchCandidate> {
-        val data = send(Op.launchCandidates(agent, query.ifEmpty { null }, cursor)).data
-        return Page(data?.objects("candidates").orEmpty().mapNotNull(LaunchCandidate::of), data?.some("cursor"))
-    }
-
     /** One page of [agent]'s past conversations in [path], newest first. */
-    suspend fun history(agent: String, path: String, cursor: String?): Page<PastConversation> {
-        val data = send(Op.launchHistory(agent, path, cursor)).data
-        val page = Page(data?.objects("conversations").orEmpty().mapNotNull(PastConversation::of), data?.some("cursor"))
+    suspend fun history(agent: String, path: String, cursor: String?): PastPage {
+        val page = PastPage.of(send(Op.launchHistory(agent, path, cursor)).data)
         // For the sessions of these conversations that have no title of their own.
         for (c in page.items) did("$agent:${c.id}", "listed", "title" to c.title)
         return page
@@ -438,11 +448,13 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
     suspend fun loadDefaults(agent: String, path: String? = null) {
         if (!online) return
         launchDefaults.remove(agent to path)
+        knows()
         launchDefaults[agent to path] = try {
             LaunchSettings.checked(send(Op.launchDefaults(agent, path)).data?.obj("defaults"))
         } catch (_: Trouble) {
             null
         }
+        knows()
     }
 
     /** As the Mac said. Never what it said of another place: a project may be set up to ask about more. */

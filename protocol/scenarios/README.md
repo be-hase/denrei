@@ -44,13 +44,13 @@ New Session is filled in with these. Its list loads as it opens, and whenever th
 | `form_agent`, `form_search`, `form_pick`, `form_worktree` | The agent, what is searched for, the directory at `path`, and Worktree |
 | `form_more`, `form_reload`, `form_connected` | More of the list, Try Again, and the connection is there again |
 | `form_history`, `form_conversation` | The directory's past conversations (`on`: more of them), and the one picked |
-| `form_write`, `form_settings` | The prompt, and the model, effort and mode |
+| `form_write`, `form_image`, `form_settings` | The prompt, images uploaded before (`ids`), and the model, effort and mode |
 | `form_launch`, `form_take_over` | Launch, and what becomes of the conversation at the Mac (`interrupt`, or once it is done) |
 | `form_change`, `form_as_it_was` | The unanswered request is changed, or sent as it was |
 | `form_settled`, `form_read` | A late answer is shown, and what the alert says was read |
 | `launch_change` | Change the Request, on the failed launch `launch` |
 
-What goes out is listed in `sent`, and the Mac's answer is a `mac` step, `{"t": "result", "id": "{{q1}}", …}`: `q1` is the first command sent, `q2` the second, and so on, and `{{q1.command}}` its `command_id`.
+What goes out is listed in `sent`, and the Mac's answer is a `mac` step, `{"t": "result", "id": "{{q1}}", …}`: `q1` is the first command sent, `q2` the second, and so on, and `{{q1.command}}` its `command_id`. `{{unanswered}}` is the last one sent that no step answered so.
 
 An id the app makes gets the name in `as`, and is written `{{name}}` in later steps and in what is expected; one without a name gets a number. `"{{now}}"` is the time of the test, and a time within ten minutes of it reads as `now`.
 

@@ -80,7 +80,7 @@ fn every_scenario_shows_what_it_has_to() {
         let expected: Vec<Object> = serde_json::from_str(&expected).unwrap();
         assert_eq!(steps.len(), expected.len(), "{name}");
         let mut app = App::default();
-        app.call(r#"{"now":1,"mac":{"online":true,"resumes":[],"models":[]}}"#);
+        app.call(r#"{"now":1,"mac":{"online":true,"resumes":[],"catalogs":{}}}"#);
         let mut has = BTreeMap::new();
         for (n, (step, changed)) in steps.iter().zip(expected).enumerate() {
             app.take(step);

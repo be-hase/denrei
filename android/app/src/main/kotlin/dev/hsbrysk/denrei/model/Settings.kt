@@ -46,7 +46,7 @@ data class AgentModel(
         )
 
     companion object {
-        private fun of(o: JsonObject) = AgentModel(
+        internal fun of(o: JsonObject) = AgentModel(
             o.str("model").orEmpty(), o.str("name").orEmpty(), o.str("default_effort"), o.strings("efforts"), o.isOn("default"), o.isOn("older"),
         )
 
@@ -58,7 +58,7 @@ data class AgentModel(
     }
 }
 
-private val List<AgentModel>.json get() = JsonArray(map { it.json })
+internal val List<AgentModel>.json get() = JsonArray(map { it.json })
 
 /** One of a picker's rows. Without an [id] it is the default. */
 data class Pick(val id: String?, val name: String, val about: String?) {
@@ -152,13 +152,21 @@ data class SettingsDraft(
         ): SettingsDraft =
             SettingsDraft(agent, listedModes = modes, current = current, catalog = catalog).changed("begin", settings.json)
 
+        /** As the core has it. */
+        internal fun of(o: JsonObject) = SettingsDraft(
+            o.str("agent").orEmpty(), Model.of(o["model"]), o.str("typed").orEmpty(), o.str("effort"), o.str("mode"),
+            o["listed_modes"]?.takeIf { it !is JsonNull }?.let { _ -> o.strings("listed_modes") }, o.obj("current")?.let(LaunchSettings::of),
+            LaunchSettings.of(o.obj("runs")), o.obj("defaults")?.let(LaunchSettings::of), o.isOn("awaits_defaults"), o.isOn("continues"),
+            o.objects("catalog").map(AgentModel::of), o.isOn("edited"),
+        )
+
         fun summary(settings: LaunchSettings, agent: String, catalog: List<AgentModel>): String =
             line(ask("summary", "settings" to settings.json, "agent" to agent, "catalog" to catalog.json))
 
         private fun line(parts: JsonElement?) = (parts as JsonArray).joinToString(" · ") { it.said() }
     }
 
-    private val json
+    internal val json
         get() = jsonOf(
             "agent" to agent, "model" to model.json, "typed" to typed, "effort" to effort, "mode" to mode, "listed_modes" to listedModes,
             "current" to current?.json, "runs" to runs.json, "defaults" to defaults?.json, "awaits_defaults" to awaitsDefaults,

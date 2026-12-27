@@ -1,0 +1,979 @@
+//! New Session as it is filled in: what is listed, picked and written, and what becomes of what it
+//! sends (docs/spec/07-ios-app.md#new-session). The app shows it, loads what it is told to, and has
+//! the images.
+
+use std::collections::{BTreeMap, HashMap};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Error, Value, json};
+
+use crate::Host;
+use crate::json::{Object, Read};
+use crate::launches::{Request, Settled, Unanswered, changed};
+use crate::may::Mac;
+use crate::new_id;
+use crate::past::{Page, Past, PastList, hold, opens};
+use crate::session::file_name;
+use crate::settings::{Choice, Draft};
+use crate::text::{Text, tr};
+
+/// A directory an agent was used in.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+struct Candidate {
+    name: String,
+    path: String,
+    last_used: i64,
+    git: bool,
+}
+
+impl Candidate {
+    fn of(o: &Object) -> Option<Self> {
+        let path = o.string("path")?;
+        Some(Self {
+            name: o
+                .string("name")
+                .unwrap_or_else(|| file_name(&path).to_owned()),
+            last_used: o.long("last_used").unwrap_or_default(),
+            git: o.on("git"),
+            path,
+        })
+    }
+}
+
+/// What the Mac does about a terminal there that has the conversation open.
+#[derive(Default, Deserialize)]
+pub(crate) struct TakeOver {
+    hold: String,
+    #[serde(default)]
+    interrupt: bool,
+    #[serde(default)]
+    when_idle: bool,
+}
+
+/// What the app does with the images, in this order.
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ImageDo {
+    /// These uploads of a request that is changed are the form's, if it has none.
+    Keep(Vec<String>),
+    /// These, by their own ids, were written with a launch that failed.
+    Take(Vec<String>),
+    /// The Mac no longer has these uploads: they are uploaded anew.
+    Forget(Vec<String>),
+    ForgetAll,
+    /// They were sent, or go to the session's composer.
+    HandOver,
+}
+
+/// The conversation of a request put back in the form, to pick again with its directory.
+struct Again {
+    agent: String,
+    candidate: Candidate,
+    past: Past,
+}
+
+/// A request on its way to the Mac.
+pub(crate) struct Going {
+    form: u64,
+    attempt: Unanswered,
+    /// The one it was sent in place of.
+    previous: Option<Unanswered>,
+    /// The form was a change of that one.
+    editing: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct Form {
+    /// Which of the forms opened so far it is.
+    n: u64,
+    agent: String,
+    query: String,
+    candidates: Vec<Candidate>,
+    cursor: Option<String>,
+    loading: bool,
+    load_error: Option<Text>,
+    /// The Mac's list changed under the cursor, so it is loaded again from the start.
+    reloaded: Option<Text>,
+    /// Counts the lists asked for: a page that comes back for an older one is dropped.
+    generation: u64,
+    selected: Option<Candidate>,
+    /// Worktree as chosen for each agent and directory.
+    worktrees: HashMap<(String, String), bool>,
+    prompt: String,
+    /// What each agent was last launched with, and what is set here for it.
+    remembered: HashMap<String, Choice>,
+    drafts: HashMap<String, Draft>,
+    /// The conversation picked to go on with. None: a new one.
+    picked: Option<Past>,
+    past: PastList,
+    again: Option<Again>,
+    /// The unanswered launch is being changed. It stays kept until another request is sent.
+    editing: bool,
+    launching: bool,
+    /// The uploads for the launch were asked for again.
+    again_uploaded: bool,
+    /// What the conversation picked does at the Mac, while what becomes of that is asked.
+    asking: Option<Object>,
+    error: Option<Text>,
+    /// The launch the Mac took: its screen opens in place of the form.
+    launched: Option<String>,
+    images: Vec<ImageDo>,
+    shown: HashMap<&'static str, Value>,
+}
+
+/// What changed in it.
+#[derive(Serialize)]
+pub(crate) struct FormChanges {
+    n: u64,
+    set: BTreeMap<&'static str, Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    images: Vec<ImageDo>,
+}
+
+/// Something done in New Session, or come of it.
+#[derive(Deserialize)]
+pub(crate) struct FormCall {
+    /// The form it is about. What came of a launch counts when that is closed, too.
+    #[serde(default)]
+    n: u64,
+    /// The images it has, by their own ids.
+    #[serde(default)]
+    images: Vec<String>,
+    #[serde(rename = "do")]
+    what: FormDo,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum FormDo {
+    Open {
+        agent: String,
+        remembered: HashMap<String, Choice>,
+    },
+    /// Given up, not only closed by the lock. The answer: the uploads that stay on the Mac, as a
+    /// request that may be sent again has them.
+    Cancel {},
+
+    Agent(String),
+    Search(String),
+    Directory(String),
+    Conversation(Option<String>),
+    Worktree(bool),
+    Write(String),
+    Settings(Box<Draft>),
+    /// The unanswered request is changed, or sent as it was.
+    Change {},
+    AsItWas {},
+
+    /// The list from the start.
+    Reload {},
+    /// The Mac is connected again.
+    Connected {},
+    /// What to ask the Mac for, with `more` the next page.
+    Load {
+        more: bool,
+    },
+    Listed {
+        asked: u64,
+        #[serde(default)]
+        data: Object,
+    },
+    NotListed {
+        asked: u64,
+        more: bool,
+        code: String,
+        why: String,
+    },
+    LoadOver {
+        asked: u64,
+    },
+    /// The same for the past conversations.
+    History {
+        more: bool,
+    },
+    HistoryListed {
+        asked: u64,
+        agent: String,
+        #[serde(default)]
+        data: Object,
+    },
+    HistoryNotListed {
+        asked: u64,
+        code: String,
+        why: String,
+    },
+    HistoryOver {
+        asked: u64,
+    },
+
+    /// Launch was tapped, or it was chosen what becomes of the terminal at the Mac. The answer: a
+    /// `request` to [`FormDo::Send`] once its images are uploaded, or one to `send` as it is.
+    Launch {
+        take_over: Option<TakeOver>,
+    },
+    /// ...or not to.
+    NotTaken {},
+    /// The request can't be sent.
+    Unsendable {
+        why: String,
+    },
+    /// Its images are uploaded now.
+    Upload {},
+    /// The answer: whether to upload them anew.
+    Uploaded {
+        ids: Vec<String>,
+    },
+    /// `why`: None when an image says so itself.
+    NotUploaded {
+        why: Option<String>,
+    },
+    Send {
+        request: Request,
+    },
+    /// The Mac took it.
+    Taken {
+        command: String,
+        launch: String,
+    },
+    /// The Mac refused it. The answer: the conversation to list again before [`FormDo::Over`].
+    Refused {
+        command: String,
+        /// Empty when the Mac names none.
+        #[serde(default)]
+        code: String,
+        why: String,
+        /// The Codex app has the conversation.
+        in_app: bool,
+    },
+    Over {
+        /// What it named is gone: the list as it is now.
+        gone: bool,
+    },
+    /// No answer came. `handed`: the channel took it, so the Mac may have it.
+    Lost {
+        command: String,
+        handed: bool,
+        why: String,
+    },
+    /// A late answer is there to be shown.
+    Settled {},
+    /// The refusal, or what went wrong, was read.
+    Read {},
+}
+
+impl FormDo {
+    fn is_about_launches(&self) -> bool {
+        matches!(
+            self,
+            Self::Cancel {}
+                | Self::Launch { .. }
+                | Self::Send { .. }
+                | Self::Taken { .. }
+                | Self::Refused { .. }
+                | Self::Lost { .. }
+                | Self::Settled {}
+                | Self::Read {}
+        )
+    }
+}
+
+impl Form {
+    fn draft(&self, mac: &Mac) -> Draft {
+        let set = self.drafts.get(&self.agent).cloned();
+        let mut draft = set.unwrap_or_else(|| {
+            let last = self.remembered.get(&self.agent).cloned();
+            Draft::begin(&self.agent, last.unwrap_or_default())
+        });
+        let path = self.selected.as_ref().map(|c| &*c.path);
+        // What a past conversation last ran with isn't known here.
+        draft.fit(mac, path, self.picked.is_some());
+        draft
+    }
+
+    fn worktree(&self) -> bool {
+        self.selected.as_ref().is_some_and(|c| {
+            let key = (self.agent.clone(), c.path.clone());
+            c.git && self.worktrees.get(&key) == Some(&true)
+        })
+    }
+
+    /// What has the conversation picked at the Mac.
+    fn mac(&self) -> Option<&Object> {
+        self.picked.as_ref()?.mac.as_ref()
+    }
+
+    fn view(&self, mac: &Mac, unanswered: bool) -> [(&'static str, Value); 23] {
+        let resending = unanswered && !self.editing;
+        let draft = self.draft(mac);
+        let resumes = mac.resumes(&self.agent) && !self.past.unsupported;
+        let able = resending || self.selected.is_some() && draft.settings().is_some();
+        [
+            ("agent", json!(self.agent)),
+            ("query", json!(self.query)),
+            ("candidates", json!(self.candidates)),
+            ("more", self.cursor.is_some().into()),
+            ("loading", self.loading.into()),
+            ("load_error", json!(self.load_error)),
+            ("reloaded", json!(self.reloaded)),
+            ("generation", self.generation.into()),
+            ("selected", json!(self.selected)),
+            ("worktree", self.worktree().into()),
+            ("prompt", json!(self.prompt)),
+            ("draft", json!(draft)),
+            ("picked", json!(self.picked)),
+            ("past", json!(self.past.shown)),
+            (
+                "shows_history",
+                (self.selected.is_some() && (self.picked.is_some() || resumes)).into(),
+            ),
+            // For a conversation the Mac has open: it is only read here.
+            (
+                "opens",
+                (!resending && self.mac().is_some_and(opens)).into(),
+            ),
+            ("ready", (mac.online && able).into()),
+            // Launch sends the unanswered request again: its choices can't change.
+            ("locked", (self.launching || resending).into()),
+            ("editing", self.editing.into()),
+            ("launching", self.launching.into()),
+            ("asking", json!(self.asking)),
+            ("error", json!(self.error)),
+            ("launched", json!(self.launched)),
+        ]
+    }
+
+    pub fn changes(&mut self, mac: &Mac, unanswered: bool) -> Option<FormChanges> {
+        let now = self.view(mac, unanswered);
+        let set = changed(&self.shown, now.clone());
+        self.shown = now.into();
+        let images = std::mem::take(&mut self.images);
+        (!set.is_empty() || !images.is_empty()).then_some(FormChanges {
+            n: self.n,
+            set,
+            images,
+        })
+    }
+
+    // Picking
+
+    fn move_to(&mut self, agent: String) {
+        if agent != self.agent {
+            self.agent = agent;
+            self.reloaded = None;
+            self.restart();
+        }
+    }
+
+    fn select(&mut self, candidate: Option<Candidate>) {
+        let path = |c: &Option<Candidate>| c.as_ref().map(|c| c.path.clone());
+        if path(&candidate) == path(&self.selected) {
+            return;
+        }
+        if let Some(to) = &candidate {
+            // What was picked in another directory can't be resumed here.
+            let kept = self.again.take();
+            self.again = kept.filter(|a| a.agent == self.agent && a.candidate.path == to.path);
+            self.picked = self.again.as_ref().map(|a| a.past.clone());
+        } else {
+            self.picked = None;
+        }
+        self.selected = candidate;
+        self.past.clear();
+    }
+
+    // The lists
+
+    fn restart(&mut self) {
+        self.generation += 1;
+        self.candidates.clear();
+        self.cursor = None;
+        self.loading = false;
+        self.load_error = None;
+        // Only what is listed can be picked.
+        self.select(None);
+    }
+
+    fn load(&mut self, more: bool, online: bool) -> Value {
+        if !online {
+            self.loading = false;
+            self.load_error = Some(tr("Not connected to the Mac."));
+            return Value::Null;
+        }
+        self.loading = true;
+        self.load_error = None;
+        let query = Some(self.query.trim()).filter(|q| !q.is_empty());
+        let cursor = self.cursor.as_ref().filter(|_| more);
+        json!({"asked": self.generation, "agent": self.agent, "query": query, "cursor": cursor})
+    }
+
+    fn listed(&mut self, data: &Object) {
+        for candidate in data.objects("candidates").filter_map(Candidate::of) {
+            // A page may repeat one the list has, if the Mac's list changed in between.
+            if self.candidates.iter().all(|c| c.path != candidate.path) {
+                self.candidates.push(candidate);
+            }
+        }
+        self.cursor = data.some("cursor").map(str::to_owned);
+        self.pick_again();
+    }
+
+    /// One not on the pages loaded is listed first: the Mac checks it as any other.
+    fn pick_again(&mut self) {
+        let Some(again) = &self.again else { return };
+        if again.agent != self.agent || !self.query.trim().is_empty() || self.candidates.is_empty()
+        {
+            return;
+        }
+        let path = again.candidate.path.clone();
+        let listed = self.candidates.iter().find(|c| c.path == path).cloned();
+        let candidate = listed.unwrap_or_else(|| {
+            self.candidates.insert(0, again.candidate.clone());
+            again.candidate.clone()
+        });
+        self.select(Some(candidate));
+        // The directory may have been picked already, with another conversation.
+        if let Some(again) = &self.again
+            && self.picked.as_ref().is_none_or(|p| p.id != again.past.id)
+        {
+            self.picked = Some(again.past.clone());
+        }
+    }
+
+    fn history(&mut self, more: bool, mac: &Mac) -> Value {
+        let Some(selected) = self.selected.as_ref().filter(|_| mac.resumes(&self.agent)) else {
+            self.past.clear();
+            return Value::Null;
+        };
+        if !more && !mac.online {
+            self.past.clear();
+            self.past.failed(tr("Not connected to the Mac."));
+            return Value::Null;
+        }
+        let path = selected.path.clone();
+        let wanted = self.past.load(more);
+        wanted.map_or(
+            Value::Null,
+            |page| json!({"agent": self.agent, "path": path, "page": page}),
+        )
+    }
+
+    // Launching
+
+    /// The request as the form has it, before its images are uploaded. None while it can't be sent.
+    fn request(&self, take_over: Option<TakeOver>, mac: &Mac) -> Option<Request> {
+        let directory = self.selected.as_ref()?;
+        let settings = self.draft(mac).settings()?;
+        let has = self.mac();
+        // Open at the Mac, it is opened to be read, and nothing is sent to the agent, also if it is
+        // free by the time the Mac opens it.
+        let reads = has.is_some_and(opens);
+        let text = self.prompt.trim();
+        let prompt = if reads { "" } else { text };
+        let past = self.picked.as_ref();
+        let mut request = json!({
+            "agent": self.agent,
+            "path": directory.path,
+            "name": directory.name,
+            "git": directory.git,
+            "worktree": self.worktree() && past.is_none(),
+            "prompt": prompt,
+            "attachments": [],
+            "resume": past.map(|p| &p.id),
+            "read": has.is_some_and(|mac| mac.on("read")),
+            "title": past.and_then(|p| p.title.as_ref()),
+            "draft": reads.then_some(text),
+        });
+        let settings = json!(settings);
+        for (key, value) in settings.as_object().into_iter().flatten() {
+            request[key] = value.clone();
+        }
+        if let Some(take) = take_over {
+            request["hold"] = take.hold.into();
+            request["interrupt"] = take.interrupt.into();
+            request["when_idle"] = take.when_idle.into();
+        }
+        Request::of(request)
+    }
+
+    /// Puts a request given up back in the form, to change and send anew.
+    fn restore(&mut self, request: &Request, images: Vec<String>) {
+        let o = request.fields();
+        let Some(candidate) = Candidate::of(o) else {
+            return;
+        };
+        let agent = o.text("agent");
+        self.worktrees
+            .insert((agent.clone(), candidate.path.clone()), o.on("worktree"));
+        self.drafts
+            .insert(agent.clone(), Draft::begin(&agent, Choice::of(o)));
+        if self.prompt.trim().is_empty() {
+            self.prompt = o.string("draft").unwrap_or_else(|| o.text("prompt"));
+        }
+        // As uploaded: sent unchanged, the request is still the same one.
+        self.images.push(ImageDo::Keep(request.attachments()));
+        self.images.push(ImageDo::Take(images));
+        self.again = Past::requested(o).map(|past| Again {
+            agent: agent.clone(),
+            candidate,
+            past,
+        });
+        if agent == self.agent {
+            self.pick_again();
+        } else {
+            self.move_to(agent);
+        }
+    }
+}
+
+impl Host {
+    /// Form `n`, while it is open.
+    fn form(&mut self, n: u64) -> Option<&mut Form> {
+        self.form
+            .as_mut()
+            .filter(|f| f.n == n && f.launched.is_none())
+    }
+
+    pub(crate) fn does_in_form(&mut self, call: FormCall, now: i64) -> Result<Value, Error> {
+        let FormCall { n, images, what } = call;
+        // What only fills in the form changes nothing of the launches.
+        self.launches.touched |= what.is_about_launches();
+        match what {
+            FormDo::Open { agent, remembered } => {
+                self.forms += 1;
+                self.form = Some(Form {
+                    n: self.forms,
+                    agent,
+                    remembered,
+                    ..Form::default()
+                });
+                return Ok(Value::Null);
+            }
+            FormDo::Cancel {} => {
+                if self.form(n).is_some() {
+                    self.form = None;
+                    self.launches.changed_request(false);
+                }
+                let waiting = self.launches.unanswered.as_ref();
+                let keeps = waiting.map(|u| u.request.attachments());
+                return Ok(json!(keeps.unwrap_or_default()));
+            }
+            // What came of a request counts, whether its form is still open or not.
+            FormDo::Taken { command, launch } => {
+                self.taken(n, &command, launch);
+                return Ok(Value::Null);
+            }
+            FormDo::Refused {
+                command,
+                code,
+                why,
+                in_app,
+            } => return Ok(self.refused(&command, &code, why, in_app)),
+            FormDo::Lost {
+                command,
+                handed,
+                why,
+            } => {
+                self.lost(&command, handed, why, images);
+                return Ok(Value::Null);
+            }
+            FormDo::HistoryListed { asked, agent, data } => {
+                return self.history_listed(n, asked, &agent, &data);
+            }
+            _ => {}
+        }
+        if self.form(n).is_none() {
+            return Ok(Value::Null);
+        }
+        match what {
+            FormDo::Launch { take_over } => return self.launch(n, take_over, images),
+            FormDo::Send { request } => return self.send(n, request, now),
+            FormDo::Settled {} => {
+                let known = |id: &String| {
+                    let mut sessions = self.sessions.values();
+                    self.launches.active(id).is_some()
+                        || sessions.any(|s| s.session.summary().launch_id() == Some(id))
+                };
+                let settled = self.launches.settled.clone();
+                // One not known yet waits until it can be opened.
+                if let Some(settled) = settled.filter(|s| s.launch.as_ref().is_none_or(known))
+                    && self.form(n).is_some_and(|f| !f.launching)
+                {
+                    self.show(n, settled, images);
+                }
+                return Ok(Value::Null);
+            }
+            _ => {}
+        }
+        let (launches, mac) = (&mut self.launches, &self.mac);
+        let Some(form) = &mut self.form else {
+            return Ok(Value::Null);
+        };
+        match what {
+            FormDo::Agent(agent) => form.move_to(agent),
+            FormDo::Search(text) => {
+                if text != form.query {
+                    form.query = text;
+                    form.reloaded = None;
+                    form.restart();
+                }
+            }
+            FormDo::Directory(path) => {
+                let candidate = form.candidates.iter().find(|c| c.path == path).cloned();
+                if candidate.is_some() {
+                    form.select(candidate);
+                }
+            }
+            FormDo::Conversation(id) => {
+                form.picked = id.and_then(|id| form.past.get(&id).cloned());
+                form.again = None;
+            }
+            FormDo::Worktree(on) => {
+                if let Some(c) = &form.selected {
+                    let key = (form.agent.clone(), c.path.clone());
+                    form.worktrees.insert(key, on);
+                }
+            }
+            FormDo::Write(text) => form.prompt = text,
+            FormDo::Settings(draft) => {
+                form.drafts.insert(form.agent.clone(), *draft);
+            }
+            FormDo::Change {} => {
+                if let Some(unanswered) = &launches.unanswered {
+                    form.restore(&unanswered.request, launches.changed_images.clone());
+                    form.editing = true;
+                }
+            }
+            FormDo::AsItWas {} => form.editing = false,
+            FormDo::Reload {} => form.restart(),
+            FormDo::Connected {} => {
+                if form.load_error.is_some() {
+                    form.restart();
+                }
+            }
+            FormDo::Load { more } => return Ok(form.load(more, mac.online)),
+            FormDo::Listed { asked, data } => {
+                if asked == form.generation {
+                    form.listed(&data);
+                }
+            }
+            FormDo::NotListed {
+                asked,
+                more,
+                code,
+                why,
+            } => {
+                if asked == form.generation {
+                    let why = Some(Text::Plain(why));
+                    if code == "bad_request" && more {
+                        form.restart();
+                        form.reloaded = why;
+                    } else {
+                        form.load_error = why;
+                    }
+                }
+            }
+            FormDo::LoadOver { asked } => {
+                if asked == form.generation {
+                    form.loading = false;
+                }
+            }
+            FormDo::History { more } => return Ok(form.history(more, mac)),
+            FormDo::HistoryNotListed { asked, code, why } => {
+                return serde_json::to_value(form.past.not_listed(asked, &code, why));
+            }
+            FormDo::HistoryOver { asked } => form.past.over(asked),
+            FormDo::NotTaken {} => form.asking = None,
+            FormDo::Unsendable { why } => form.error = Some(Text::Plain(why)),
+            FormDo::Upload {} => {
+                form.launching = true;
+                form.again_uploaded = false;
+                let refused = launches.refused.iter().cloned().collect();
+                form.images.push(ImageDo::Forget(refused));
+            }
+            FormDo::Uploaded { ids } => {
+                // Those a launch was refused for, also while these uploaded, are uploaded anew.
+                let again = ids.iter().any(|id| launches.refused.contains(id));
+                if again && !form.again_uploaded {
+                    form.again_uploaded = true;
+                    let refused = launches.refused.iter().cloned().collect();
+                    form.images.push(ImageDo::Forget(refused));
+                    return Ok(true.into());
+                }
+                form.launching = false;
+                return Ok(false.into());
+            }
+            FormDo::NotUploaded { why } => {
+                form.launching = false;
+                if let Some(why) = why {
+                    form.error = Some(Text::Plain(why));
+                }
+            }
+            FormDo::Over { gone } => {
+                if gone {
+                    form.again = None;
+                    form.restart();
+                }
+                form.launching = false;
+            }
+            FormDo::Read {} => {
+                if launches
+                    .settled
+                    .as_ref()
+                    .is_some_and(|s| s.refusal.is_some())
+                {
+                    launches.settled = None;
+                } else {
+                    form.error = None;
+                }
+            }
+            _ => {}
+        }
+        Ok(Value::Null)
+    }
+
+    fn history_listed(
+        &mut self,
+        n: u64,
+        asked: u64,
+        agent: &str,
+        data: &Object,
+    ) -> Result<Value, Error> {
+        let page = Page::of(data);
+        // For the sessions of these conversations that have no title of their own.
+        for past in &page.list {
+            self.listed(&format!("{agent}:{}", past.id), past.title.clone());
+        }
+        let Some(form) = self.form(n) else {
+            return Ok(Value::Null);
+        };
+        let (new, next) = form.past.listed(asked, page);
+        // As it is now: what has the one picked at the Mac may have changed.
+        if let Some(picked) = &mut form.picked
+            && new.contains(&picked.id)
+            && let Some(is) = form.past.get(&picked.id)
+        {
+            *picked = is.clone();
+        }
+        Ok(json!({"new": new, "next": next}))
+    }
+
+    /// Decides what Launch sends as it is tapped.
+    fn launch(
+        &mut self,
+        n: u64,
+        mut take_over: Option<TakeOver>,
+        images: Vec<String>,
+    ) -> Result<Value, Error> {
+        let waiting = self.launches.unanswered.clone();
+        let settled = self.launches.settled.clone();
+        let Some(form) = self.form(n).filter(|f| !f.launching) else {
+            return Ok(Value::Null);
+        };
+        let resending = waiting.is_some() && !form.editing;
+        form.asking = None;
+        if take_over.is_none()
+            && !resending
+            && let Some(mac) = form.mac().filter(|mac| !opens(mac)).cloned()
+            && let Some(hold) = hold(&mac)
+        {
+            // A terminal at the Mac has the conversation: closed there for this, or once it is
+            // done.
+            if mac.str("state") != Some("idle") {
+                form.asking = Some(mac);
+                return Ok(Value::Null);
+            }
+            take_over = Some(TakeOver {
+                hold: hold.to_owned(),
+                ..TakeOver::default()
+            });
+        }
+        // Answered just before the tap, which meant sending it again.
+        if !form.editing
+            && waiting.is_none()
+            && let Some(settled) = settled.filter(|s| s.launch.is_some())
+        {
+            self.show(n, settled, images);
+            return Ok(Value::Null);
+        }
+        if let Some(waiting) = waiting.filter(|_| resending) {
+            return self.start(n, waiting, true);
+        }
+        let form = self.form.as_ref();
+        let request = form.and_then(|f| f.request(take_over, &self.mac));
+        Ok(json!({"request": request}))
+    }
+
+    /// A new request; the unanswered one again if it is the same, given up for this one otherwise.
+    fn send(&mut self, n: u64, request: Request, now: i64) -> Result<Value, Error> {
+        let waiting = self.launches.unanswered.clone();
+        if let Some(mut same) = waiting.filter(|w| w.request.same(&request)) {
+            // Only what stays on this device may have changed.
+            same.request.draft_of(&request);
+            return self.start(n, same, true);
+        }
+        let new = Unanswered {
+            request,
+            command: new_id(),
+            at: now,
+        };
+        self.start(n, new, false)
+    }
+
+    /// The answer: what to send, and what the agent's next New Session starts from.
+    fn start(&mut self, n: u64, attempt: Unanswered, resent: bool) -> Result<Value, Error> {
+        let Some(form) = self.form.as_mut().filter(|f| f.n == n) else {
+            return Ok(Value::Null);
+        };
+        let launches = &mut self.launches;
+        let command = attempt.command.clone();
+        if !resent {
+            launches.sent_form(&command);
+        }
+        let going = Going {
+            form: n,
+            attempt: attempt.clone(),
+            previous: launches.unanswered.clone(),
+            editing: std::mem::take(&mut form.editing),
+        };
+        self.going.insert(command, going);
+        let o = attempt.request.fields();
+        let agent = o.text("agent");
+        let own = Draft::own(&agent, Choice::of(o), &self.mac, &o.text("path"));
+        form.remembered.insert(agent, own.clone());
+        form.launching = true;
+        let mut send = serde_json::to_value(&attempt)?;
+        send["resent"] = resent.into();
+        send["own"] = json!(own);
+        // Kept until the Mac answers, also if the form closes or the app ends meanwhile.
+        launches.keep_unanswered(Some(attempt));
+        Ok(json!({"send": send}))
+    }
+
+    fn is_waiting(&self, command: &str) -> bool {
+        let waiting = self.launches.unanswered.as_ref();
+        waiting.is_some_and(|u| u.command == command)
+    }
+
+    fn settled_for(&self, command: &str) -> Option<&Settled> {
+        let settled = self.launches.settled.as_ref();
+        settled.filter(|s| s.command == command)
+    }
+
+    fn taken(&mut self, n: u64, command: &str, launch: String) {
+        self.going.remove(command);
+        if self.settled_for(command).is_some() {
+            self.launches.settled = None;
+        }
+        if self.is_waiting(command) {
+            self.launches.keep_unanswered(None);
+        }
+        self.over(n, launch, command);
+    }
+
+    /// Done with the form: the launch opens in its place.
+    fn over(&mut self, n: u64, launch: String, command: &str) {
+        let taken = self.launches.is_form(command);
+        self.launches.changed_request(taken);
+        if let Some(form) = self.form(n) {
+            // Used by the launch: the Mac keeps them, and this device its copies.
+            form.images.push(ImageDo::HandOver);
+            form.launched = Some(launch);
+        }
+    }
+
+    fn refused(&mut self, command: &str, code: &str, why: String, in_app: bool) -> Value {
+        let Some(going) = self.going.remove(command) else {
+            return Value::Null;
+        };
+        let request = going.attempt.request;
+        // The Mac keeps that answer for this command, so a new try is a new one.
+        if self.is_waiting(command) {
+            self.launches.keep_unanswered(None);
+            let images = self.launches.changed_images.clone();
+            if let Some(form) = self.form(going.form) {
+                form.restore(&request, images);
+            }
+        }
+        let attachments_refused = code == "bad_attachment";
+        if attachments_refused {
+            self.launches.refused.extend(request.attachments());
+            if let Some(form) = self.form(going.form) {
+                form.images.push(ImageDo::ForgetAll);
+            }
+        }
+        // What has the conversation at the Mac isn't as it was shown.
+        let o = request.fields();
+        let changed = o.str("hold").is_some() || in_app;
+        let again = o.string("resume").filter(|_| changed);
+        self.launches.settled = Some(Settled {
+            command: command.to_owned(),
+            launch: None,
+            refusal: Some(why),
+            request: Some(request),
+            attachments_refused,
+        });
+        json!(again)
+    }
+
+    fn lost(&mut self, command: &str, handed: bool, why: String, images: Vec<String>) {
+        let Some(going) = self.going.remove(command) else {
+            return;
+        };
+        // Never given to the channel: a request it replaced is still the one the Mac may have.
+        let replaced = going.previous.as_ref().is_none_or(|p| p.command != command);
+        let back = !handed && replaced && self.is_waiting(command);
+        if back {
+            self.launches.keep_unanswered(going.previous);
+        }
+        // An earlier send's answer may have come meanwhile: it is this one's.
+        let settled = self.settled_for(command).cloned();
+        let Some(form) = self.form(going.form) else {
+            return;
+        };
+        form.editing |= back && going.editing;
+        form.launching = false;
+        if let Some(settled) = settled {
+            self.show(going.form, settled, images);
+        } else {
+            form.error = Some(Text::Plain(why));
+        }
+    }
+
+    /// The answer to a launch whose wait was given up, maybe while the form was closed.
+    fn show(&mut self, n: u64, settled: Settled, images: Vec<String>) {
+        let written = self.launches.changed_images.clone();
+        if self.form(n).is_none() {
+            return;
+        }
+        if settled.launch.is_some() || settled.refusal.is_none() {
+            // Of a request put back only to be changed, the reason was shown already.
+            self.launches.settled = None;
+        }
+        let Some(form) = self.form(n) else { return };
+        let editing = std::mem::take(&mut form.editing);
+        if let Some(launch) = settled.launch {
+            if editing {
+                // Not to lose what is being written: the launch is listed meanwhile.
+                form.error = Some(tr(
+                    "The Mac took the earlier request after all; it is listed with the sessions.",
+                ));
+                return;
+            }
+            // Opened to be read: the images written with it go along.
+            if self.launches.was_read(&launch) && self.launches.is_form(&settled.command) {
+                self.give_draft(String::new(), &launch, images);
+            }
+            self.over(n, launch, &settled.command);
+            return;
+        }
+        if let Some(request) = settled.request {
+            // What is being written stays as it is.
+            if !editing {
+                form.restore(&request, written);
+            }
+            if settled.attachments_refused {
+                form.images.push(ImageDo::Forget(request.attachments()));
+            }
+        }
+    }
+}

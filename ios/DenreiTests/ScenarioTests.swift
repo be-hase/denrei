@@ -69,6 +69,8 @@ final class ScenarioRun {
     private var shown: [String: JSONValue] = [:]
     /// What was sent, in order, as the Mac gets it: its `id`s are `{{q1}}`, `{{q2}}` and so on.
     private var sent: [JSONValue] = []
+    /// The ids of what was sent, but for those a step answered as `{{unanswered}}`.
+    private var unanswered: [String] = []
     /// What came of what the app asked, by the name its step gave it.
     private var answers: [String: JSONValue] = [:]
     private var tasks: [String: BackgroundTasks] = [:]
@@ -127,7 +129,10 @@ final class ScenarioRun {
     private func goes(_ data: Data) {
         guard case .object(var o)? = try? JSONDecoder().decode(JSONValue.self, from: data) else { return }
         let n = "q\(sent.count + 1)"
-        if case .string(let id)? = o["id"] { name(id, n) }
+        if case .string(let id)? = o["id"] {
+            name(id, n)
+            unanswered.append(id)
+        }
         if case .string(let id)? = o["command_id"] {
             name(id, n + ".command")
             o["command_id"] = .string(said(id))
@@ -159,13 +164,15 @@ final class ScenarioRun {
         }
     }
 
-    /// New Session's screen loads its list as it opens, and whenever that is to be another.
+    /// New Session's screen loads its list as it opens, and whenever that is to be another. It hands over
+    /// the catalogs as they come.
     private func loadForm() async {
         while let form, listing?.form !== form || listing?.generation != form.generation {
             listing = (form, form.generation)
             Task { await form.load(more: false) }
             await settle()
         }
+        form?.use(host.models)
     }
 
     /// The sheet of a session's settings takes what changes meanwhile.
@@ -222,6 +229,7 @@ final class ScenarioRun {
     private func filled(_ value: JSONValue) -> JSONValue {
         switch value {
         case .string("{{now}}"): .integer(Date.now.unixMilliseconds)
+        case .string("{{unanswered}}"): .string(unanswered.popLast() ?? "none")
         case .string(let s) where s.contains("{{"):
             .string(ids.reduce(s) { $0.replacingOccurrences(of: "{{\($1.key)}}", with: $1.value) })
         case .array(let list): .array(list.map(filled))
@@ -429,7 +437,7 @@ final class ScenarioRun {
             new.takeDraft()
             return
         }
-        guard let form else { return }
+        guard let form, Self.can(step, in: form, waits: host.unansweredLaunch != nil) else { return }
         switch step {
         case "form_close":
             self.form = nil
@@ -441,6 +449,8 @@ final class ScenarioRun {
         case "form_pick": form.candidates.first { $0.path == f.text("path") }.map(form.pick)
         case "form_worktree": form.worktree = f.on("on")
         case "form_write": form.prompt = try f.need("text")
+        // As uploaded for an earlier request: this device has no copy.
+        case "form_image": form.images.keep(f.texts("ids"), from: host.host.id)
         case "form_settings":
             var draft = form.draft
             pick(f, in: &draft)
@@ -458,6 +468,18 @@ final class ScenarioRun {
         case "form_read": form.alerted.map(form.acknowledge)
         case "form_connected": form.connected()
         case let other: throw Failed(description: "unknown step \(other)")
+        }
+    }
+
+    /// What the screen has disabled, or doesn't show, does nothing.
+    private static func can(_ step: String, in form: NewSessionForm, waits: Bool) -> Bool {
+        switch step {
+        case "form_close": !form.launching
+        case "form_agent", "form_search", "form_pick", "form_worktree", "form_write", "form_settings", "form_conversation", "form_image": !form.locked
+        case "form_more": form.cursor != nil && !form.loading
+        case "form_change": waits && !form.launching && !form.editing
+        case "form_as_it_was": waits && !form.launching && form.editing
+        default: true
         }
     }
 
@@ -665,6 +687,7 @@ final class ScenarioRun {
             ])
         }
         o["draft"] = m.draft.isEmpty ? nil : .string(m.draft)
+        o["draft_images"] = list(m.images.chips.map { .string($0.uploadedID ?? "new") })
         o["pending"] = list(m.pending.map { p in
             object([
                 "id": .string(said(p.commandID)), "text": .string(p.text), "images": count(p.images), "delivery": .string(p.delivery.text),

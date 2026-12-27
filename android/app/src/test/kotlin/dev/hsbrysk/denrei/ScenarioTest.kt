@@ -152,6 +152,9 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
     /** What was sent, in order, as the Mac gets it: its `id`s are `{{q1}}`, `{{q2}}` and so on. */
     private val sent = mutableListOf<JsonElement>()
 
+    /** The ids of what was sent, but for those a step answered as `{{unanswered}}`. */
+    private val unanswered = mutableListOf<String>()
+
     /** What came of what the app asked, by the name its step gave it. */
     private val answers = mutableMapOf<String, JsonElement>()
     private val tasks = mutableMapOf<String, BackgroundTasks>()
@@ -168,6 +171,7 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
         val o = parseObject(json)!!
         val n = "q${sent.size + 1}"
         name(o.str("id")!!, n)
+        unanswered += o.str("id")!!
         name(o.str("command_id")!!, "$n.command")
         sent += said(JsonObject(o - "id" + ("sent_at" to time(o.long("sent_at")!!)))) as JsonObject
         // The channel took it.
@@ -227,6 +231,7 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
         value is JsonObject -> JsonObject(value.mapValues { filled(it.value) })
         value is JsonArray -> JsonArray(value.map(::filled))
         value !is JsonPrimitive || !value.isString || "{{" !in value.content -> value
+        value.content == "{{unanswered}}" -> JsonPrimitive(unanswered.removeLastOrNull() ?: "none")
         value.content == "{{now}}" -> JsonPrimitive(System.currentTimeMillis())
         else -> JsonPrimitive(names.entries.fold(value.content) { s, (real, name) -> s.replace("{{$name}}", real) })
     }
@@ -262,7 +267,7 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
     }
 
     /** The list New Session's screen last loaded. */
-    private var listing: Pair<LaunchForm, Int>? = null
+    private var listing: Pair<LaunchForm, Long>? = null
     private var loads: Job? = null
 
     private fun does(o: JsonObject) {
@@ -437,10 +442,10 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
     private fun take(step: String, o: JsonObject) {
         if (step == "form_open") {
             listing = null
-            form = host.form as? LaunchForm ?: LaunchForm(host, preferences).also { host.form = it }
+            form = host.newSession(preferences)
             return
         }
-        val form = form ?: return
+        val form = form?.takeIf { can(step, it) } ?: return
         when (step) {
             "form_close" -> {
                 this.form = null
@@ -450,10 +455,12 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
             "form_agent" -> form.pick(o.str("agent")!!)
             "form_search" -> form.search(o.str("text")!!)
             "form_more" -> main.launch(start = CoroutineStart.UNDISPATCHED) { form.load(true) }
-            "form_reload" -> form.restart()
+            "form_reload" -> form.reload()
             "form_pick" -> form.candidates.find { it.path == o.str("path") }?.let(form::pick)
-            "form_worktree" -> form.setWorktree(o.isOn("on"))
+            "form_worktree" -> form.chooseWorktree(o.isOn("on"))
             "form_write" -> form.prompt = o.str("text")!!
+            // As uploaded for an earlier request: this device has no copy.
+            "form_image" -> form.images.keep(o.strings("ids"), host)
             "form_settings" -> form.draft = picked(o, form.draft)
             "form_history" -> main.launch(start = CoroutineStart.UNDISPATCHED) { form.loadHistory(o.isOn("on")) }
             "form_conversation" -> form.pick(form.past.list.find { it.id == o.str("id") })
@@ -461,17 +468,27 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
             "form_as_it_was" -> form.sendAsItWas()
             "form_launch" -> if (form.ready) form.launch()
             "form_take_over" -> form.asking?.hold?.let {
-                form.asking = null
+                form.notTaken()
                 form.launch(TakeOver(it, o.isOn("interrupt"), !o.isOn("interrupt")))
             }
-            "form_settled" -> host.launching.settled?.let(form::show)
+            "form_settled" -> form.showSettled()
             "form_read" -> form.acknowledge()
             "form_connected" -> {
                 form.images.resume(host)
-                listing = null
+                form.connected()
             }
             else -> error("unknown step $step")
         }
+    }
+
+    /** What the screen has disabled, or doesn't show, does nothing. */
+    private fun can(step: String, form: LaunchForm): Boolean = when (step) {
+        "form_close" -> !form.launching
+        "form_agent", "form_search", "form_pick", "form_worktree", "form_write", "form_settings", "form_conversation", "form_image" -> !form.locked
+        "form_more" -> form.more && !form.loading
+        "form_change" -> host.launching.unanswered != null && !form.launching && !form.editing
+        "form_as_it_was" -> host.launching.unanswered != null && !form.launching && form.editing
+        else -> true
     }
 
     private fun picked(o: JsonObject, was: SettingsDraft): SettingsDraft {
@@ -522,7 +539,7 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
             },
         ),
         "conversations_more" to form.past.more, "conversations_loading" to form.past.loading, "conversations_error" to form.past.error,
-        "conversation" to form.picked?.id, "conversation_title" to form.picked?.title, "written" to form.written, "reads" to form.opens,
+        "conversation" to form.picked?.id, "conversation_title" to form.picked?.title, "written" to form.hasWritten, "reads" to form.opens,
         "ready" to form.ready, "locked" to form.locked, "editing" to form.editing, "launching" to form.launching,
         "asks" to form.asking?.let<AtMac, String>(::atMacLabel), "alert" to (host.launching.settled?.refusal ?: form.error),
     )
@@ -642,7 +659,7 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
                     "diff_partial" to a.diffPartial, "exact" to a.exact, "answerable" to m.canAnswer(a),
                 )
             },
-            "draft" to m.draft.ifEmpty { null },
+            "draft" to m.draft.ifEmpty { null }, "draft_images" to texts(m.images.chips.map { it.uploadedId ?: "new" }),
             "pending" to items(
                 m.pending.map { p ->
                     of(

@@ -3,6 +3,7 @@ package dev.hsbrysk.denrei.model
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import dev.hsbrysk.denrei.core.SessionCore
 import dev.hsbrysk.denrei.tr
 import java.time.Instant
 import java.time.LocalDate
@@ -42,15 +43,6 @@ data class LaunchRequest(
     private val sent
         get() = copy(candidate = LaunchCandidate("", candidate.path, 0, false), resumeTitle = null, draft = null)
 
-    /** The past conversation it goes on with, for the form to pick again. */
-    val past: PastConversation?
-        get() = resume?.let {
-            // Still open at the Mac, until the Mac lists it as it is now.
-            val mac = AtMac(if (read) AtMac.UNKNOWN else "codex", AtMac.UNKNOWN, copy = !read, read = read)
-                .takeIf { copy || draft != null }
-            PastConversation(it, resumeTitle, null, false, mac != null, mac)
-        }
-
     val json: JsonObject
         get() = jsonOf(
             "agent" to agent, "path" to candidate.path, "name" to candidate.name, "git" to candidate.git,
@@ -79,12 +71,10 @@ data class LaunchRequest(
  */
 data class UnansweredLaunch(
     val request: LaunchRequest,
-    val commandId: String = UuidV7.make(),
+    val commandId: String,
     /** When the user asked for it: a retry too late is refused as stale. */
-    val sentAt: Long = System.currentTimeMillis(),
+    val sentAt: Long,
 ) {
-    val json get() = jsonOf("request" to request.json, "command" to commandId, "at" to sentAt)
-
     companion object {
         fun of(o: JsonObject?): UnansweredLaunch? {
             val request = LaunchRequest.of(o?.obj("request")) ?: return null
@@ -104,12 +94,6 @@ data class SettledLaunch(
     /** Refused for its images: put back, they are uploaded anew. */
     val attachmentsRefused: Boolean = false,
 ) {
-    val json
-        get() = jsonOf(
-            "command" to commandId, "launch" to launch, "refusal" to refusal, "request" to request?.json,
-            "attachments_refused" to attachmentsRefused,
-        )
-
     companion object {
         fun of(o: JsonObject?): SettledLaunch? = SettledLaunch(
             o?.str("command") ?: return null, o.str("launch"), o.str("refusal"), LaunchRequest.of(o.obj("request")),
@@ -132,15 +116,14 @@ data class PastConversation(
     val id: String,
     val title: String?,
     val updated: Long?,
-    /** It may be running, in denrei or at the Mac: it can't be resumed until it ends. */
-    val running: Boolean,
+    /** Nothing has it, the Mac can close the terminal that does, or it can be read here. */
+    val available: Boolean,
     val atMac: Boolean,
     /** With [atMac]: what has it there. Null from a Mac that doesn't say. */
     val mac: AtMac?,
+    /** Where it is in use. */
+    val says: String?,
 ) {
-    /** Nothing has it, the Mac can close the terminal that does, or it can be read here. */
-    val available get() = !running && !atMac || mac?.hold != null || mac?.opens == true
-
     enum class Day { TODAY, YESTERDAY, EARLIER }
 
     fun day(today: LocalDate = LocalDate.now(), zone: ZoneId = ZoneId.systemDefault()): Day {
@@ -153,88 +136,36 @@ data class PastConversation(
     }
 
     companion object {
-        fun of(o: JsonObject): PastConversation? = PastConversation(
-            o.some("id") ?: return null, o.str("title")?.trim()?.takeIf { it.isNotEmpty() },
-            o.long("updated_at")?.takeIf { it > 0 }, o.isOn("running"), o.isOn("at_mac"), AtMac.of(o.obj("mac")),
+        /** As the core gives it. */
+        fun of(o: JsonObject) = PastConversation(
+            o.str("id").orEmpty(), o.str("title"), o.long("updated"), o.isOn("available"), o.isOn("at_mac"), AtMac.of(o.obj("mac")),
+            o["says"]?.takeIf { it !is JsonNull }?.said(),
         )
     }
 }
 
-/** A page of a list, with the cursor of the next one. */
-data class Page<T>(val items: List<T>, val cursor: String?)
-
-/**
- * The past conversations of the directory picked in New Session. Only the latest request's answer
- * is used.
- */
-class PastList {
-    var list by mutableStateOf(listOf<PastConversation>())
-        private set
-    private var cursor by mutableStateOf<String?>(null)
-    var loading by mutableStateOf(false)
-        private set
-    var error by mutableStateOf<String?>(null)
-        private set
-
-    /** The Mac doesn't list past conversations. */
-    var unsupported by mutableStateOf(false)
-        private set
-    private var latest = 0
-    val more get() = cursor != null
-
-    fun clear() {
-        latest += 1
-        list = emptyList()
-        cursor = null
-        loading = false
-        error = null
-    }
-
-    /**
-     * The first page, or with [more] the next. While a page brings nothing new that [shows], the one
-     * after it is asked for too, up to a few of them.
-     */
-    suspend fun load(more: Boolean, shows: (PastConversation) -> Boolean, ask: suspend (String?) -> Page<PastConversation>) {
-        if (!more) clear()
-        if (unsupported || more && cursor == null) return
-        latest += 1
-        val asked = latest
-        loading = true
-        error = null
-        try {
-            repeat(PAGES) {
-                val from = cursor
-                try {
-                    val page = ask(from)
-                    if (asked != latest) return
-                    // A page may repeat one the list has, if the Mac's list changed in between.
-                    val new = page.items.filter { c -> list.none { it.id == c.id } }
-                    list = list + new
-                    cursor = page.cursor
-                    if (page.cursor == null || page.cursor == from || new.any(shows)) return
-                } catch (e: Trouble) {
-                    if (asked != latest) return
-                    val code = (e as? CommandFailed)?.code
-                    when {
-                        code == "unsupported" -> unsupported = true
-                        // The Mac no longer takes the cursor: the list from the start.
-                        code == "bad_request" && from != null -> {
-                            list = emptyList()
-                            cursor = null
-                            return@repeat
-                        }
-                        else -> error = e.userText
-                    }
-                    return
-                }
-            }
-        } finally {
-            if (asked == latest) loading = false
+/** A page of them, with the cursor of the next one. */
+data class PastPage(val items: List<PastConversation>, val cursor: String?) {
+    companion object {
+        /** From an answer to `launch.history`. */
+        fun of(data: JsonObject?): PastPage {
+            val said = SessionCore.ask("history", data ?: jsonOf()) as JsonObject
+            return PastPage(said.objects("list").map(PastConversation::of), said.str("cursor"))
         }
     }
+}
 
-    private companion object {
-        const val PAGES = 10
+/** The past conversations of the directory picked in New Session. */
+data class PastList(
+    val list: List<PastConversation> = emptyList(),
+    val more: Boolean = false,
+    val loading: Boolean = false,
+    val error: String? = null,
+) {
+    companion object {
+        /** As the core gives it. */
+        fun of(o: JsonObject) =
+            PastList(o.objects("list").map(PastConversation::of), o.isOn("more"), o.isOn("loading"), o["error"]?.takeIf { it !is JsonNull }?.said())
     }
 }
 
@@ -325,14 +256,14 @@ class ResumeHold {
         private set
 
     /** Looks for conversation [id] now, and again for as long as something at the Mac has it. */
-    suspend fun follow(id: String, ask: suspend (String?) -> Page<PastConversation>) {
+    suspend fun follow(id: String, ask: suspend (String?) -> PastPage) {
         do {
             look(id, ask)
             delay(5000)
         } while (atMac)
     }
 
-    private suspend fun look(id: String, ask: suspend (String?) -> Page<PastConversation>) {
+    private suspend fun look(id: String, ask: suspend (String?) -> PastPage) {
         var cursor: String? = null
         repeat(5) {
             val page = try {
@@ -354,18 +285,8 @@ class ResumeHold {
 // Where a conversation is
 
 /** What a list says of a conversation something at the Mac has. */
-fun atMacLabel(mac: AtMac?): String {
-    val working = mac?.working == true
-    return when {
-        mac != null && mac.place in setOf("codex_app", "codex") -> when {
-            mac.app != null -> if (working) tr("Working in the %@ App", mac.app) else tr("Open in the %@ App", mac.app)
-            else -> if (working) tr("Working in Another Codex") else tr("Open in Another Codex")
-        }
-        mac?.state == AtMac.WAITING -> tr("Waiting at the Mac")
-        working -> tr("Working at the Mac")
-        else -> tr("Open at the Mac")
-    }
-}
+fun atMacLabel(mac: AtMac?): String =
+    SessionCore.ask("at_mac", jsonOf("place" to mac?.place, "state" to mac?.state, "app" to mac?.app)).said()
 
 /** What has it at the Mac; null when nothing does, and from a Mac that doesn't say. */
 val SessionModel.atMac get() = summary.mac.takeIf { summary.held == "mac" }

@@ -1431,7 +1431,7 @@ fn lines(text: &str) -> impl DoubleEndedIterator<Item = &str> {
     text.split(ENDS).filter(|l| !l.trim().is_empty())
 }
 
-fn file_name(path: &str) -> &str {
+pub(crate) fn file_name(path: &str) -> &str {
     match path.trim_end_matches('/').rsplit('/').next() {
         None | Some("") => "/",
         Some(name) => name,

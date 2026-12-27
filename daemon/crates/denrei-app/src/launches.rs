@@ -110,6 +110,18 @@ impl Launch {
 pub(crate) struct Request(Object);
 
 impl Request {
+    pub fn of(request: Value) -> Option<Self> {
+        let Value::Object(mut fields) = request else {
+            return None;
+        };
+        fields.retain(|_, value| !value.is_null());
+        Some(Self(fields))
+    }
+
+    pub fn fields(&self) -> &Object {
+        &self.0
+    }
+
     /// What the Mac is sent of it: the rest only stays on this device.
     fn sent(&self) -> Object {
         let mut sent = self.0.clone();
@@ -119,7 +131,20 @@ impl Request {
         sent
     }
 
-    fn attachments(&self) -> Vec<String> {
+    /// The same launch: what the Mac is sent is equal.
+    pub fn same(&self, other: &Request) -> bool {
+        self.sent() == other.sent()
+    }
+
+    /// Takes what `other` has written to stay on this device.
+    pub fn draft_of(&mut self, other: &Request) {
+        self.0.remove("draft");
+        if let Some(draft) = other.0.get("draft") {
+            self.0.insert("draft".to_owned(), draft.clone());
+        }
+    }
+
+    pub fn attachments(&self) -> Vec<String> {
         let ids = self.0.list("attachments").iter();
         ids.filter_map(|id| id.as_str().map(str::to_owned))
             .collect()
@@ -130,28 +155,28 @@ impl Request {
 /// twice.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Unanswered {
-    request: Request,
-    command: String,
+    pub request: Request,
+    pub command: String,
     /// When the user asked for it: a retry too late is refused as stale.
     #[serde(default)]
-    at: i64,
+    pub at: i64,
 }
 
 /// How the unanswered launch was settled after its wait was given up: for New Session to show.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Settled {
-    command: String,
+    pub command: String,
     /// The launch, if the Mac took it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    launch: Option<String>,
+    pub launch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    refusal: Option<String>,
+    pub refusal: Option<String>,
     /// What was refused, to put back in the form.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    request: Option<Request>,
+    pub request: Option<Request>,
     /// Refused for its images: put back, they are uploaded anew.
     #[serde(default)]
-    attachments_refused: bool,
+    pub attachments_refused: bool,
 }
 
 /// A notice with no session: about a launch.
@@ -305,13 +330,6 @@ impl Copying {
 pub(crate) enum HostDo {
     /// What was kept, as the app starts: each by its name.
     Kept(Object),
-    /// The launch New Session sent last, while its answer is unknown.
-    KeepUnanswered {
-        launch: Option<Unanswered>,
-    },
-    Settle {
-        settled: Option<Settled>,
-    },
     /// The Mac is forgotten.
     Forget {},
     Dismiss {
@@ -356,31 +374,11 @@ pub(crate) enum HostDo {
         refusal: String,
         attachments_refused: bool,
     },
-    /// Uploads a launch was refused for.
-    AttachmentsRefused {
-        ids: Vec<String>,
-    },
-    /// Whether it opened a conversation to be read: what was written with it was taken here.
-    WasRead {
-        launch: String,
-    },
     /// Puts what was asked for with a launch that failed in New Session.
     Change {
         launch: String,
     },
     ChangeSeen {},
-    /// New Session sent what it has.
-    SentForm {
-        command: String,
-    },
-    /// Whether this launch is what New Session has, not an earlier one unanswered until now.
-    IsForm {
-        command: String,
-    },
-    /// New Session is done with the request it had to change. `taken`: the Mac took it.
-    Changed {
-        taken: bool,
-    },
 }
 
 /// What changed of the launches.
@@ -423,12 +421,14 @@ pub(crate) struct Launches {
     /// answer.
     commands: Kept,
 
-    unanswered: Option<Unanswered>,
+    /// The launch New Session sent last, while its answer is unknown.
+    pub unanswered: Option<Unanswered>,
     /// Its late result, until New Session shows it.
-    settled: Option<Settled>,
+    pub settled: Option<Settled>,
     /// Each attempt of the unanswered launch: a late result may name only that.
     attempts: HashSet<String>,
-    refused: BTreeSet<String>,
+    /// Uploads a launch was refused for.
+    pub refused: BTreeSet<String>,
     change_request: bool,
 
     sent: Vec<Sent>,
@@ -437,7 +437,7 @@ pub(crate) struct Launches {
     taken: HashSet<String>,
     changing: Option<Changing>,
     /// The images written for it, which weren't sent: the form has them as they are.
-    changed_images: Vec<String>,
+    pub changed_images: Vec<String>,
 
     /// Something may be to be shown or kept.
     pub touched: bool,
@@ -577,7 +577,7 @@ impl Launches {
         keep
     }
 
-    fn keep_unanswered(&mut self, launch: Option<Unanswered>) {
+    pub fn keep_unanswered(&mut self, launch: Option<Unanswered>) {
         let command = |l: &Option<Unanswered>| l.as_ref().map(|l| l.command.clone());
         if command(&launch) != command(&self.unanswered) {
             self.attempts.clear();
@@ -748,13 +748,27 @@ impl Launches {
         self.change_request = true;
     }
 
-    fn is_form(&self, command: &str) -> bool {
+    /// New Session sent what it has.
+    pub fn sent_form(&mut self, command: &str) {
+        if let Some(changing) = &mut self.changing {
+            changing.sent = Some(command.to_owned());
+        }
+    }
+
+    /// Whether this launch is what New Session has, not an earlier one unanswered until now.
+    pub fn is_form(&self, command: &str) -> bool {
         self.changing
             .as_ref()
             .is_none_or(|c| c.sent.as_deref() == Some(command))
     }
 
-    fn changed_request(&mut self, taken: bool) {
+    /// Whether launch `id` opened a conversation to be read: what was written with it was taken here.
+    pub fn was_read(&self, id: &str) -> bool {
+        self.taken.contains(id)
+    }
+
+    /// New Session is done with the request it had to change. `taken`: the Mac took it.
+    pub fn changed_request(&mut self, taken: bool) {
         if let Some(changing) = self.changing.take()
             && taken
         {
@@ -797,9 +811,7 @@ impl Launches {
             ("unseen", json!(unseen)),
             ("unanswered", json!(self.unanswered)),
             ("settled", json!(self.settled)),
-            ("refused", json!(self.refused)),
             ("change_request", self.change_request.into()),
-            ("changed_images", json!(self.changed_images)),
             ("held_images", json!(held)),
         ];
         let kept = self.to_keep();
@@ -815,7 +827,7 @@ impl Launches {
 }
 
 /// Those of `now` that differ from what they were, which is null for one never told.
-fn changed(
+pub(crate) fn changed(
     was: &HashMap<&'static str, Value>,
     now: impl IntoIterator<Item = (&'static str, Value)>,
 ) -> BTreeMap<&'static str, Value> {
@@ -1013,13 +1025,11 @@ impl Host {
 
     // What this device does
 
-    pub(crate) fn does_for_launches(&mut self, what: HostDo) -> Value {
+    pub(crate) fn does_for_launches(&mut self, what: HostDo) {
         let known = &mut self.launches;
         known.touched = true;
         match what {
             HostDo::Kept(kept) => known.restore(&kept),
-            HostDo::KeepUnanswered { launch } => known.keep_unanswered(launch),
-            HostDo::Settle { settled } => known.settled = settled,
             HostDo::Forget {} => known.forget(),
             HostDo::Dismiss { notice } => known.dismiss(notice),
             HostDo::SawFailure { launch } => known.saw_failure(&launch),
@@ -1057,19 +1067,9 @@ impl Host {
                 refusal,
                 attachments_refused,
             } => self.late(&id, &command, launch, refusal, attachments_refused),
-            HostDo::AttachmentsRefused { ids } => known.refused.extend(ids),
-            HostDo::WasRead { launch } => return known.taken.contains(&launch).into(),
             HostDo::Change { launch } => known.change(launch),
             HostDo::ChangeSeen {} => known.change_request = false,
-            HostDo::SentForm { command } => {
-                if let Some(changing) = &mut known.changing {
-                    changing.sent = Some(command);
-                }
-            }
-            HostDo::IsForm { command } => return known.is_form(&command).into(),
-            HostDo::Changed { taken } => known.changed_request(taken),
         }
-        Value::Null
     }
 
     /// A launch the Mac took, until its first update arrives, which may already have. For one
@@ -1150,7 +1150,7 @@ impl Host {
         }
     }
 
-    fn give_draft(&mut self, text: String, launch: &str, images: Vec<String>) {
+    pub(crate) fn give_draft(&mut self, text: String, launch: &str, images: Vec<String>) {
         let known = &mut self.launches;
         let first = known.taken.insert(launch.to_owned());
         let mut written = known
