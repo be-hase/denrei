@@ -226,7 +226,7 @@ final class SessionModel: Identifiable {
     func commandsListed(_ data: JSONValue?) { does(CoreCall("commands_listed", ["data": resultData(data)])) }
     /// The Mac is too old to list them.
     func commandsUnsupported() { does(CoreCall("commands_unsupported")) }
-    func commandsFailed(_ why: String) { does(CoreCall("commands_failed", ["why": why])) }
+    func commandsFailed(_ why: Said) { does(CoreCall("commands_failed", ["why": why])) }
 
     /// Command `name` goes out with `args`, taken from the composer: the id to send it by. One
     /// whose answer never came may have reached the Mac, so the same command sent again a
@@ -482,7 +482,7 @@ extension SessionModel {
     func copyTaken(_ launch: String, _ sent: SentCopy) { does(CoreCall("copy_taken", ["launch": launch, "sent": sent])) }
 
     /// It didn't go through. `refused`: the Mac said no, `attachments` for its images. `why`: what the user is told.
-    func copyFailed(refused: Bool, attachments: Bool, why: String?) {
+    func copyFailed(refused: Bool, attachments: Bool, why: Said?) {
         does(CoreCall("copy_failed", ["refused": refused, "attachments": attachments, "why": why]))
     }
 

@@ -115,7 +115,7 @@ final class BackgroundTasks: Identifiable {
                         try await host.send(.taskStop(session: session.id, task: task.id, mac: task.by != nil))
                         return nil
                     } catch {
-                        return error.userText
+                        return error.words().text
                     }
                 }
             }
@@ -134,7 +134,7 @@ final class BackgroundTasks: Identifiable {
             do {
                 return (try await host.send(.scheduleCancel(session: session.id, task: task.id)).message, nil)
             } catch {
-                return (nil, error.userText)
+                return (nil, error.words().text)
             }
         }
     }

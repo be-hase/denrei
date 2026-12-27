@@ -153,7 +153,7 @@ struct ModeSheet: View {
                     try await apply(mode.id)
                     dismiss()
                 } catch {
-                    self.error = LaunchRefusal.text(error, for: .settings)
+                    self.error = error.words(for: .settings).text
                 }
             }
         }

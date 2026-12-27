@@ -223,7 +223,7 @@ final class Launching {
         let why = r.ok ? HostConnection.CommandFailed(code: "bad_response", message: nil)
             : HostConnection.CommandFailed(code: r.code, message: r.message)
         does(CoreCall("late", [
-            "id": r.id ?? "", "command": r.commandID, "launch": launch, "refusal": LaunchRefusal.text(why, for: .start),
+            "id": r.id ?? "", "command": r.commandID, "launch": launch, "refusal": why.words(for: .start),
             "attachments_refused": r.code == "bad_attachment",
         ]))
     }
@@ -470,7 +470,7 @@ extension HostConnection {
         } catch let failed as CommandFailed where failed.code == "unsupported" {
             session.commandsUnsupported()
         } catch {
-            session.commandsFailed(error.userText)
+            session.commandsFailed(error.words())
         }
     }
 }
@@ -505,89 +505,5 @@ extension SessionModel {
             agent: summary.agent,
             candidate: LaunchCandidate(name: URL(fileURLWithPath: cwd).lastPathComponent, path: cwd, lastUsed: 0, git: false),
             settings: settings, resume: conversation, takeOver: takeOver, copy: copy, read: read)
-    }
-}
-
-/// What the user is told when the Mac refuses a launch command.
-enum LaunchRefusal {
-    /// Which launch command was refused: a code reads differently for each.
-    enum Kind {
-        case candidates
-        case start
-        case end
-        case settings
-        /// A launch that resumes a conversation; its refusals read as a start's otherwise.
-        case resume
-
-        init?(_ op: DenreiKit.Command.Op) {
-            switch op {
-            case .launchCandidates: self = .candidates
-            case .launchStart: self = .start
-            case .launchSettings: self = .settings
-            case .sessionEnd: self = .end
-            default: return nil
-            }
-        }
-    }
-
-    static func text(_ error: any Error, for kind: Kind) -> String {
-        guard let failed = error as? HostConnection.CommandFailed else { return error.userText }
-        // The Mac says how many: that says it all.
-        if failed.code == "limit", case .object(let detail)? = failed.message?.detail,
-           case .integer(let most)? = detail["running"] {
-            return String(localized: "Denrei keeps \(Int(most)) sessions at most. End one first.")
-        }
-        if kind == .resume {
-            if failed.code == "unsupported" {
-                return String(localized: "Update Denrei for Mac to resume conversations from this device.")
-            }
-            // The Mac's own words say why (open elsewhere, no such conversation, its
-            // directory gone, the history unreadable).
-            if failed.message != nil, ["busy", "not_found", "bad_request", "unavailable"].contains(failed.code) {
-                return failed.userText
-            }
-            switch failed.code {
-            case "busy": return String(localized: "This conversation is open on the Mac. Close it there to resume it here.")
-            case "not_found": return String(localized: "The Mac no longer has this conversation.")
-            default: return text(error, for: .start)
-            }
-        }
-        if failed.code == "not_launched", kind == .settings {
-            return String(localized: "Only sessions started from the app have settings to change here.")
-        }
-        let base: String? = switch (failed.code, kind) {
-        case ("bad_setting", _): String(localized: "The Mac didn't take these settings.")
-        case ("busy", .settings): String(localized: "The settings can't be changed right now.")
-        case ("not_found", .start):
-            String(localized: "That directory is no longer one this agent was used in. Pick another from the list.")
-        case ("not_found", _): String(localized: "The Mac doesn't know that agent.")
-        case ("bad_request", .start): String(localized: "Worktree needs a directory in a Git repository.")
-        case ("bad_request", .candidates):
-            String(localized: "The Mac's list of directories changed meanwhile. It is loaded again from the start.")
-        case ("bad_request", .end): String(localized: "The Mac couldn't read which session to end.")
-        case ("unsupported", _): String(localized: "This Mac can't take images with a new session yet. Send them once it has started.")
-        case ("stale", _): String(localized: "The request took too long to reach the Mac. Try again.")
-        case ("limit", _): String(localized: "The list of sessions is full. End one first.")
-        case ("not_launched", _): String(localized: "Only sessions started from the app can be ended here. End this one at the Mac.")
-        case ("no_session", _): String(localized: "The Mac doesn't know that session or launch any more.")
-        case ("not_allowed", _): String(localized: "Launches can only be sent while connected to the Mac.")
-        case ("bad_attachment", _):
-            String(localized: "The Mac couldn't use the images as uploaded. Try again to upload them anew.")
-        case ("too_large", _): String(localized: "The first prompt is too long to send. Shorten it and launch again.")
-        default: nil
-        }
-        guard let base else { return failed.userText }
-        // The Mac's own words, when they add something (the limit's count, say).
-        return failed.detail.map { base + "\n(" + $0 + ")" } ?? base
-    }
-
-    /// What to do about a failed launch, beside its reason: Claude Code refuses to start in a
-    /// directory whose workspace trust wasn't accepted, and the reason says how to accept it.
-    static func advice(agent: Agent, reason: MacText?) -> String? {
-        // Claude Code's own words, which have no code.
-        guard agent == .claude, let reason, reason.english.localizedCaseInsensitiveContains("workspace not trusted") else {
-            return nil
-        }
-        return String(localized: "On the Mac, open Claude Code in this folder once and accept the trust prompt. Then launch again from here.")
     }
 }

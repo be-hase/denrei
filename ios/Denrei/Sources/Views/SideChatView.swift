@@ -106,7 +106,7 @@ struct SideChatSheet: View {
 
     private func stop() {
         Task {
-            do { try await host.stopAsking(beside: session) } catch { self.error = error.userText }
+            do { try await host.stopAsking(beside: session) } catch { self.error = error.words().text }
         }
     }
 
@@ -116,7 +116,7 @@ struct SideChatSheet: View {
                 try await host.clearSideChat(of: session)
                 focused = true
             } catch {
-                self.error = error.userText
+                self.error = error.words().text
             }
         }
     }

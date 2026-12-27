@@ -125,7 +125,7 @@ struct ResumeTests {
             Issue.record("sent to a Mac that would start a new conversation")
         } catch let failed as HostConnection.CommandFailed {
             #expect(failed.code == "unsupported")
-            #expect(LaunchRefusal.text(failed, for: .resume)
+            #expect(failed.words(for: .resume).text
                 == String(localized: "Update Denrei for Mac to resume conversations from this device."))
         }
         #expect(daemon.commands(on: 0, op: "launch.start").isEmpty)
@@ -219,7 +219,7 @@ struct ResumeTests {
 
     @Test func refusalsReadClearly() {
         func text(_ code: String) -> String {
-            LaunchRefusal.text(HostConnection.CommandFailed(code: code, message: nil), for: .resume)
+            HostConnection.CommandFailed(code: code, message: nil).words(for: .resume).text
         }
         #expect(text("busy") == String(localized: "This conversation is open on the Mac. Close it there to resume it here."))
         #expect(text("unsupported") == String(localized: "Update Denrei for Mac to resume conversations from this device."))
@@ -228,9 +228,9 @@ struct ResumeTests {
         let running = HostConnection.CommandFailed(
             code: "busy", message: MacText("the conversation is open elsewhere; close it there first",
                                            detail: .object(["code": .string("resume_running")])))
-        #expect(LaunchRefusal.text(running, for: .resume) == running.userText)
+        #expect(running.words(for: .resume).text == running.words().text)
         // The others read as a launch's.
-        #expect(text("limit") == LaunchRefusal.text(HostConnection.CommandFailed(code: "limit", message: nil), for: .start))
+        #expect(text("limit") == HostConnection.CommandFailed(code: "limit", message: nil).words(for: .start).text)
     }
 
     @Test func pastConversationsAreGroupedByDayAndSearchedByTitle() throws {

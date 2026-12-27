@@ -320,7 +320,7 @@ struct SessionsView: View {
                 if !quiet, let message = result.message { info = message.userText }
                 then()
             } catch {
-                self.error = LaunchRefusal.Kind(op).map { LaunchRefusal.text(error, for: $0) } ?? error.userText
+                self.error = error.words(for: Asked(op)).text
             }
         }
     }

@@ -116,7 +116,7 @@ extension HostConnection {
             session.copyTaken(id, sent)
         } catch {
             // An image that can't be sent says why itself.
-            let why = error is AttachmentTransfer.Failure ? nil : LaunchRefusal.text(error, for: .resume)
+            let why = error is AttachmentTransfer.Failure ? nil : error.words(for: .resume)
             let refused = error as? CommandFailed
             session.copyFailed(refused: refused != nil, attachments: refused?.code == "bad_attachment", why: why)
         }

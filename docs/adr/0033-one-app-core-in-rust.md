@@ -30,6 +30,6 @@ The scenarios in `protocol/scenarios` say what both apps must show, step by step
 - A change to a rule is made once, in `denrei-app`. Its tests play the scenarios without an app.
 - The unit tests of the Android app load the core built for the machine they run on.
 - A message is read twice on the way to the screen, once by the core and once, as what changed, by the app.
-- Until the iOS app has moved, a change to a rule is made in Swift too, and `scripts/scenarios.py compare` says whether both do the same. (2026-12-27: it is on the core, but for what the user is told when a request fails, which it still has in Swift.)
+- Until the iOS app has moved, a change to a rule is made in Swift too, and `scripts/scenarios.py compare` says whether both do the same. (2026-12-27: it is on the core, with what the user is told when a request fails; the words for errors of the connection alone are DenreiKit's, as the connection is.)
 - The iOS app links the core in one static library with the internet path (`denrei-ios`): two Rust static libraries in one app clash.
 - With both apps on the core, comparing them says little about a rule. A change to one is compared with the app of an earlier commit (`scripts/scenarios.py compare --against`).

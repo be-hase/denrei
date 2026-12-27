@@ -141,7 +141,7 @@ final class NewSessionForm: Identifiable {
             does("listed", CoreFields(["asked": wanted.asked, "data": resultData(result.data)]))
         } catch {
             does("not_listed", CoreFields([
-                "asked": wanted.asked, "more": more, "code": Self.code(error), "why": LaunchRefusal.text(error, for: .candidates),
+                "asked": wanted.asked, "more": more, "code": Self.code(error), "why": error.words(for: .candidates),
             ]))
         }
     }
@@ -164,7 +164,7 @@ final class NewSessionForm: Identifiable {
                 if past.list.contains(where: { new.contains($0.id) && shows($0) }) { return }
                 next = said?.next
             } catch {
-                next = did("history_not_listed", CoreFields(["asked": asked, "code": Self.code(error), "why": error.userText]))
+                next = did("history_not_listed", CoreFields(["asked": asked, "code": Self.code(error), "why": error.words()]))
             }
         }
     }
@@ -221,7 +221,7 @@ final class NewSessionForm: Identifiable {
         if let send = said.send { return go(send) }
         guard let request = said.request, images.sendable else { return }
         guard HostConnection.fits(request) else {
-            let why = LaunchRefusal.text(HostConnection.CommandFailed(code: "too_large", message: nil), for: .start)
+            let why = HostConnection.CommandFailed(code: "too_large", message: nil).words(for: .start)
             return does("unsendable", CoreFields(["why": why]))
         }
         // One opened to be read has a draft: nothing is sent to the agent.
@@ -237,7 +237,7 @@ final class NewSessionForm: Identifiable {
                 send(pictured)
             } catch {
                 // The chip says why.
-                does("not_uploaded", CoreFields(["why": error is AttachmentTransfer.Failure ? nil : error.userText]))
+                does("not_uploaded", CoreFields(["why": error is AttachmentTransfer.Failure ? nil : error.words()]))
             }
         }
     }
@@ -249,7 +249,7 @@ final class NewSessionForm: Identifiable {
 
     private func go(_ sent: Wanted.Send) {
         let (request, command) = (sent.request, sent.command)
-        let kind = request.resume == nil ? LaunchRefusal.Kind.start : .resume
+        let kind = request.resume == nil ? Asked.start : .resume
         LaunchSettings.remember(sent.own, for: request.agent)
         Task {
             var handed = false
@@ -260,14 +260,14 @@ final class NewSessionForm: Identifiable {
                 does("taken", CoreFields(["command": command, "launch": id]))
             } catch let failed as HostConnection.CommandFailed {
                 let again: String? = did("refused", CoreFields([
-                    "command": command, "code": failed.code ?? "", "why": LaunchRefusal.text(failed, for: kind),
+                    "command": command, "code": failed.code ?? "", "why": failed.words(for: kind),
                     "in_app": failed.message?.code == "codex_open_in_app",
                 ]))
                 // What has the conversation at the Mac isn't as it was shown.
                 if let again { await loadHistory(more: false) { $0.id == again } }
                 does("over", CoreFields(["gone": failed.code == "not_found"]))
             } catch {
-                does("lost", CoreFields(["command": command, "handed": handed, "why": LaunchRefusal.text(error, for: kind)]))
+                does("lost", CoreFields(["command": command, "handed": handed, "why": error.words(for: kind)]))
             }
         }
     }

@@ -433,8 +433,8 @@ struct LaunchView: View {
                 VStack(spacing: 8) {
                     Text("\(launch.agent.displayName) in \(place)")
                     if let reason = launch.reason { Text(reason.userText) }
-                    if let advice = LaunchRefusal.advice(agent: launch.agent, reason: launch.reason) {
-                        Text(advice).font(.footnote)
+                    if let advice = advice(agent: launch.agent, reason: launch.reason) {
+                        Text(advice.text).font(.footnote)
                     }
                 }
             } actions: {
@@ -482,7 +482,7 @@ struct LaunchView: View {
         do {
             try await host.send(.sessionEnd(.launch(launchID)))
         } catch {
-            self.error = LaunchRefusal.text(error, for: .end)
+            self.error = error.words(for: .end).text
         }
     }
 }
@@ -620,7 +620,7 @@ struct EndSessionsView: View {
                 selection.remove(item.id)
             } catch {
                 errors.append(String(
-                    localized: "\(item.title): \(LaunchRefusal.text(error, for: .end))",
+                    localized: "\(item.title): \(error.words(for: .end).text)",
                     comment: "A session's name, then why it couldn't be ended"))
             }
         }
@@ -783,7 +783,7 @@ struct LaunchSettingsSheet: View {
                 session.settingsAnswered(message)
                 dismiss()
             } catch {
-                self.error = LaunchRefusal.text(error, for: .settings)
+                self.error = error.words(for: .settings).text
             }
         }
     }

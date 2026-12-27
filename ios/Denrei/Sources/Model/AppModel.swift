@@ -521,7 +521,7 @@ final class AppModel: UnpairHosts {
             guard let message = result.message else { return }
             notice = String(localized: "\(entry.userText): \(message.userText)", comment: "What was asked of the Mac, then what it said")
         } else {
-            let why = HostConnection.CommandFailed(code: result.code, message: result.message).userText
+            let why = HostConnection.CommandFailed(code: result.code, message: result.message).words().text
             notice = String(localized: "Not done: \(entry.userText). \(why)") + Self.promptText(entry)
         }
     }

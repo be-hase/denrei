@@ -511,7 +511,7 @@ struct SessionView: View {
             do {
                 try await apply(mode: "plan")
             } catch {
-                self.error = LaunchRefusal.text(error, for: .settings)
+                self.error = error.words(for: .settings).text
             }
         }
     }
@@ -571,10 +571,10 @@ struct SessionView: View {
                     try await host.send(end)
                 } catch {
                     // This session's screen is gone: it says so when it is opened.
-                    session.localNotice(LaunchRefusal.text(error, for: .end), level: .warn)
+                    session.localNotice(error.words(for: .end).text, level: .warn)
                 }
             } catch {
-                self.error = LaunchRefusal.text(error, for: .start)
+                self.error = error.words(for: .start).text
             }
         }
     }
@@ -606,7 +606,7 @@ struct SessionView: View {
                 try await host.send(.promptCancel(session: session.id, prompt: prompt.commandID))
             } catch let failed as HostConnection.CommandFailed where failed.code == "not_found" {
             } catch {
-                self.error = error.userText
+                self.error = error.words().text
             }
         }
     }
@@ -641,7 +641,7 @@ struct SessionView: View {
                 self.error = String(localized: "This request changed, and is no longer waiting here.")
             }
         } catch {
-            self.error = error.userText
+            self.error = error.words().text
         }
         // Also when it failed: the alert that says why shows over the session.
         return true
@@ -655,7 +655,7 @@ struct SessionView: View {
                 let result = try await host.send(op)
                 if !quiet, let message = result.message { session.localNotice(message.userText) }
             } catch {
-                self.error = LaunchRefusal.Kind(op).map { LaunchRefusal.text(error, for: $0) } ?? error.userText
+                self.error = error.words(for: Asked(op)).text
             }
         }
     }
@@ -675,7 +675,7 @@ struct SessionView: View {
                 session.commandTaken(id)
             } catch {
                 session.commandFailed(id, refused: error is HostConnection.CommandFailed)
-                self.error = error.userText
+                self.error = error.words().text
             }
         }
     }

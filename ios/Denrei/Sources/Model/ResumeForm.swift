@@ -112,7 +112,7 @@ final class ResumeForm: Identifiable {
                 // What has it at the Mac may have changed.
                 await look()
                 does(CoreCall("failed", [
-                    "refused": error is HostConnection.CommandFailed, "why": LaunchRefusal.text(error, for: .resume),
+                    "refused": error is HostConnection.CommandFailed, "why": error.words(for: .resume),
                 ]))
             }
         }

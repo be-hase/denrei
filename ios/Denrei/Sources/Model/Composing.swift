@@ -162,11 +162,11 @@ final class Composing {
         } catch is HostConnection.NotSent {
             how = CoreCall("held")
         } catch let failed as HostConnection.CommandFailed {
-            how = CoreCall("refused", ["attachments": failed.code == "bad_attachment", "why": failed.userText])
+            how = CoreCall("refused", ["attachments": failed.code == "bad_attachment", "why": failed.words()])
         } catch is AttachmentTransfer.Failure {
             how = CoreCall("not_uploaded")
         } catch {
-            how = CoreCall("lost", ["why": error.userText])
+            how = CoreCall("lost", ["why": error.words()])
         }
         let _: Nothing? = did(CoreCall("over", ["send": send, "how": how]))
     }

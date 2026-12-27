@@ -172,16 +172,6 @@ final class PageLoader: NSObject {
         return .some(path == self.url.path(percentEncoded: false) ? nil : String(path.drop { $0 == "/" }))
     }
 
-    private static func reason(_ error: any Error) -> String {
-        switch error {
-        case AttachmentTransfer.Failure.refused("not_found", _): String(localized: "The Mac no longer has this file.")
-        case AttachmentTransfer.Failure.refused("too_large", _): String(localized: "The file is too large to open here.")
-        case AttachmentTransfer.Failure.refused("busy", _): String(localized: "The Mac couldn't read the file. It may be asking at the Mac for access to it.")
-        case is ConnectionError: String(localized: "Not connected to the Mac.")
-        default: error.userText
-        }
-    }
-
     /// The response to a request of the page's. Text without a charset of its own is UTF-8 when
     /// it reads as that.
     static func response(_ url: URL, _ data: Data, _ mime: String) -> URLResponse {
@@ -224,7 +214,7 @@ extension PageLoader {
                 task.didFinish()
             } catch {
                 guard tasks.removeValue(forKey: id) != nil else { return }
-                if asset == nil { state = .failed(Self.reason(error)) }
+                if asset == nil { state = .failed(error.words(for: .file).text) }
                 task.didFailWithError(URLError(.resourceUnavailable))
             }
         }

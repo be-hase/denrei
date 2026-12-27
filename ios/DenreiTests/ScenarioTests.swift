@@ -193,13 +193,13 @@ final class ScenarioRun {
     }
 
     /// Runs `ask`, and keeps what came of it as `name`. `kind`: the launch command it is, for why it failed.
-    private func ask(_ name: String, for kind: LaunchRefusal.Kind? = nil, _ ask: @escaping @MainActor () async throws -> JSONValue?) {
+    private func ask(_ name: String, for kind: Asked = .other, _ ask: @escaping @MainActor () async throws -> JSONValue?) {
         asks = true
         Task {
             do {
                 answers[name] = try await ask() ?? .string("done")
             } catch {
-                answers[name] = .object(["failed": .string(kind.map { LaunchRefusal.text(error, for: $0) } ?? error.userText)])
+                answers[name] = .object(["failed": .string(error.words(for: kind).text)])
             }
         }
     }
@@ -308,7 +308,7 @@ final class ScenarioRun {
         // `on`: the Mac is too old to list them.
         case "commands" where on: try session().commandsUnsupported()
         case "commands": try session().commandsListed(o["data"])
-        case "commands_failed": try session().commandsFailed(need("why"))
+        case "commands_failed": try session().commandsFailed(.plain(need("why")))
         case "settings_answered": try session().settingsAnswered(text("text").map { MacText($0, detail: o["detail"]) })
         case "side_shown": try session().side.shown = on
         case "side_unread": try session().side.openUnread()
@@ -318,7 +318,7 @@ final class ScenarioRun {
             guard let asked = try session().side.begin(need("text")) else { throw Failed(description: "nothing asked in \(o)") }
             name(asked.id, try need("as"))
             name(asked.side, try need("as") + ".side")
-        case "side_failed": try session().side.failed(need("id"), need("why"))
+        case "side_failed": try session().side.failed(need("id"), .plain(need("why")))
         case "side_remove": try session().side.remove(need("id"))
         case "side_clear": _ = try session().side.clear()
         case "side_cleared": try session().side.forget(need("side"))
@@ -664,9 +664,9 @@ final class ScenarioRun {
     }
 
     /// The launch command whose refusals the answer to one reads as.
-    private func kind(_ o: [String: JSONValue]) throws -> LaunchRefusal.Kind? {
+    private func kind(_ o: [String: JSONValue]) throws -> Asked {
         switch Fields(o: o).text("for") {
-        case nil: nil
+        case nil: .other
         case "candidates": .candidates
         case "start": .start
         case "end": .end

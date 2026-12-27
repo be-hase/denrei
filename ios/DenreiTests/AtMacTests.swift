@@ -109,11 +109,11 @@ struct AtMacTests {
         let atMac = HostConnection.CommandFailed(
             code: "at_mac", message: MacText("the conversation is open at the Mac; close it there, then send again",
                                              detail: .object(["code": .string("open_at_mac")])))
-        #expect(atMac.userText == String(localized: "This conversation is open at the Mac. Close it there to continue here."))
+        #expect(atMac.words().text == String(localized: "This conversation is open at the Mac. Close it there to continue here."))
         // While the Mac lets go after the turn: its words, as they are.
         let releasing = MacText("Denrei lets go of this conversation when its turn ends; send it again once the conversation is free",
                                 detail: .object(["code": .string("busy_releasing")]))
-        #expect(HostConnection.CommandFailed(code: "busy", message: releasing).userText == releasing.userText)
+        #expect(HostConnection.CommandFailed(code: "busy", message: releasing).words().text == releasing.userText)
     }
 
     @Test func aRequestKeepsWhatItDoesAboutTheTerminalThatHasItsConversation() throws {
@@ -129,7 +129,7 @@ struct AtMacTests {
         // Why the Mac wouldn't close it reads as it is, whatever the code.
         let refused = MacText("Denrei can't close this session at the Mac; close it there",
                               detail: .object(["code": .string("mac_not_closable")]))
-        #expect(HostConnection.CommandFailed(code: "not_allowed", message: refused).userText == refused.userText)
+        #expect(HostConnection.CommandFailed(code: "not_allowed", message: refused).words().text == refused.userText)
     }
 
     @Test func claudeCodeInTheMacsDenreiTakesSettingsDuringATurn() throws {

@@ -66,6 +66,7 @@
       }
     },
     "%@ didn't answer over the internet in time." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -128,6 +129,7 @@
       }
     },
     "%@ isn't reachable over the internet. Is it awake, with Denrei for Mac running?" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -645,6 +647,7 @@
       }
     },
     "A newer approval request has taken this one's place." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -655,6 +658,7 @@
       }
     },
     "A newer turn started at the Mac after the message you answered." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -2303,6 +2307,7 @@
       }
     },
     "Denrei keeps %lld sessions at most. End one first." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3269,6 +3274,7 @@
       }
     },
     "It took too long to reach the Mac. Try again." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3525,6 +3531,7 @@
       }
     },
     "Launches can only be sent while connected to the Mac." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -4044,6 +4051,7 @@
       }
     },
     "Not connected to the Mac." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -4133,6 +4141,7 @@
       }
     },
     "Not sent: the connection ended. Send again to go on." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -4173,6 +4182,7 @@
       }
     },
     "On the Mac, open Claude Code in this folder once and accept the trust prompt. Then launch again from here." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -4204,6 +4214,7 @@
       }
     },
     "Only sessions started from the app can be ended here. End this one at the Mac." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -4214,6 +4225,7 @@
       }
     },
     "Only sessions started from the app have settings to change here." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5528,6 +5540,7 @@
       }
     },
     "That directory is no longer one this agent was used in. Pick another from the list." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5538,6 +5551,7 @@
       }
     },
     "That turn has already ended." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5599,6 +5613,7 @@
       }
     },
     "The Mac couldn't keep the upload. Send again." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5609,6 +5624,7 @@
       }
     },
     "The Mac couldn't read the file. It may be asking at the Mac for access to it." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5619,6 +5635,7 @@
       }
     },
     "The Mac couldn't read this image." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5629,6 +5646,7 @@
       }
     },
     "The Mac couldn't read which session to end." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5650,6 +5668,7 @@
       }
     },
     "The Mac couldn't use the images as uploaded. Try again to upload them anew." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5660,6 +5679,7 @@
       }
     },
     "The Mac didn't answer over the internet in time." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5670,6 +5690,7 @@
       }
     },
     "The Mac didn't answer over the internet. Is it still showing the QR code, with Denrei for Mac running?" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5700,6 +5721,7 @@
       }
     },
     "The Mac didn't say which launch it started." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5710,6 +5732,7 @@
       }
     },
     "The Mac didn't take these settings." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5720,6 +5743,7 @@
       }
     },
     "The Mac doesn't allow that from this device." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5730,6 +5754,7 @@
       }
     },
     "The Mac doesn't know that agent." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5740,6 +5765,7 @@
       }
     },
     "The Mac doesn't know that session or launch any more." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5750,6 +5776,7 @@
       }
     },
     "The Mac doesn't know this session any more." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5760,6 +5787,7 @@
       }
     },
     "The Mac holds no more images for now (this device's unsent images, or all it keeps, are at their limit). Send or remove some, or wait: the Mac lets images that aren't sent go an hour after their upload." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5770,6 +5798,7 @@
       }
     },
     "The Mac is busy checking other images. Send again shortly." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5780,6 +5809,7 @@
       }
     },
     "The Mac is still checking this session. Try again in a moment." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5790,6 +5820,7 @@
       }
     },
     "The Mac isn't reachable over the internet. Is it awake, with Denrei for Mac running?" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5800,6 +5831,7 @@
       }
     },
     "The Mac no longer has this conversation." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5810,6 +5842,7 @@
       }
     },
     "The Mac no longer has this file." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5820,6 +5853,7 @@
       }
     },
     "The Mac no longer has this image." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5840,6 +5874,7 @@
       }
     },
     "The Mac no longer has this upload. Send again to upload it anew." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5850,6 +5885,7 @@
       }
     },
     "The Mac refused (%@)." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5860,6 +5896,7 @@
       }
     },
     "The Mac refused (%@). The link may have expired: start pairing again on the Mac." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5870,6 +5907,7 @@
       }
     },
     "The Mac refused the image: %@" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5880,6 +5918,7 @@
       }
     },
     "The Mac refused this device (%@). If it was removed there, pair again." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5890,6 +5929,7 @@
       }
     },
     "The Mac refused." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5900,6 +5940,7 @@
       }
     },
     "The Mac refused: %@" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5931,6 +5972,7 @@
       }
     },
     "The Mac wasn't found on this network. Is it awake, with Denrei running, on the same Wi-Fi or Personal Hotspot?" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5941,6 +5983,7 @@
       }
     },
     "The Mac wasn't found on this network. Is it still showing the QR code, on the same Wi-Fi or Personal Hotspot as this device?" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5962,6 +6005,7 @@
       }
     },
     "The Mac's list of directories changed meanwhile. It is loaded again from the start." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -6008,6 +6052,7 @@
       }
     },
     "The connection was refused. If this device was removed at the Mac, pair again." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -6018,6 +6063,7 @@
       }
     },
     "The connection was refused. The link may have expired: start pairing again on the Mac." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -6096,6 +6142,7 @@
       }
     },
     "The file is too large to open here." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -6106,6 +6153,7 @@
       }
     },
     "The first prompt is too long to send. Shorten it and launch again." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -6116,6 +6164,7 @@
       }
     },
     "The image didn't arrive intact. Send again." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -6136,6 +6185,7 @@
       }
     },
     "The list of sessions is full. End one first." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -6198,6 +6248,7 @@
       }
     },
     "The request took too long to reach the Mac. Try again." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -6230,6 +6281,7 @@
       }
     },
     "The settings can't be changed right now." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -6250,6 +6302,7 @@
       }
     },
     "The turn was stopped from this device after this was sent." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -6260,6 +6313,7 @@
       }
     },
     "The upload didn't complete. Send again." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -6332,6 +6386,7 @@
       }
     },
     "This Mac can't take images with a new session yet. Send them once it has started." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -6352,6 +6407,7 @@
       }
     },
     "This conversation is open at the Mac. Close it there to continue here." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -6395,6 +6451,7 @@
       }
     },
     "This conversation is open on the Mac. Close it there to resume it here." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -6431,6 +6488,7 @@
       }
     },
     "This network can't connect directly to %@. Try the iPhone's Personal Hotspot, or the same Wi-Fi as %@." : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -6447,6 +6505,7 @@
       }
     },
     "This network can't connect directly to the Mac. Try the iPhone's Personal Hotspot, or the same Wi-Fi as the Mac." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -6487,6 +6546,7 @@
       }
     },
     "This request is no longer open." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -6517,6 +6577,7 @@
       }
     },
     "This request went back to the Mac. Answer it at the Mac." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -6549,6 +6610,7 @@
       }
     },
     "This session has ended." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -6590,6 +6652,7 @@
       }
     },
     "This session was resumed since. Try again." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -6709,16 +6772,6 @@
         }
       }
     },
-    "Too large to send, even made smaller (at most 10 MB)." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "縮小しても大きすぎて送信できません（最大10 MB）。"
-          }
-        }
-      }
-    },
     "Too long to send." : {
       "localizations" : {
         "ja" : {
@@ -6730,6 +6783,7 @@
       }
     },
     "Too many instructions wait in this session already." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -6740,6 +6794,7 @@
       }
     },
     "Too many requests to %@ over the internet for now. Trying again later." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -6750,6 +6805,7 @@
       }
     },
     "Too many requests to the Mac over the internet for now. Trying again later." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -6903,6 +6959,7 @@
       }
     },
     "Update Denrei for Mac to do this from this device." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -6913,6 +6970,7 @@
       }
     },
     "Update Denrei for Mac to resume conversations from this device." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -6923,6 +6981,7 @@
       }
     },
     "Update Denrei for Mac." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -7257,6 +7316,7 @@
       }
     },
     "Worktree needs a directory in a Git repository." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {

@@ -167,9 +167,9 @@ extension HostConnection {
                     queue.remove(entry.id)
                 } catch let failed as CommandFailed {
                     // Answered: it won't go as it is.
-                    sharedRefused(entry, failed.userText)
+                    sharedRefused(entry, failed.words().text)
                 } catch let refused as AttachmentTransfer.Failure {
-                    sharedRefused(entry, ImageDraft.describe(refused))
+                    sharedRefused(entry, refused.words(for: .upload).text)
                 } catch ConnectionError.channel(.tooLarge) {
                     // No channel takes it.
                     sharedRefused(entry, String(localized: "Too long to send."))
@@ -178,7 +178,7 @@ extension HostConnection {
                     Log.shared.add("shared instruction: not sent yet")
                     return
                 } catch {
-                    sharedRefused(entry, error.userText)
+                    sharedRefused(entry, error.words().text)
                 }
             }
         }

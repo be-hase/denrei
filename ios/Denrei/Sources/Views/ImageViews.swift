@@ -181,7 +181,7 @@ struct ImageChipsView: View {
                 }
                 ForEach(draft.chips) { chip in
                     if case .failed(let reason) = chip.state {
-                        Text(reason).font(.caption).foregroundStyle(Color.badText)
+                        Text(reason.text).font(.caption).foregroundStyle(Color.badText)
                     }
                 }
             }
@@ -233,7 +233,7 @@ private struct ChipView: View {
         case .preparing: String(localized: "Getting ready")
         case let .uploading(received, total):
             String(localized: "Uploading, \((Double(received) / Double(max(total, 1))).formatted(.percent.precision(.fractionLength(0))))")
-        case .failed(let why): String(localized: "Failed: \(why)")
+        case .failed(let why): String(localized: "Failed: \(why.text)")
         case .ready, .uploaded: String(localized: "Ready")
         }
     }
@@ -379,12 +379,8 @@ struct ImageViewer: View {
                 return
             }
             image = full
-        } catch AttachmentTransfer.Failure.refused(code: "not_found", _) {
-            error = String(localized: "The Mac no longer has this image.")
-        } catch is ConnectionError {
-            error = String(localized: "Not connected to the Mac.")
         } catch {
-            self.error = error.userText
+            self.error = error.words(for: .image).text
         }
     }
 }

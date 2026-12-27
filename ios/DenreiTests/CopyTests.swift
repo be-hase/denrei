@@ -319,7 +319,7 @@ struct CopyTests {
         let request = LaunchRequest(agent: .codex, candidate: dir, worktree: false, prompt: "go", resume: "a", copy: true)
         let first = model.copyCommand(request)
         #expect(model.copyCommand(request) == first, "with no answer, it is the same command")
-        model.copyFailed(refused: true, attachments: false, why: "no")
+        model.copyFailed(refused: true, attachments: false, why: .plain("no"))
         #expect(model.copyCommand(request) != first)
     }
 

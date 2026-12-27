@@ -203,7 +203,7 @@ struct AtMacBanner: View {
             do {
                 _ = try await host.send(.sessionTakeOver(session: session.id, how, cancel: cancel))
             } catch {
-                self.error = error.userText
+                self.error = error.words().text
             }
         }
     }
@@ -258,7 +258,7 @@ struct ArchivedBanner: View {
         error = nil
         Task {
             defer { sending = false }
-            do { _ = try await host.send(.sessionUnarchive(session: session.id)) } catch { self.error = error.userText }
+            do { _ = try await host.send(.sessionUnarchive(session: session.id)) } catch { self.error = error.words().text }
         }
     }
 }

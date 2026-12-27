@@ -21,7 +21,7 @@ struct SessionCommandsTests {
         #expect(session.commandsState == .loading && !session.loadsCommands(old: false), "it is on its way")
         session.commandsListed(.object(["commands": .array([.object(["name": .string("hello"), "run": .string("agent")])])]))
         #expect(!session.loadsCommands(old: true) && session.loadsCommands(old: false))
-        session.commandsFailed("no")
+        session.commandsFailed(.plain("no"))
         guard case .failed(let why) = session.commandsState else { Issue.record("not failed"); return }
         #expect(why.text == "no" && session.commands.contains { $0.name == "hello" }, "what was loaded stays")
     }

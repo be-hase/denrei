@@ -185,7 +185,7 @@ struct LaunchTests {
         do {
             try await host.send(.sessionEnd(.launch("nope")))
         } catch {
-            #expect(LaunchRefusal.text(error, for: .end) == "The Mac doesn't know that session or launch any more.")
+            #expect(error.words(for: .end).text == "The Mac doesn't know that session or launch any more.")
         }
         // A launch started here that failed: kept in view until its reason was seen.
         try await host.send(.sessionEnd(.launch("k7")))
@@ -257,27 +257,27 @@ struct LaunchTests {
     @Test func refusalsReadClearly() {
         for code in ["not_found", "bad_request", "unsupported", "stale", "limit", "not_launched", "no_session", "not_allowed",
                      "too_large", "bad_attachment"] {
-            for kind in [LaunchRefusal.Kind.candidates, .start, .end] {
-                let text = LaunchRefusal.text(HostConnection.CommandFailed(code: code, message: nil), for: kind)
+            for kind in [Asked.candidates, .start, .end] {
+                let text = HostConnection.CommandFailed(code: code, message: nil).words(for: kind).text
                 #expect(!text.contains(code) && !text.isEmpty, "\(code)")
             }
         }
         // A cursor the Mac no longer has isn't about Worktree.
-        #expect(LaunchRefusal.text(HostConnection.CommandFailed(code: "bad_request", message: nil), for: .candidates)
-            != LaunchRefusal.text(HostConnection.CommandFailed(code: "bad_request", message: nil), for: .start))
-        let limit = LaunchRefusal.text(HostConnection.CommandFailed(
+        #expect(HostConnection.CommandFailed(code: "bad_request", message: nil).words(for: .candidates).text
+            != HostConnection.CommandFailed(code: "bad_request", message: nil).words(for: .start).text)
+        let limit = HostConnection.CommandFailed(
             code: "limit", message: MacText("Denrei keeps 3 sessions at most; end one first", detail: .object([
                 "code": .string("launches_full"), "running": .integer(3),
-            ]))), for: .start)
+            ]))).words(for: .start).text
         #expect(limit == "Denrei keeps 3 sessions at most. End one first.")
         // An unknown code: the Mac's own words.
-        #expect(LaunchRefusal.text(HostConnection.CommandFailed(code: "odd", message: MacText("odd thing")), for: .start) == "The Mac refused: odd thing")
-        #expect(LaunchRefusal.advice(
+        #expect(HostConnection.CommandFailed(code: "odd", message: MacText("odd thing")).words(for: .start).text == "The Mac refused: odd thing")
+        #expect(advice(
             agent: .claude,
             reason: MacText("Workspace not trusted. Run `claude` in /w/r once and accept the trust prompt, then retry.")) != nil)
-        #expect(LaunchRefusal.advice(agent: .claude, reason: MacText("not confirmed in time")) == nil)
-        #expect(LaunchRefusal.advice(agent: .codex, reason: MacText("hooks are not trusted")) == nil)
-        #expect(LaunchRefusal.advice(agent: .claude, reason: nil) == nil)
+        #expect(advice(agent: .claude, reason: MacText("not confirmed in time")) == nil)
+        #expect(advice(agent: .codex, reason: MacText("hooks are not trusted")) == nil)
+        #expect(advice(agent: .claude, reason: nil) == nil)
     }
 
     /// What the code says isn't said twice; anything the Mac adds is kept as it wrote it.
@@ -285,7 +285,7 @@ struct LaunchTests {
         /// `said`: the code of the Mac's text.
         func text(_ code: String?, _ message: String?, _ said: String? = nil) -> String {
             let detail = said.map { JSONValue.object(["code": .string($0)]) }
-            return HostConnection.CommandFailed(code: code, message: message.map { MacText($0, detail: detail) }).userText
+            return HostConnection.CommandFailed(code: code, message: message.map { MacText($0, detail: detail) }).words().text
         }
         #expect(text("no_session", "unknown session", "unknown_session") == "The Mac doesn't know this session any more.")
         #expect(text("closed", "this request is no longer open", "request_closed") == "This request is no longer open.")
@@ -377,7 +377,7 @@ struct LaunchTests {
             try await host.change(settings: LaunchSettings(model: "bad"), of: "claude:r")
             Issue.record("a bad model was taken")
         } catch {
-            let text = LaunchRefusal.text(error, for: .settings)
+            let text = error.words(for: .settings).text
             #expect(text == "The Mac didn't take these settings.\n(not a model name Denrei accepts)")
         }
         await host.stop()?.value
@@ -736,8 +736,7 @@ struct LaunchTests {
     @Test func settingsRefusalsReadClearly() {
         func text(_ code: String, _ message: String?, _ said: String? = nil) -> String {
             let detail = said.map { JSONValue.object(["code": .string($0)]) }
-            return LaunchRefusal.text(
-                HostConnection.CommandFailed(code: code, message: message.map { MacText($0, detail: detail) }), for: .settings)
+            return HostConnection.CommandFailed(code: code, message: message.map { MacText($0, detail: detail) }).words(for: .settings).text
         }
         #expect(text("busy", "a turn is running; change the settings when it is idle", "busy_turn")
             == "The settings can't be changed right now.\n(a turn is running; change the settings when it is idle)")
@@ -745,7 +744,7 @@ struct LaunchTests {
             == "Only sessions started from the app have settings to change here.")
         #expect(text("bad_setting", nil) == "The Mac didn't take these settings.")
         #expect(text("no_session", "unknown session", "unknown_session") == "The Mac doesn't know that session or launch any more.")
-        #expect(LaunchRefusal.Kind(.launchSettings(session: "s", settings: LaunchSettings())) == .settings)
+        #expect(Asked(.launchSettings(session: "s", settings: LaunchSettings())) == .settings)
     }
 }
 

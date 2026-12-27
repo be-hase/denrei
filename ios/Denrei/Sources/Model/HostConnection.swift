@@ -423,7 +423,7 @@ final class HostConnection: Identifiable {
                     session = nil
                     path = nil
                     failPending(error)
-                    state = .failed(error.userText)
+                    state = .failed(error.words().text)
                     wanted = false
                     removedByHost?()
                     break
@@ -457,7 +457,7 @@ final class HostConnection: Identifiable {
                 failPending(error)
                 session = nil
                 path = nil
-                state = .failed(error.userText)
+                state = .failed(error.words().text)
             }
             progress = nil
             guard wanted, current(generation) else { break }
@@ -511,39 +511,7 @@ final class HostConnection: Identifiable {
 
     /// Why connecting failed, for the host list. A refusal arrives before the host is
     /// authenticated, so it is shown, never acted on: the device keeps trying.
-    private func explain(_ error: ConnectionError) -> String {
-        if let side = error.outdated { return update(side) }
-        return switch error {
-        case .notFound:
-            String(localized: "The Mac wasn't found on this network. Is it awake, with Denrei running, on the same Wi-Fi or Personal Hotspot?")
-        // Through a hub, the internet path's answer is the hub's.
-        case .noAnswer where triedHub != nil:
-            String(localized: "\(triedHub ?? "") didn't answer over the internet in time.")
-        case .relay(.offline) where triedHub != nil:
-            String(localized: "\(triedHub ?? "") isn't reachable over the internet. Is it awake, with Denrei for Mac running?")
-        case .noDirectPath where triedHub != nil:
-            String(localized: "This network can't connect directly to \(triedHub ?? ""). Try the iPhone's Personal Hotspot, or the same Wi-Fi as \(hostName).")
-        case .relay(.rateLimited) where triedHub != nil:
-            String(localized: "Too many requests to \(triedHub ?? "") over the internet for now. Trying again later.")
-        case .noAnswer:
-            String(localized: "The Mac didn't answer over the internet in time.")
-        case .relay(.offline):
-            String(localized: "The Mac isn't reachable over the internet. Is it awake, with Denrei for Mac running?")
-        case .noDirectPath:
-            String(localized: "This network can't connect directly to the Mac. Try the iPhone's Personal Hotspot, or the same Wi-Fi as the Mac.")
-        case .relay(.rateLimited):
-            String(localized: "Too many requests to the Mac over the internet for now. Trying again later.")
-        case _ where error.refusal != nil:
-            // Cleartext: only a reason the Mac gives is shown.
-            if let known = error.refusal.flatMap(ConnectionError.refusalReason) {
-                String(localized: "The Mac refused this device (\(known)). If it was removed there, pair again.")
-            } else {
-                String(localized: "The connection was refused. If this device was removed at the Mac, pair again.")
-            }
-        default:
-            error.userText
-        }
-    }
+    private func explain(_ error: ConnectionError) -> String { error.words(for: .connect(mac: host.name, hub: triedHub)).text }
 
     private func connectOnce(_ generation: Int, online: inout Bool, offered: Offered) async throws {
         // Without a cursor (a cold start), the host-wide events retained: launches that ended
@@ -1133,85 +1101,13 @@ final class HostConnection: Identifiable {
 
     // MARK: Commands
 
-    struct CommandFailed: Error, CustomStringConvertible, LocalizedError {
+    struct CommandFailed: Error, CustomStringConvertible {
         var code: String?
         var message: MacText?
         /// What the refusal says besides (`bad_offset`'s `received`).
         var data: JSONValue? = nil
-        /// For the log.
+        /// For the log. What the user is told is its `words`.
         var description: String { message?.english ?? code ?? "refused" }
-        /// What the user is told: by the code, with the Mac's own words when they add something.
-        var errorDescription: String? {
-            // Words that say all there is, in the Mac's own terms.
-            if let message, let said = message.code, Self.standalone.contains(said) { return message.userText }
-            guard let known else {
-                return message.map { String(localized: "The Mac refused: \($0.userText)") }
-                    ?? code.map { String(localized: "The Mac refused (\($0)).") } ?? String(localized: "The Mac refused.")
-            }
-            return detail.map { known + "\n(" + $0 + ")" } ?? known
-        }
-
-        /// The Mac's words, unless they say what the code says already.
-        var detail: String? {
-            guard let message, !message.english.isEmpty else { return nil }
-            if let code, let said = message.code, Self.stock[code]?.contains(said) == true { return nil }
-            return message.userText
-        }
-
-        /// The texts (by their codes) the Mac gives with each code that say no more than
-        /// `known` does.
-        private static let stock: [String: Set<String>] = [
-            "no_session": ["unknown_session", "unknown_launch"],
-            "rc_off": ["session_rc_off"],
-            "unsynced": ["unsynced"],
-            "stale": ["stale"],
-            "old_epoch": ["reconnected_since_sent", "reconnected_since_answered"],
-            "newer_turn": ["newer_turn"],
-            "old_turn": ["old_turn"],
-            "stopped": ["stopped_since_sent"],
-            "not_latest": ["newer_approval"],
-            "closed": ["request_closed"],
-            "handed_back": ["answer_at_pc", "wait_ended", "request_gone"],
-            "unsupported": ["unknown_command"],
-            "outdated": ["app_too_old", "mac_too_old"],
-            "at_mac": ["open_at_mac"],
-        ]
-
-        /// The texts (by their codes) the Mac gives that are shown as they are, whatever the
-        /// code: they say why and what to do.
-        private static let standalone: Set<String> = [
-            "busy_releasing", "mac_working", "mac_changed", "mac_not_closable", "mac_suspended",
-            "take_over_too_late", "codex_open_in_app",
-        ]
-
-        private var known: String? {
-            switch code {
-            case "no_session": String(localized: "The Mac doesn't know this session any more.")
-            case "rc_off": String(localized: "This session has ended.")
-            case "unsynced": String(localized: "The Mac is still checking this session. Try again in a moment.")
-            case "stale": String(localized: "It took too long to reach the Mac. Try again.")
-            case "old_epoch": String(localized: "This session was resumed since. Try again.")
-            case "newer_turn": String(localized: "A newer turn started at the Mac after the message you answered.")
-            case "old_turn": String(localized: "That turn has already ended.")
-            case "stopped": String(localized: "The turn was stopped from this device after this was sent.")
-            case "queue_full": String(localized: "Too many instructions wait in this session already.")
-            case "not_latest": String(localized: "A newer approval request has taken this one's place.")
-            case "closed": String(localized: "This request is no longer open.")
-            case "handed_back": String(localized: "This request went back to the Mac. Answer it at the Mac.")
-            case "at_mac": String(localized: "This conversation is open at the Mac. Close it there to continue here.")
-            case "too_large": String(localized: "Too long to send.")
-            // This app's own: the Mac took a launch, and its answer names none.
-            case "bad_response": String(localized: "The Mac didn't say which launch it started.")
-            case "not_paired", "not_allowed": String(localized: "The Mac doesn't allow that from this device.")
-            // A command this app has that the Mac's denrei doesn't yet.
-            case "unsupported": String(localized: "Update Denrei for Mac to do this from this device.")
-            // Sealed in a revision the Mac doesn't speak.
-            case "outdated":
-                message?.code == "app_too_old"
-                    ? String(localized: "Update Denrei on this iPhone.") : String(localized: "Update Denrei for Mac.")
-            default: nil
-            }
-        }
     }
 
     /// Sends a command and waits for its result; throws when it fails or the connection ends.

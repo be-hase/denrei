@@ -233,7 +233,7 @@ final class VoiceInput {
             // A stop under way ends it.
             guard generation == self.generation, state == .preparing else { return }
             Log.shared.add("voice: cannot listen: \(error)")
-            self.error = error.userText
+            self.error = error.words().text
             await teardown()
             state = .idle
         }

@@ -35,12 +35,12 @@ struct SideChatTests {
     @Test func aQuestionWhoseResultWasLostGoesOnIfTheMacHasIt() throws {
         let side = try side()
         let asked = try #require(side.begin("Why?"))
-        side.failed(asked.id, "The connection was lost.")
+        side.failed(asked.id, .plain("The connection was lost."))
         #expect(side.exchanges.map(\.state) == [.failed(.plain("The connection was lost."))])
         // Connected again: the replay has it, and the answer that came meanwhile.
         side.apply(update(asked.side, asked.id, "asking", #","question":"Why?""#), live: false)
         #expect(side.asking?.id == asked.id)
-        side.failed(asked.id, "late")
+        side.failed(asked.id, .plain("late"))
         side.apply(update(asked.side, asked.id, "answered", #","answer":"So.""#), live: false)
         #expect(side.exchanges.map(\.state) == [.answered("So.")])
         #expect(side.unread, "it came while the sheet was closed")

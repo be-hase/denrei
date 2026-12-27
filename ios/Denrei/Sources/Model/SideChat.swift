@@ -76,7 +76,7 @@ final class SideChat {
 
     /// The question didn't get to the Mac, or the Mac refused it. One the Mac says it has
     /// (its answer was lost, not the question) goes on.
-    func failed(_ id: String, _ why: String) { does(CoreCall("side_failed", ["id": id, "why": why])) }
+    func failed(_ id: String, _ why: Said) { does(CoreCall("side_failed", ["id": id, "why": why])) }
 
     /// Takes a question away that failed or was stopped, to ask it again.
     func remove(_ id: String) { does(CoreCall("side_remove", ["id": id])) }
@@ -137,7 +137,7 @@ extension HostConnection {
             do {
                 try await send(.sideAsk(session: session.id, side: exchange.side, text: question), commandID: exchange.id)
             } catch {
-                session.side.failed(exchange.id, error.userText)
+                session.side.failed(exchange.id, error.words())
             }
         }
     }

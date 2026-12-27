@@ -18,7 +18,7 @@ final class ImageChip: Identifiable {
         case uploading(Int, of: Int)
         case uploaded
         /// Why it can't be sent (as it is).
-        case failed(String)
+        case failed(Said)
     }
 
     let id = UUID()
@@ -77,7 +77,7 @@ final class ImageChip: Identifiable {
         if keptID != nil {
             keptID = nil
             if prepared == nil {
-                state = .failed(String(localized: "The Mac no longer has this image. Remove it and add it again."))
+                state = .failed(.plain(String(localized: "The Mac no longer has this image. Remove it and add it again.")))
             }
         }
         if prepared != nil { state = .ready }
@@ -224,7 +224,7 @@ final class ImageDraft {
             }.value
             switch result {
             case .success(let (image, preview)): chip.ready(image, preview: preview)
-            case .failure(let failure): chip.set(.failed(Self.describe(failure)))
+            case .failure(let failure): chip.set(.failed(.plain(failure.userText)))
             }
         }
     }
@@ -317,7 +317,7 @@ final class ImageDraft {
                 use(attachment.id)
             } catch {
                 chip.interrupted = error is ConnectionError
-                chip.set(.failed(Self.describe(error)))
+                chip.set(.failed(error.words(for: .upload)))
                 throw error
             }
         }
@@ -333,31 +333,6 @@ final class ImageDraft {
     /// Those of `ids` only (a request refused for them), others staying as they are.
     func forgetUploads(_ ids: [String]) {
         for chip in chips where chip.uploadedID.map(ids.contains) == true { chip.forgetUpload() }
-    }
-
-    static func describe(_ failure: ImagePreparation.Failure) -> String {
-        switch failure {
-        case .unreadable: String(localized: "This image can't be read.")
-        case .tooLarge: String(localized: "Too large to send, even made smaller (at most 10 MB).")
-        }
-    }
-
-    static func describe(_ error: any Error) -> String {
-        guard case let AttachmentTransfer.Failure.refused(code, message) = error else {
-            if error is ConnectionError { return String(localized: "Not sent: the connection ended. Send again to go on.") }
-            return error.userText
-        }
-        let text: String = switch code {
-        case "limit": String(localized: "The Mac holds no more images for now (this device's unsent images, or all it keeps, are at their limit). Send or remove some, or wait: the Mac lets images that aren't sent go an hour after their upload.")
-        case "checksum": String(localized: "The image didn't arrive intact. Send again.")
-        case "bad_image": String(localized: "The Mac couldn't read this image.")
-        case "not_found": String(localized: "The Mac no longer has this upload. Send again to upload it anew.")
-        case "incomplete": String(localized: "The upload didn't complete. Send again.")
-        case "busy": String(localized: "The Mac is busy checking other images. Send again shortly.")
-        case "storage": String(localized: "The Mac couldn't keep the upload. Send again.")
-        default: String(localized: "The Mac refused the image: \(message?.userText ?? code)")
-        }
-        return text
     }
 }
 

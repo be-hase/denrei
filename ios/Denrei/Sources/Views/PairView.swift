@@ -232,7 +232,7 @@ struct PairView: View {
         do {
             link = try PairingLink(text.trimmingCharacters(in: .whitespacesAndNewlines))
         } catch {
-            step = .failed(error.userText)
+            step = .failed(error.words().text)
             return true
         }
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -270,7 +270,7 @@ struct PairView: View {
                 step = .failed(Self.explain(error))
                 startPendingLink()
             } catch {
-                step = .failed(error.userText)
+                step = .failed(error.words().text)
                 startPendingLink()
             }
         }
@@ -310,7 +310,7 @@ struct PairView: View {
         do {
             try model.add(host)
         } catch {
-            step = .failed(error.userText)
+            step = .failed(error.words().text)
             startPendingLink()
             return false
         }
@@ -348,25 +348,10 @@ struct PairView: View {
     }
 
     private static func explain(_ error: ConnectionError) -> String {
-        switch error {
-        case .notFound:
-            String(localized: "The Mac wasn't found on this network. Is it still showing the QR code, on the same Wi-Fi or Personal Hotspot as this device?")
-        case _ where error.refusal != nil:
-            // Cleartext: only a reason the Mac gives is shown.
-            if let known = error.refusal.flatMap(ConnectionError.refusalReason) {
-                String(localized: "The Mac refused (\(known)). The link may have expired: start pairing again on the Mac.")
-            } else {
-                String(localized: "The connection was refused. The link may have expired: start pairing again on the Mac.")
-            }
-        case .network(let why):
-            String(localized: "Can't reach the Mac: \(ConnectionError.reason(why)). If local network access is off for Denrei, turn it on in Settings.")
-        case .noAnswer:
-            String(localized: "The Mac didn't answer over the internet. Is it still showing the QR code, with Denrei for Mac running?")
-        case .noDirectPath:
-            String(localized: "This network can't connect directly to the Mac. Try the iPhone's Personal Hotspot, or the same Wi-Fi as the Mac.")
-        default:
-            error.userText
+        if case .network(let why) = error {
+            return String(localized: "Can't reach the Mac: \(ConnectionError.reason(why)). If local network access is off for Denrei, turn it on in Settings.")
         }
+        return error.words(for: .pair).text
     }
 }
 

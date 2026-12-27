@@ -74,6 +74,27 @@ indirect enum Said: Hashable, Decodable {
     private static var bundles: [String: Bundle] = [:]
 }
 
+/// As the core gave it, for the core to keep.
+extension Said: CoreJSON {
+    var inJSON: JSONValue {
+        switch self {
+        case .plain(let text): .string(text)
+        case .known(let key, let holes): CoreFields(["key": key, "with": holes.isEmpty ? nil : holes]).inJSON
+        case .joined(let texts): texts.inJSON
+        case .noted(let text, let more): CoreFields(["text": text, "more": more]).inJSON
+        }
+    }
+}
+
+extension Said.Hole: CoreJSON {
+    var inJSON: JSONValue {
+        switch self {
+        case .text(let said): said.inJSON
+        case .number(let number): number.inJSON
+        }
+    }
+}
+
 extension Said.Hole: Decodable {
     init(from decoder: any Decoder) throws {
         if let number = try? decoder.singleValueContainer().decode(Int.self) {
