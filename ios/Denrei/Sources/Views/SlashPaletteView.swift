@@ -13,17 +13,15 @@ struct SlashPaletteView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .body) private var rowHeight: CGFloat = 56
 
-    private var agent: Agent { session.summary.agent }
-
     var body: some View {
-        let sections = SlashPalette.sections(session.paletteCommands, query: query, agent: agent)
+        let sections = session.typed?.sections ?? []
         let note = self.note
-        let count = sections.reduce(0) { $0 + $1.1.count }
+        let count = sections.reduce(0) { $0 + $1.commands.count }
         Group {
             if count > 0 {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0, pinnedViews: []) {
-                        ForEach(sections, id: \.0) { section, rows in
+                        ForEach(sections, id: \.title) { section in
                             Text(section.title)
                                 .font(.footnote.weight(.semibold))
                                 .foregroundStyle(.secondary)
@@ -31,7 +29,7 @@ struct SlashPaletteView: View {
                                 .padding(.top, 10)
                                 .padding(.bottom, 2)
                                 .accessibilityAddTraits(.isHeader)
-                            ForEach(rows) { command in
+                            ForEach(section.commands) { command in
                                 row(command)
                             }
                         }
@@ -84,8 +82,8 @@ struct SlashPaletteView: View {
         switch session.commandsState {
         case .loading: return .loading
         case .notLoaded where host.state == .online: return .loading
-        case .failed(let why) where session.commands.isEmpty: return .failed(why)
-        default: return session.commands.isEmpty && host.state != .online ? .offline : nil
+        case .failed(let why) where !session.commandsKnown: return .failed(why.text)
+        default: return !session.commandsKnown && host.state != .online ? .offline : nil
         }
     }
 
@@ -113,9 +111,7 @@ struct SlashPaletteView: View {
 
     private func row(_ command: SlashCommand) -> some View {
         let enabled = command.run != .none
-        let written = SlashPalette.written(command, agent: agent)
-        let tag = SlashPalette.tag(command)
-        let about = SlashPalette.about(command, agent: agent, inPlace: session.takesSettingsAnytime)
+        let (written, tag, about) = (command.written, command.tag, command.about)
         return Button {
             choose(command)
         } label: {

@@ -136,7 +136,7 @@ struct ImagesTests {
         #expect(twice.ids == ["img0000000000002"] && draft.chips.count == 2)
         // One added while sending stays for the next instruction.
         let later = draft.reserve()
-        draft.clear(twice)
+        draft.clear(twice.own)
         #expect(draft.chips.map(\.id) == [later.id] && !draft.sendable)
         // One that can't be loaded (from Photos, the camera) can't be sent.
         draft.prepare(into: later) { nil }
@@ -168,25 +168,23 @@ struct ImagesTests {
     }
 
     @Test func theTimelineShowsImagesAndKeepsTheLatestLiveReply() throws {
-        let model = SessionModel(summary: try SessionModelTests().summary(lastSeq: 0))
-        func event(_ seq: Int64, _ fields: String) throws -> Event {
-            try SessionModelTests().event(seq, at: 1, fields)
-        }
-        model.apply(try event(1, #""kind":"message.user","origin":"device","text":"","attachments":[{"id":"a1","mime":"image/png","bytes":3,"width":2,"height":1}]"#), live: false)
+        let model = try SessionModel.told(SessionModelTests().summary(lastSeq: 0))
+        func event(_ seq: Int64, _ fields: String) -> String { SessionModelTests().event(seq, at: 1, fields) }
+        model.apply(event(1, #""kind":"message.user","origin":"device","text":"","attachments":[{"id":"a1","mime":"image/png","bytes":3,"width":2,"height":1}]"#), live: false)
         guard case let .user(text, _, attachments)? = model.items.last?.kind else {
             Issue.record("message.user"); return
         }
         #expect(text.isEmpty && attachments.map(\.id) == ["a1"])
-        model.apply(try event(2, #""kind":"tool.started","tool_use_id":"t1","name":"Read","summary":"shot.png","input":{}"#), live: true)
-        model.apply(try event(3, #""kind":"tool.finished","tool_use_id":"t1","ok":true,"image":{"id":"a2","mime":"image/jpeg","bytes":9,"width":4,"height":4}"#), live: true)
+        // Only a live final reply is read aloud.
+        model.apply(event(2, #""kind":"message.assistant","final":true,"markdown":"old""#), live: false)
+        #expect(model.latestReply == nil)
+        model.apply(event(3, #""kind":"tool.started","tool_use_id":"t1","name":"Read","summary":"shot.png","input":{}"#), live: true)
+        model.apply(event(4, #""kind":"tool.finished","tool_use_id":"t1","ok":true,"image":{"id":"a2","mime":"image/jpeg","bytes":9,"width":4,"height":4}"#), live: true)
         guard case .tool(let tool)? = model.items.last?.kind else { Issue.record("tool"); return }
         #expect(tool.image?.id == "a2" && tool.ok == true)
-        // Only a live final reply is read aloud.
-        model.apply(try event(4, #""kind":"message.assistant","final":true,"markdown":"old""#), live: false)
+        model.apply(event(5, #""kind":"message.assistant","final":false,"markdown":"thinking""#), live: true)
         #expect(model.latestReply == nil)
-        model.apply(try event(5, #""kind":"message.assistant","final":false,"markdown":"thinking""#), live: true)
-        #expect(model.latestReply == nil)
-        model.apply(try event(6, #""kind":"message.assistant","final":true,"markdown":"done""#), live: true)
+        model.apply(event(6, #""kind":"message.assistant","final":true,"markdown":"done""#), live: true)
         #expect(model.latestReply == SessionModel.Reply(id: "6", markdown: "done"))
     }
 
@@ -194,11 +192,8 @@ struct ImagesTests {
         let request = LaunchRequest(
             agent: .claude, candidate: LaunchCandidate(name: "r", path: "/w/r", lastUsed: 0, git: true), worktree: false,
             prompt: "", attachments: ["a1", "a2"])
-        let read = try JSONDecoder().decode(LaunchRequest.self, from: JSONEncoder().encode(request))
-        #expect(read == request && read.same(as: request))
-        var other = request
-        other.attachments = ["a1"]
-        #expect(!request.same(as: other))
+        let read = try JSONDecoder().decode(LaunchRequest.self, from: JSONEncoder().encode(request.inJSON))
+        #expect(read == request)
         guard case let .launchStart(_, _, _, prompt, attachments, _, _, _, _, _) = HostConnection.command(request) else {
             Issue.record("launch.start"); return
         }

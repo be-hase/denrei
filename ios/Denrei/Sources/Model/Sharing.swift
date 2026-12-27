@@ -26,7 +26,7 @@ extension AppModel {
                         .sorted { $0.lastActivity > $1.lastActivity }
                         .enumerated()
                         // The latest, and every one that needs you (the widget counts them).
-                        .filter { $0.offset < 50 || $0.element.summary.section == .needsYou }
+                        .filter { $0.offset < 50 || $0.element.section == .needsYou }
                         .map(\.element)
                         .map { model in
                             let s = model.summary
@@ -35,7 +35,7 @@ extension AppModel {
                                 id: s.id, agent: s.agent.rawValue,
                                 label: model.title == model.directory ? s.label : model.title,
                                 dir: model.directory, rc: s.rc,
-                                needsYou: s.section == .needsYou,
+                                needsYou: model.section == .needsYou,
                                 active: Int64(model.lastActivity.timeIntervalSince1970 * 1000))
                         })
             },

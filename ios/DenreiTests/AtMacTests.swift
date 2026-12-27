@@ -8,30 +8,24 @@ import Testing
 struct AtMacTests {
     private func session(_ fields: String, launch: String? = nil) throws -> SessionModel {
         let reference = launch.map { #","launch":{"id":"k1","#  + $0 + "}" } ?? ""
-        let json = #"{"t":"welcome","host":{"name":"mac"},"clock":1,"sessions":[{"cwd":"/w/app","last_seq":1,"synced":true,"#
-            + fields + reference + "}]}"
-        guard case .welcome(let w) = try ServerMessage(json: Data(json.utf8)), let s = w.sessions.first else {
-            throw DenreiError.malformed("welcome")
-        }
-        return SessionModel(summary: s)
+        return try .told(#"{"cwd":"/w/app","last_seq":1,"synced":true,"# + fields + reference + "}")
     }
 
     private let claude = #""id":"claude:b3372839-fda9-47d8-b7f2-3e6aa5b5761c","agent":"claude","surface":"launched","status":"active""#
 
     @Test func whereTheConversationIsReadsFromTheLaunch() throws {
         let running = try session(claude + #","rc":true,"turn":"idle""#, launch: #""held":"daemon""#)
-        #expect(running.held == .daemon && !running.openAtMac)
+        #expect(running.held == "daemon" && !running.may.openAtMac)
         // Open in a terminal at the Mac: what is sent waits for it to be closed there.
         let atMac = try session(claude + #","rc":true,"turn":"idle""#, launch: #""held":"mac""#)
-        #expect(atMac.held == .mac && atMac.openAtMac)
-        #expect(try session(claude + #","rc":true,"turn":"idle""#, launch: #""held":"leftover""#).held == .leftover)
-        // A Mac that doesn't say where the conversation is, and a value this app doesn't know.
+        #expect(atMac.held == "mac" && atMac.may.openAtMac)
+        #expect(try session(claude + #","rc":true,"turn":"idle""#, launch: #""held":"leftover""#).held == "leftover")
+        // A Mac that doesn't say where the conversation is.
         #expect(try session(claude + #","rc":true,"turn":"idle""#, launch: #""attach_hint":"claude attach b3""#).held == nil)
-        #expect(try session(claude + #","rc":true,"turn":"idle""#, launch: #""held":"elsewhere""#).held == nil)
         // Once closed, it isn't open at the Mac for this app any more.
         let closed = try session(#""id":"claude:b3","agent":"claude","surface":"launched","status":"closed","rc":false,"turn":"idle""#,
                                  launch: #""held":"mac""#)
-        #expect(!closed.openAtMac)
+        #expect(!closed.may.openAtMac)
     }
 
     @Test func openOnMacShowsTheCommandThatHandsTheConversationOver() async throws {
@@ -71,15 +65,15 @@ struct AtMacTests {
         let host = hosts.connection
         host.start()
         #expect(await eventually { host.state == .online && host.sessions.count == sessions.count })
-        func command(_ id: String) -> String? { host.sessions[id]?.commandAtMac(in: host) }
+        func command(_ id: String) -> String? { host.sessions[id]?.may.command }
 
         #expect(command("claude:m-1") == nil && command("claude:l-1") == nil)
         for id in ["d-1", "r-1"] {
             #expect(command("claude:\(id)") == "denrei resume \(id)")
-            #expect(host.sessions["claude:\(id)"]?.handsOverAtMac(in: host) == true)
+            #expect(host.sessions["claude:\(id)"]?.may.handsOver == true)
         }
         #expect(command("claude:e-1") == "claude --resume e-1")
-        #expect(host.sessions["claude:e-1"]?.handsOverAtMac(in: host) == false)
+        #expect(host.sessions["claude:e-1"]?.may.handsOver == false)
         #expect(command("claude:f-1") == nil && command("claude:c-1") == "claude --resume c-1")
         #expect(command("claude:o-1") == "claude attach o-1" && command("codex:x-1") == "codex resume x-1")
         #expect(command("claude:t-1") == nil)
@@ -94,19 +88,19 @@ struct AtMacTests {
     }
 
     @Test func aCodexSessionOpensAtTheMacBesidesOnlyOnAMacThatRunsItsThread() throws {
-        let host = FakeHosts().connection
         let codex = try session(#""id":"codex:019b","agent":"codex","surface":"launched","status":"active","rc":true,"turn":"idle""#,
                                 launch: #""attach_hint":"codex resume 019b""#)
         // Not known yet: only what is true of any Mac.
-        #expect(codex.openingAtMac(in: host) == .there)
+        let host = codex.host
+        #expect(codex.may.opening == .there)
         // An older Mac answered, and resumes no Codex conversation: it runs `codex exec`.
         host.models[.codex] = []
-        #expect(codex.openingAtMac(in: host) == .onceEnded)
+        #expect(codex.may.opening == .onceEnded)
         host.resumeAgents = [.codex]
-        #expect(codex.openingAtMac(in: host) == .besides)
+        #expect(codex.may.opening == .besides)
         // Claude Code goes on there.
         let claude = try session(claude + #","rc":true,"turn":"idle""#, launch: #""held":"daemon""#)
-        #expect(claude.openingAtMac(in: host) == .there)
+        #expect(claude.may.opening == .there)
     }
 
     @Test func refusalsReadClearly() {
@@ -131,79 +125,23 @@ struct AtMacTests {
         }
         #expect(resume == "6f1e" && takeOver == take)
         // Kept across a restart of the app, to be sent again as it was.
-        let kept = try JSONDecoder().decode(LaunchRequest.self, from: JSONEncoder().encode(request))
-        #expect(kept.takeOver == take && kept.same(as: request))
-        var other = request
-        other.takeOver = TakeOver(hold: "h", interrupt: true)
-        #expect(!other.same(as: request))
-        // A new conversation has none.
-        #expect(LaunchRequest(agent: .claude, candidate: dir, worktree: false, prompt: "go", takeOver: take).takeOver == nil)
+        #expect(try JSONDecoder().decode(LaunchRequest.self, from: JSONEncoder().encode(request.inJSON)) == request)
         // Why the Mac wouldn't close it reads as it is, whatever the code.
         let refused = MacText("Denrei can't close this session at the Mac; close it there",
                               detail: .object(["code": .string("mac_not_closable")]))
         #expect(HostConnection.CommandFailed(code: "not_allowed", message: refused).userText == refused.userText)
     }
 
-    @Test func pastConversationsOpenAtTheMacCantBePicked() {
-        let page = PastConversations(data: .object([
-            "conversations": .array([
-                .object(["id": .string("a"), "running": .bool(true), "at_mac": .bool(true),
-                         "mac": .object(["place": .string("claude_app"), "state": .string("busy")])]),
-                .object(["id": .string("b"), "running": .bool(true)]),
-                .object(["id": .string("c")]),
-                // A terminal the Mac can close for it.
-                .object(["id": .string("d"), "running": .bool(true), "at_mac": .bool(true),
-                         "mac": .object(["place": .string("terminal"), "state": .string("idle"),
-                                         "take_over": .bool(true), "hold": .string("h")])]),
-            ]),
-        ]))
-        #expect(page.conversations.map(\.atMac) == [true, false, false, true])
-        #expect(page.conversations.map(\.available) == [false, false, true, true])
-        #expect(page.conversations.map(\.mac) == [
-            AtMac(place: .claudeApp, state: .busy), nil, nil, AtMac(place: .terminal, state: .idle, hold: "h"),
-        ])
-        #expect(AtMac.label(page.conversations[0].mac) == String(localized: "Working at the Mac"))
-        #expect(AtMac.label(nil) == String(localized: "Open at the Mac"))
-    }
-
     @Test func claudeCodeInTheMacsDenreiTakesSettingsDuringATurn() throws {
-        let host = FakeHosts().connection
-        host.demo([Data(#"{"t":"welcome","clock":1,"sessions":[],"host":{"name":"mac"}}"#.utf8)], path: .local)
         let turn = try session(claude + #","rc":true,"turn":"running""#, launch: #""held":"daemon""#)
-        #expect(turn.takesSettingsAnytime && turn.settingsBlocked(in: host) == nil)
+        #expect(turn.may.settingsAnytime && turn.may.settingsBlocked == nil)
         // A Mac that doesn't say where the conversation is restarts Claude Code for them.
         let older = try session(claude + #","rc":true,"turn":"running""#, launch: #""attach_hint":"claude attach b3""#)
-        #expect(!older.takesSettingsAnytime
-            && older.settingsBlocked(in: host) == String(localized: "A turn is running. Settings can be changed once it has ended."))
+        #expect(!older.may.settingsAnytime
+            && older.may.settingsBlocked == String(localized: "A turn is running. Settings can be changed once it has ended."))
         // Codex waits for the turn.
         let codex = try session(#""id":"codex:019b","agent":"codex","surface":"launched","status":"active","rc":true,"turn":"running""#,
                                 launch: #""attach_hint":"codex resume 019b""#)
-        #expect(codex.settingsBlocked(in: host) != nil)
-    }
-
-    /// A conversation the Mac has open is opened to be read where the Mac can do that: nothing is
-    /// closed there, and what was written waits for its composer.
-    @Test func oneOpenAtTheMacIsOpenedToBeRead() throws {
-        var mac = AtMac(place: .terminal, state: .busy, hold: "h")
-        #expect(!mac.opens, "an older Mac: it asks what becomes of the terminal")
-        mac.read = true
-        var past = PastConversation(id: "6f1e", title: "Fix it", running: true)
-        past.atMac = true
-        past.mac = mac
-        #expect(mac.opens && past.available)
-        let dir = LaunchCandidate(name: "app", path: "/w/app", lastUsed: 0, git: true)
-        let request = LaunchRequest(agent: .claude, candidate: dir, worktree: false, prompt: "", resume: "6f1e", read: true, draft: "and the docs")
-        guard case let .launchStart(_, _, _, prompt, _, _, resume, takeOver, copy, read) = HostConnection.command(request) else {
-            Issue.record("a launch.start"); return
-        }
-        #expect(read && !copy && takeOver == nil && resume == "6f1e" && (prompt ?? "").isEmpty)
-        // Kept until answered, and put back in the form as it was.
-        let kept = try JSONDecoder().decode(LaunchRequest.self, from: JSONEncoder().encode(request))
-        #expect(kept.read && kept.same(as: request) && kept.draft == "and the docs")
-        #expect(kept.kept?.conversation.mac?.read == true && kept.kept?.conversation.mac?.copy == false)
-        var other = request
-        other.read = false
-        #expect(!other.same(as: request))
-        #expect(!LaunchRequest(agent: .claude, candidate: dir, worktree: false, prompt: "", read: true).read)
+        #expect(codex.may.settingsBlocked != nil)
     }
 }

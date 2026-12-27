@@ -376,13 +376,13 @@ struct OpenOnMacSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        let command = session.commandAtMac(in: host)
+        let command = session.may.command
         NavigationStack {
             // Scrolls at the largest text sizes.
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     if let command {
-                        switch session.openingAtMac(in: host) {
+                        switch session.may.opening {
                         case .there:
                             Text("Run this in a terminal on the Mac to continue this session there:")
                         case .besides:
@@ -392,7 +392,7 @@ struct OpenOnMacSheet: View {
                         }
                         CommandToCopy(command: command)
                         // `denrei resume`, which the denrei menu on the Mac runs too.
-                        if session.handsOverAtMac(in: host) {
+                        if session.may.handsOver {
                             Text("Or choose it in the Denrei menu on the Mac.")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)

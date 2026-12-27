@@ -61,11 +61,13 @@ def run(name, command, cwd, env, private):
         sys.exit("\n".join([f"{name} didn't play them:"] + (lines or (done.stdout + done.stderr).splitlines())[-20:]))
 
 
-def play_ios(source, out, simulator, private=False, root=ROOT):
+def play_ios(source, out, simulator, private=False, root=ROOT, fast=False):
+    """`fast`: compiled as a release is, but with its tests."""
     subprocess.run(["xcodegen", "generate", "-q"], cwd=root / "ios", check=True)
     run("The iPhone's app" + ("" if root == ROOT else f" of {root}"), [
         "xcodebuild", "-project", "Denrei.xcodeproj", "-scheme", "Denrei", "-destination", f"platform=iOS Simulator,name={simulator}",
-        "-derivedDataPath", "build/dd-test", "-only-testing:DenreiTests/ScenarioTests", "test",
+        "-derivedDataPath", "build/dd-speed" if fast else "build/dd-test", "-only-testing:DenreiTests/ScenarioTests", "test",
+        *(["SWIFT_OPTIMIZATION_LEVEL=-O", "SWIFT_COMPILATION_MODE=wholemodule"] if fast else []),
     ], root / "ios", {"TEST_RUNNER_DENREI_SCENARIOS": str(source), "TEST_RUNNER_DENREI_SCENARIOS_OUT": str(out)}, private)
 
 
@@ -74,14 +76,14 @@ def play_android(source, out, private=False):
         {"DENREI_SCENARIOS": str(source), "DENREI_SCENARIOS_OUT": str(out)}, private)
 
 
-def players(args):
+def players(args, fast=False):
     """The two that are compared: the name of each, and what plays the scenarios in it."""
 
     def here(source, out, private=False):
-        play_ios(source, out, args.simulator, private)
+        play_ios(source, out, args.simulator, private, fast=fast)
 
     def there(source, out, private=False):
-        play_ios(source, out, args.simulator, private, args.against.resolve())
+        play_ios(source, out, args.simulator, private, args.against.resolve(), fast)
 
     return {"here": here, "there": there} if args.against else {"iPhone": here, "Android": play_android}
 
@@ -778,7 +780,7 @@ def compare(args):
 def speed(args):
     """How long both apps take for one long conversation: what they make of it, not to draw it."""
     with tempfile.TemporaryDirectory(prefix="denrei-scenarios-") as temp:
-        two = players(args)
+        two = players(args, fast=True)
         source, *outs = (Path(temp) / name for name in ("source", *two))
         for directory in (source, *outs):
             directory.mkdir()

@@ -8,7 +8,7 @@ Remote control for Claude Code and Codex from an iPhone or an Android phone: the
 
 | Path | What | Language |
 | --- | --- | --- |
-| `daemon/` | Cargo workspace: `denrei` (binary: daemon, CLI), `denrei-daemon`, `denrei-proto` (wire protocol), `denrei-rtc` (internet path), `denrei-device` (the device side, for the Android app), `denrei-app` (what an app makes of the Mac's messages; the Android app is on it, the iOS app has its own in Swift), `denrei-ios` (`denrei-rtc` and `denrei-app` as the one library the iOS app links). `vendor/` holds changed copies of str0m crates | Rust |
+| `daemon/` | Cargo workspace: `denrei` (binary: daemon, CLI), `denrei-daemon`, `denrei-proto` (wire protocol), `denrei-rtc` (internet path), `denrei-device` (the device side, for the Android app), `denrei-app` (what an app makes of the Mac's messages; both apps are on it), `denrei-ios` (`denrei-rtc` and `denrei-app` as the one library the iOS app links). `vendor/` holds changed copies of str0m crates | Rust |
 | `.claude-plugin/`, `.agents/plugins/` | Marketplaces with no plugin in them, for Macs that still have them configured. Keep both ([ADR-0025](docs/adr/0025-no-agent-plugins.md)) | JSON |
 | `mac/` | Denrei for Mac, the menu bar app that bundles and runs the daemon; `DenreiControl/` is its control socket package | Swift |
 | `ios/` | The iOS app and its extensions; `DenreiKit/` is the protocol package shared with them | Swift |

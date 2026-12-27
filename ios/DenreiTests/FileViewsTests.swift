@@ -117,11 +117,4 @@ struct FileViewsTests {
         #expect(page.asset(URL(string: "denrei-page://other/a.html")!) == nil)
         #expect(page.asset(URL(string: "https://mac/a.html")!) == nil)
     }
-
-    @Test func aReplyKeepsTheFilesItNames() {
-        let page = NamedFile(path: "/a.html", mime: "text/html", bytes: 1)
-        #expect(ReplyFiles(session: "claude:a", seq: 1, files: []) == nil)
-        #expect(ReplyFiles(session: "claude:a", seq: 1, files: [NamedFile(path: "/a.pdf", mime: "application/pdf", bytes: 1)]) == nil)
-        #expect(ReplyFiles(session: "claude:a", seq: 1, files: [page])?.files == [page])
-    }
 }

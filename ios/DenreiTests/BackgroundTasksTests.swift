@@ -43,11 +43,11 @@ struct BackgroundTasksTests {
         #expect(tasks.running.map(\.id) == ["b1", "m1", "a1"])
         // Stop All leaves the Mac's, and the subagent the turn waits for.
         #expect(tasks.stoppable.map(\.id) == ["b1"])
-        #expect(tasks.scheduled.map { tasks.together(with: $0) } == [1, 1, 0])
+        #expect(tasks.scheduled.map(\.together) == [1, 1, 0])
         let failed = try #require(tasks.finished.first)
         #expect(failed.elapsed(at: .now) == TurnActivity.elapsed(62))
         #expect(await tasks.read(failed) == .notKept)
-        #expect(await tasks.read(tasks.running[0]) == .output(SessionTaskOutput(text: "ready", state: .done)))
+        #expect(await tasks.read(tasks.running[0]) == .output(TaskOutput(text: "ready", truncated: false, binary: false, state: .done)))
         // What goes wrong is said, and nothing stays marked as ending.
         #expect(await tasks.stop(tasks.running[0]) != nil)
         #expect(await tasks.stop(tasks.running[1]) == nil)
@@ -81,7 +81,7 @@ struct BackgroundTasksTests {
 
     /// A subagent's page is read on from what may still change, and shows its calls together.
     @Test func aSubagentsLogIsReadOn() async throws {
-        var asked: [SubagentLog.Asked] = []
+        var asked: [DenreiKit.SubagentLog.Asked] = []
         let call = #"{"id":"2","kind":"tool","name":"Grep","summary":"Grep x","input":{"pattern":"x"}"#
         let (host, model) = try host(session) { op in
             guard case let .taskLog(_, "a1", page) = op else { return #"{"t":"result","ok":false,"code":"unavailable","message":"x"}"# }
@@ -96,22 +96,22 @@ struct BackgroundTasksTests {
             }
         }
         let tasks = BackgroundTasks(host: host, session: model)
-        let subagent = SessionTask(id: "a1", kind: .subagent, state: .running)
-        #expect(await tasks.readLog(subagent) == .read(.running))
-        #expect(await tasks.readLog(subagent) == .read(.done))
-        #expect(await tasks.readLog(subagent, .earlier) == .read(.done))
+        let subagent = try #require(tasks.tasks.first { $0.id == "a1" })
+        #expect(await tasks.readLog(subagent) == .logged(.running))
+        #expect(await tasks.readLog(subagent) == .logged(.done))
+        #expect(await tasks.readLog(subagent, .earlier) == .logged(.done))
         #expect(asked == [.latest(after: nil), .latest(after: "1"), .before("1")])
-        let parts = try #require(tasks.logs["a1"]).parts
+        let parts = try #require(tasks.logs["a1"]).entries
         #expect(parts.map(\.id) == ["0", "1", "tools-2", "4"])
-        guard case .prompt(_, "Find x") = parts[0], case .entry(.tools(let calls)) = parts[2],
+        guard case .item(let told) = parts[0], case .user("Find x", _, _) = told.kind, case .tools(let calls) = parts[2],
               case .tool(let grep) = calls[0].kind, case .tool(let read) = calls[1].kind,
-              case .entry(.item(let first)) = parts[1], case .assistant(_, false) = first.kind,
-              case .entry(.item(let last)) = parts[3], case .assistant("Found.", true) = last.kind
+              case .item(let first) = parts[1], case .assistant(_, false) = first.kind,
+              case .item(let last) = parts[3], case .assistant("Found.", true) = last.kind
         else { Issue.record("not as shown"); return }
         // Over without a word on how it went: it isn't shown as running.
         #expect(grep.untold && !read.untold && read.ok == true)
         // One the Mac can't read: its page shows its output.
-        #expect(await tasks.readLog(SessionTask(id: "a2", kind: .subagent, state: .done)) == .none)
+        #expect(await tasks.readLog(try #require(tasks.tasks.first { $0.id == "b1" })) == .notKept)
         #expect(!tasks.logsUnsupported)
     }
 
@@ -119,7 +119,7 @@ struct BackgroundTasksTests {
         let (host, model) = try host(session) { _ in #"{"t":"result","ok":false,"code":"unsupported","message":"x"}"# }
         let tasks = BackgroundTasks(host: host, session: model)
         await tasks.load()
-        #expect(tasks.unsupported && tasks.tasks.map(\.name) == ["Serve", "Go on", SessionTask(id: "", kind: .subagent, state: .running, agentType: "Explore").kindText])
+        #expect(tasks.unsupported && tasks.tasks.map(\.name) == ["Serve", "Go on", String(localized: "Subagent (\("Explore"))")])
         #expect(tasks.tasks.allSatisfy { !$0.canStop && $0.cancel == nil })
     }
 

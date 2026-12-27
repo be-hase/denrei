@@ -7,43 +7,41 @@ import Testing
 /// A session's side chat, as the Mac's events and this device's questions make it.
 @MainActor
 struct SideChatTests {
-    private func update(_ side: String, _ id: String, _ state: String, _ more: String = "") throws -> SideUpdate {
-        let json = #"{"side":"\#(side)","command_id":"\#(id)","state":"\#(state)"\#(more)}"#
-        return try JSONDecoder().decode(SideUpdate.self, from: Data(json.utf8))
-    }
+    private static let summary = #"{"id":"claude:a","agent":"claude","cwd":"/w","surface":"launched","rc":true,"status":"active","turn":"idle","launch":{"id":"k"}}"#
 
-    private func partial(_ id: String, _ text: String) throws -> SidePartial {
-        try JSONDecoder().decode(
-            SidePartial.self, from: Data(#"{"s":"claude:a","side":"s1","command_id":"\#(id)","text":"\#(text)"}"#.utf8))
+    private func side() throws -> SideChat { try SessionModel.told(Self.summary).side }
+
+    private func update(_ side: String, _ id: String, _ state: String, _ more: String = "") -> String {
+        #""kind":"side.updated","side":"\#(side)","command_id":"\#(id)","state":"\#(state)"\#(more)"#
     }
 
     @Test func aQuestionAskedHereIsAnswered() throws {
-        let side = SideChat()
+        let side = try side()
         side.shown = true
-        let asked = side.begin("Why?")
+        let asked = try #require(side.begin("Why?"))
         #expect(side.asking?.id == asked.id && side.exchanges.map(\.state) == [.sending])
-        try side.apply(update(asked.side, asked.id, "asking", #","question":"Why?""#), live: true)
-        try side.apply(partial(asked.id, "Because"))
+        side.apply(update(asked.side, asked.id, "asking", #","question":"Why?""#), live: true)
+        side.applyPartial(asked.id, "Because")
         #expect(side.exchanges.map(\.state) == [.asking("Because")])
-        try side.apply(update(asked.side, asked.id, "answered", #","answer":"Because.""#), live: true)
+        side.apply(update(asked.side, asked.id, "answered", #","answer":"Because.""#), live: true)
         // A part that comes late changes nothing.
-        try side.apply(partial(asked.id, "Becau"))
+        side.applyPartial(asked.id, "Becau")
         #expect(side.exchanges.map(\.state) == [.answered("Because.")])
         #expect(side.asking == nil && !side.unread)
         // The next goes on in it.
-        #expect(side.begin("And?").side == asked.side)
+        #expect(side.begin("And?")?.side == asked.side)
     }
 
     @Test func aQuestionWhoseResultWasLostGoesOnIfTheMacHasIt() throws {
-        let side = SideChat()
-        let asked = side.begin("Why?")
+        let side = try side()
+        let asked = try #require(side.begin("Why?"))
         side.failed(asked.id, "The connection was lost.")
-        #expect(side.exchanges.map(\.state) == [.failed("The connection was lost.")])
+        #expect(side.exchanges.map(\.state) == [.failed(.plain("The connection was lost."))])
         // Connected again: the replay has it, and the answer that came meanwhile.
-        try side.apply(update(asked.side, asked.id, "asking", #","question":"Why?""#), live: false)
+        side.apply(update(asked.side, asked.id, "asking", #","question":"Why?""#), live: false)
         #expect(side.asking?.id == asked.id)
         side.failed(asked.id, "late")
-        try side.apply(update(asked.side, asked.id, "answered", #","answer":"So.""#), live: false)
+        side.apply(update(asked.side, asked.id, "answered", #","answer":"So.""#), live: false)
         #expect(side.exchanges.map(\.state) == [.answered("So.")])
         #expect(side.unread, "it came while the sheet was closed")
         side.shown = true
@@ -53,40 +51,40 @@ struct SideChatTests {
     /// The chat goes to what was asked here, also when the Mac has it before it was shown; not to
     /// another device's question.
     @Test func whatIsAskedHereIsCounted() throws {
-        let side = SideChat()
-        let asked = side.begin("Why?")
-        try side.apply(update(asked.side, asked.id, "asking", #","question":"Why?""#), live: true)
+        let side = try side()
+        let asked = try #require(side.begin("Why?"))
+        side.apply(update(asked.side, asked.id, "asking", #","question":"Why?""#), live: true)
         #expect(side.asked == 1)
-        try side.apply(update(asked.side, "c9", "asking", #","question":"Else?""#), live: true)
+        side.apply(update(asked.side, "c9", "asking", #","question":"Else?""#), live: true)
         #expect(side.asked == 1)
     }
 
     @Test func theLatestSideChatShowsWhicheverDeviceBeganIt() throws {
-        let side = SideChat()
-        try side.apply(update("s1", "c1", "asking", #","question":"One?""#), live: false)
-        try side.apply(update("s1", "c1", "answered", #","answer":"1""#), live: false)
+        let side = try side()
+        side.apply(update("s1", "c1", "asking", #","question":"One?""#), live: false)
+        side.apply(update("s1", "c1", "answered", #","answer":"1""#), live: false)
         #expect(!side.unread, "history isn't news")
-        try side.apply(update("s2", "c2", "asking", #","question":"Two?""#), live: true)
+        side.apply(update("s2", "c2", "asking", #","question":"Two?""#), live: true)
         #expect(side.exchanges.map(\.question) == ["Two?"])
         // While this device shows one, another device's doesn't take its place.
         side.shown = true
-        try side.apply(update("s3", "c3", "asking", #","question":"Three?""#), live: true)
+        side.apply(update("s3", "c3", "asking", #","question":"Three?""#), live: true)
         #expect(side.exchanges.map(\.question) == ["Two?"])
-        try side.apply(update("s2", "c4", "cleared"), live: true)
+        side.apply(update("s2", "c4", "cleared"), live: true)
         #expect(side.exchanges.isEmpty)
     }
 
     @Test func whatAnswersInAnotherSideChatStaysUnreadUntilThatOneIsShown() throws {
-        let side = SideChat()
+        let side = try side()
         for (chat, id) in [("s1", "c1"), ("s2", "c2")] {
-            try side.apply(update(chat, id, "asking", #","question":"In \#(chat)?""#), live: true)
+            side.apply(update(chat, id, "asking", #","question":"In \#(chat)?""#), live: true)
         }
         side.shown = true
         #expect(side.exchanges.map(\.question) == ["In s2?"])
         // The one shown is seen; the other isn't, though the sheet is open.
-        try side.apply(update("s2", "c2", "answered", #","answer":"2""#), live: true)
+        side.apply(update("s2", "c2", "answered", #","answer":"2""#), live: true)
         #expect(!side.unread)
-        try side.apply(update("s1", "c1", "answered", #","answer":"1""#), live: true)
+        side.apply(update("s1", "c1", "answered", #","answer":"1""#), live: true)
         #expect(side.unread)
         side.shown = false
         side.shown = true
@@ -103,44 +101,44 @@ struct SideChatTests {
     }
 
     @Test func whatIsAskedInAnOlderOneMakesItTheLatest() throws {
-        let side = SideChat()
+        let side = try side()
         for (chat, id) in [("s1", "c1"), ("s2", "c2")] {
-            try side.apply(update(chat, id, "asking", #","question":"In \#(chat)?""#), live: true)
+            side.apply(update(chat, id, "asking", #","question":"In \#(chat)?""#), live: true)
         }
-        try side.apply(update("s1", "c1", "answered", #","answer":"1""#), live: true)
+        side.apply(update("s1", "c1", "answered", #","answer":"1""#), live: true)
         side.openUnread()
         side.shown = true
-        #expect(side.begin("More?").side == "s1")
+        #expect(side.begin("More?")?.side == "s1")
         side.shown = false
         #expect(side.exchanges.map(\.question) == ["In s1?", "More?"])
     }
 
     @Test func anAnswerThatCameWhileAwayToAQuestionOnItsWayIsNews() throws {
-        let side = SideChat()
+        let side = try side()
         // Another device's question, known to be on its way as the connection is lost.
-        try side.apply(update("s1", "c1", "asking", #","question":"One?""#), live: true)
-        side.catchingUp()
-        try side.apply(update("s1", "c1", "answered", #","answer":"1""#), live: false)
+        side.apply(update("s1", "c1", "asking", #","question":"One?""#), live: true)
+        side.session.welcomed(Self.summary)
+        side.apply(update("s1", "c1", "answered", #","answer":"1""#), live: false)
         #expect(side.unread)
         side.shown = true
         side.shown = false
         // One both asked and answered meanwhile isn't: nothing here waited for it.
-        side.catchingUp()
-        try side.apply(update("s1", "c2", "asking", #","question":"Two?""#), live: false)
-        try side.apply(update("s1", "c2", "answered", #","answer":"2""#), live: false)
+        side.session.welcomed(Self.summary)
+        side.apply(update("s1", "c2", "asking", #","question":"Two?""#), live: false)
+        side.apply(update("s1", "c2", "answered", #","answer":"2""#), live: false)
         #expect(!side.unread)
     }
 
     @Test func aClearedOneIsPast() throws {
-        let side = SideChat()
+        let side = try side()
         #expect(side.clear() == nil)
-        let asked = side.begin("Why?")
+        let asked = try #require(side.begin("Why?"))
         #expect(side.clear() == asked.side)
-        side.cleared(asked.side)
-        try side.apply(update(asked.side, asked.id, "asking", #","question":"Why?""#), live: true)
-        try side.apply(update(asked.side, asked.id, "answered", #","answer":"So.""#), live: true)
+        side.forget(asked.side)
+        side.apply(update(asked.side, asked.id, "asking", #","question":"Why?""#), live: true)
+        side.apply(update(asked.side, asked.id, "answered", #","answer":"So.""#), live: true)
         #expect(side.exchanges.isEmpty && !side.unread)
-        #expect(side.begin("Again?").side != asked.side)
+        #expect(side.begin("Again?")?.side != asked.side)
     }
 
     private func session(_ hosts: FakeHosts) throws -> SessionModel {
@@ -155,17 +153,17 @@ struct SideChatTests {
     @Test func itStaysUntilTheMacHasClearedIt() async throws {
         let hosts = FakeHosts()
         let session = try session(hosts), host = hosts.connection, side = session.side
-        try side.apply(update("s1", "c1", "asking", #","question":"One?""#), live: true)
-        try side.apply(update("s1", "c1", "answered", #","answer":"1""#), live: true)
+        side.apply(update("s1", "c1", "asking", #","question":"One?""#), live: true)
+        side.apply(update("s1", "c1", "answered", #","answer":"1""#), live: true)
         // Not connected: nothing is sent.
         await #expect(throws: ConnectionError.self) { try await host.clearSideChat(of: session) }
         #expect(side.exchanges.map(\.question) == ["One?"] && side.clearing == nil)
         // The next question still goes on in it.
         #expect(side.clear() == "s1")
         // What is asked while it is being cleared isn't lost with it.
-        let next = side.begin("Two?")
+        let next = try #require(side.begin("Two?"))
         #expect(next.side != "s1")
-        side.cleared("s1")
+        side.forget("s1")
         #expect(side.exchanges.map(\.question) == ["Two?"])
         // The Mac has it.
         var sent: [Command.Op] = []
@@ -177,9 +175,9 @@ struct SideChatTests {
         #expect(side.exchanges.isEmpty && sent.count == 1)
         guard case .sideClear("claude:a", next.side)? = sent.first else { Issue.record("not a side.clear"); return }
         // Its answer was lost, but its log told that it is cleared: that is no failure.
-        let last = side.begin("Three?")
+        let last = try #require(side.begin("Three?"))
         #expect(side.clear() == last.side)
-        try side.apply(update(last.side, "c9", "cleared"), live: true)
+        side.apply(update(last.side, "c9", "cleared"), live: true)
         #expect(!side.notCleared(last.side) && side.exchanges.isEmpty)
     }
 
@@ -189,34 +187,50 @@ struct SideChatTests {
         let hosts = FakeHosts()
         let session = try session(hosts), host = hosts.connection, side = session.side
         host.demoAnswer = { _ in try? JSONDecoder().decode(CommandResult.self, from: Data(#"{"t":"result","ok":true}"#.utf8)) }
-        try side.apply(update("s1", "c1", "asking", #","question":"One?""#), live: true)
+        side.apply(update("s1", "c1", "asking", #","question":"One?""#), live: true)
         host.askOrKeep("Which file?", beside: session)
         #expect(side.draft == "Which file?")
         side.draft = "And why? "
         host.askOrKeep("Which file?", beside: session)
         #expect(side.draft == "And why?\n\nWhich file?" && side.exchanges.count == 1)
         // With nothing on its way it is asked, and what is written stays.
-        try side.apply(update("s1", "c1", "answered", #","answer":"1""#), live: true)
+        side.apply(update("s1", "c1", "answered", #","answer":"1""#), live: true)
         host.askOrKeep("Which line?", beside: session)
         #expect(side.exchanges.map(\.question) == ["One?", "Which line?"] && side.draft == "And why?\n\nWhich file?")
     }
 
     @Test func oneThatFailedOrWasStoppedCanBeAskedAgain() throws {
-        let side = SideChat()
-        try side.apply(update("s1", "c1", "asking", #","question":"One?""#), live: true)
+        let side = try side()
+        side.apply(update("s1", "c1", "asking", #","question":"One?""#), live: true)
         side.remove("c1")
         #expect(side.exchanges.count == 1, "it is still on its way")
-        try side.apply(update("s1", "c1", "failed", #","reason":"it didn't finish in time","detail":{"code":"command_slow"}"#), live: true)
-        #expect(side.exchanges.map(\.state) == [.failed(MacText("", detail: .object(["code": .string("command_slow")])).userText)])
+        side.apply(update("s1", "c1", "failed", #","reason":"it didn't finish in time","detail":{"code":"command_slow"}"#), live: true)
+        #expect(side.exchanges.map { if case .failed(let why) = $0.state { why.text } else { "" } }
+            == [MacText("", detail: .object(["code": .string("command_slow")])).userText])
         side.remove("c1")
         #expect(side.exchanges.isEmpty)
-        try side.apply(update("s1", "c2", "asking", #","question":"Two?""#), live: true)
-        try side.apply(update("s1", "c2", "cancelled"), live: true)
+        side.apply(update("s1", "c2", "asking", #","question":"Two?""#), live: true)
+        side.apply(update("s1", "c2", "cancelled"), live: true)
         #expect(side.exchanges.map(\.state) == [.stopped])
     }
 
     @Test func anAnswerIsQuoted() {
         #expect(SideChat.quote("One.\n\nTwo.\n") == "> One.\n>\n> Two.\n\n")
         #expect(SideChat.quote("One.\r\nTwo.") == "> One.\n> Two.\n\n")
+    }
+}
+
+@MainActor
+extension SideChat {
+    /// The next event of its session.
+    fileprivate func apply(_ fields: String, live: Bool) {
+        let seq = session.lastSeq + 1
+        session.apply(#"{"t":"event","s":"\#(session.id)","seq":\#(seq),"at":\#(seq),\#(fields)}"#, live: live)
+    }
+
+    /// The answer to `id` so far.
+    fileprivate func applyPartial(_ id: String, _ text: String) {
+        let side = exchanges.last { $0.id == id }?.side ?? ""
+        session.apply(#"{"t":"side.partial","s":"\#(session.id)","side":"\#(side)","command_id":"\#(id)","text":"\#(text)"}"#, live: true)
     }
 }

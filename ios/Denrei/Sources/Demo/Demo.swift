@@ -113,7 +113,7 @@ enum Demo: String {
         case .thinking:
             guard let session = studio.sessions["claude:api"] else { return }
             let text = say("Also add a test for an empty request body.", "空のリクエストボディのテストも追加して。")
-            let queued = session.promptAttempt(text: text, attachments: [])
+            guard let queued = session.promptAttempt(text: text, attachments: []) else { return }
             session.promptHanded(queued)
             studio.demo([
                 json(["t": "event", "s": "claude:api", "seq": 500, "at": now - 20_000, "kind": "tool.finished",
@@ -127,7 +127,7 @@ enum Demo: String {
             guard let session = studio.sessions["claude:docs"] else { return }
             let text = say("Also add an example for each endpoint, with the request and the response.",
                            "各エンドポイントに、リクエストとレスポンスの例も追加して。")
-            let refused = session.promptAttempt(text: text, attachments: [])
+            guard let refused = session.promptAttempt(text: text, attachments: []) else { return }
             session.promptHanded(refused)
             session.promptSettled(refused)
             studio.demo([
@@ -156,7 +156,7 @@ enum Demo: String {
                                       "記事のフロントマターから `feed.xml` を作るようにしました。")]),
             ])
         case .resume:
-            studio.unansweredLaunch = UnansweredLaunch(request: LaunchRequest(
+            studio.launching.keep(unanswered: LaunchRequest(
                 agent: .codex, candidate: LaunchCandidate(name: "api-server", path: "/Users/me/src/api-server", lastUsed: 0, git: true),
                 worktree: false, prompt: say("Now the tests.", "次はテストをお願い。"),
                 resume: "first-5", resumeTitle: say("Upgrade the router to v7", "ルーターをv7に上げる")))
@@ -188,7 +188,7 @@ enum Demo: String {
             // from here that waits for the conversation to be closed there.
             guard let session = studio.sessions[shop] else { return }
             let text = say("Then add a test for an expired coupon.", "期限切れのクーポンのテストも追加して。")
-            let queued = session.promptAttempt(text: text, attachments: [])
+            guard let queued = session.promptAttempt(text: text, attachments: []) else { return }
             session.promptHanded(queued)
             let left = "claude:5f0c93be-report"
             let more = [

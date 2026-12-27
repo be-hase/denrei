@@ -3,7 +3,7 @@ import SwiftUI
 
 /// The open approval, pinned above the composer.
 struct ApprovalCard: View {
-    let approval: Event.ApprovalRequest
+    let approval: ApprovalRequest
     let agent: Agent
     /// The session's project directory, to point out a request that runs elsewhere.
     var projectDir: String?
@@ -131,9 +131,10 @@ struct ApprovalCard: View {
                     }
                 }
                 if agent == .claude, approval.options.contains(.allowSession) {
-                    SessionRulesText(rules: approval.sessionRules, partial: approval.sessionRulesPartial)
+                    SessionRulesText(lines: approval.sessionRules.map(\.text), known: approval.sessionRulesKnown,
+                                     partial: approval.sessionRulesPartial)
                 }
-                if !approval.exactNumbers {
+                if !approval.exact {
                     Text(atMac
                          ? "A number in this request can't be shown exactly as the Mac sent it. Answer it at the Mac, or deny it."
                          : "A number in this request can't be shown exactly as the Mac sent it, so it can only be denied.")
@@ -207,14 +208,13 @@ struct ApprovalCard: View {
                     // Untinted, the bordered fill doesn't show on the card.
                     .tint(.accentColor)
                     // Not next to a rule that can't be shown exactly (masked).
-                    .disabled(!SessionRules.allKnown(approval.sessionRules) || approval.sessionRulesPartial
-                              || !approval.exactNumbers)
+                    .disabled(!approval.sessionExact || !approval.exact)
             }
             if approval.options.contains(.allow) {
                 Button("Allow") { send(.allow, nil) }
                     .buttonStyle(.borderedProminent)
                     .buttonBorderShape(.capsule)
-                    .disabled(!approval.exactNumbers)
+                    .disabled(!approval.exact)
             }
         }
     }
@@ -254,18 +254,19 @@ private struct Capped<Content: View>: View {
 
 /// What Allow for this session grants besides this request (Claude's suggested rules).
 struct SessionRulesText: View {
-    let rules: JSONValue?
+    let lines: [String]
+    /// All of them are known exactly.
+    let known: Bool
     /// Masking changed them: not all of what they grant is shown.
     var partial = false
 
     var body: some View {
-        let lines = SessionRules.lines(rules)
         Group {
             if partial {
                 Text("Allow for this session would also add rules that masking changed, so they can't be shown in full here: \(lines.joined(separator: "; ")). Only this request can be allowed.")
             } else if lines.isEmpty {
                 Text("Allow for this session adds no rule here: it allows this request only.")
-            } else if !SessionRules.allKnown(rules) {
+            } else if !known {
                 Text("Allow for this session would also change rules that can't be shown in full here: \(lines.joined(separator: "; ")). Only this request can be allowed.")
             } else {
                 Text("Allow for this session also applies, until the session ends: \(lines.joined(separator: "; "))")

@@ -13,30 +13,24 @@ extension Agent {
 
 /// Starts an agent on the Mac in one of its recent directories (docs/spec/07-ios-app.md#new-session).
 struct NewSessionView: View {
-    let host: HostConnection
+    let form: NewSessionForm
     /// With the id of the launch once the Mac took it.
     let launched: (String) -> Void
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    @State private var form: NewSessionForm
     @State private var voice = VoiceInput()
     @Environment(\.scenePhase) private var scenePhase
     @Environment(AppLock.self) private var lock
     @Environment(\.dynamicTypeSize) private var typeSize
     /// What the alert shows: the kept refusal or a send error, one at a time.
-    @State private var shownAlert: NewSessionForm.Alert?
+    @State private var shownAlert: String?
 
-    init(host: HostConnection, launched: @escaping (String) -> Void) {
-        self.host = host
-        self.launched = launched
-        _form = State(initialValue: NewSessionForm(host: host))
-    }
-
+    private var host: HostConnection { form.host }
     private var agent: Agent { form.agent }
-    private var conversation: ConversationChoice { form.conversation }
     private var locked: Bool { form.locked }
 
     var body: some View {
+        @Bindable var form = form
         NavigationStack {
             Form {
                 Section {
@@ -51,10 +45,10 @@ struct NewSessionView: View {
                 if form.showsHistory {
                     Section {
                         NavigationLink {
-                            ConversationPicker(choice: conversation, open: { conversation in
+                            ConversationPicker(form: form, open: { conversation in
                                 let session = "\(agent.rawValue):\(conversation)"
                                 // It is in the list already: there, in place of this form.
-                                guard host.sessions[session].map({ $0.summary.section != .ended }) == true else { return nil }
+                                guard host.sessions[session].map({ $0.section != .ended }) == true else { return nil }
                                 return {
                                     dismiss()
                                     model.open(host: host.id, session: session)
@@ -64,16 +58,16 @@ struct NewSessionView: View {
                             }
                         } label: {
                             LabeledContent("Conversation") {
-                                Text(conversation.picked?.name ?? String(localized: "New Conversation"))
+                                Text(form.picked?.name ?? String(localized: "New Conversation"))
                                     .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
                             }
                         }
                         // In the form itself, not under it: nothing is sent to the agent.
-                        if let mac = conversation.picked?.mac, mac.opens {
-                            ReadNote(mac: mac, written: form.written)
+                        if let mac = form.picked?.mac, mac.opens {
+                            ReadNote(mac: mac, written: form.hasWritten)
                         }
                     } footer: {
-                        if let mac = conversation.picked?.mac, mac.hold != nil, !mac.opens {
+                        if let mac = form.picked?.mac, mac.hold != nil, !mac.opens {
                             Text(mac.state == .idle
                                  ? "It's open at the Mac. Launch closes it in the terminal there. Anything typed there but not sent is lost."
                                  : "It's working at the Mac. Launch asks whether to wait for that.")
@@ -81,7 +75,7 @@ struct NewSessionView: View {
                     }
                     .disabled(locked)
                 }
-                if form.selected?.git == true, conversation.picked == nil {
+                if form.selected?.git == true, form.picked == nil {
                     Section {
                         Toggle("Worktree", isOn: $form.worktree)
                     } footer: {
@@ -94,10 +88,10 @@ struct NewSessionView: View {
                         LaunchSettingsFields(draft: $form.draft)
                     } label: {
                         // Not "Settings": that is the app's own.
-                        if form.draft.modes.isEmpty {
-                            LabeledContent("Model and Effort", value: form.draft.summary)
+                        if form.draft.shown.hasModes {
+                            LabeledContent("Model and Permissions", value: form.draft.shown.summary)
                         } else {
-                            LabeledContent("Model and Permissions", value: form.draft.summary)
+                            LabeledContent("Model and Effort", value: form.draft.shown.summary)
                         }
                     }
                 }
@@ -191,7 +185,6 @@ struct NewSessionView: View {
             if state == .online { form.connected() }
         }
         .onChange(of: SettledShown(settled: host.settledLaunch, openable: form.settledOpenable), initial: true) { _, _ in
-            // The form as the lock left it first, whichever comes first.
             begin()
             form.showSettled()
         }
@@ -211,11 +204,10 @@ struct NewSessionView: View {
         }
         // What it runs with when nothing is chosen, wherever and in the directory picked.
         .task(id: ModelsFor(agent: agent, online: host.state == .online)) { await host.loadDefaults(agent) }
-        .task(id: VocabularyFor(path: form.directory?.path, online: host.state == .online)) {
-            guard let path = form.directory?.path else { return }
+        .task(id: VocabularyFor(path: form.selected?.path, online: host.state == .online)) {
+            guard let path = form.selected?.path else { return }
             await host.loadDefaults(agent, path: path)
         }
-        .onChange(of: host.models) { _, catalogs in form.use(catalogs) }
         .onChange(of: voice.leftover) { _, _ in
             // Cut short: what was heard, to look at.
             if let heard = voice.takeLeftover() { form.prompt = form.prompt.appending(dictation: heard) }
@@ -232,7 +224,7 @@ struct NewSessionView: View {
         .onChange(of: lock.locked) { _, locked in
             if locked { quiet() }
         }
-        .task(id: HistoryFor(agent: agent, path: form.directory?.path,
+        .task(id: HistoryFor(agent: agent, path: form.selected?.path,
                              online: host.state == .online, resumes: host.resumeAgents.contains(agent))) {
             await form.loadHistory(more: false)
         }
@@ -244,9 +236,9 @@ struct NewSessionView: View {
         ), presenting: shownAlert) { _ in
             Button("OK") {}
         } message: { shown in
-            Text(shown.text)
+            Text(shown)
         }
-        .onChange(of: form.alerted, initial: true) { _, next in
+        .onChange(of: form.error, initial: true) { _, next in
             if shownAlert == nil { shownAlert = next }
         }
     }
@@ -256,7 +248,6 @@ struct NewSessionView: View {
             dismiss()
             launched(id)
         }
-        form.takeDraft()
     }
 
     @ViewBuilder
@@ -282,7 +273,7 @@ struct NewSessionView: View {
                     Text(loadError).foregroundStyle(.secondary)
                     Button("Try Again") { form.reload() }
                 }
-            } else if form.cursor != nil {
+            } else if form.more {
                 Button("Load More") { Task { await form.load(more: true) } }
             } else if form.candidates.isEmpty {
                 Text(form.query.isEmpty
@@ -319,9 +310,9 @@ struct NewSessionView: View {
     /// tell comes next.
     private func acknowledge() {
         guard let shown = shownAlert else { return }
-        form.acknowledge(shown)
+        if form.error == shown { form.acknowledge() }
         shownAlert = nil
-        if let next = form.alerted { Task { shownAlert = next } }
+        if let next = form.error { Task { shownAlert = next } }
     }
 
     private struct ModelsFor: Equatable {
@@ -414,7 +405,7 @@ struct LaunchView: View {
                                    covered: error != nil || confirming),
                   initial: true) { _, shown in
             // Seen only once it shows: not behind the lock screen, a system overlay or an alert.
-            if shown.state == .failed, !shown.locked, shown.active, !shown.covered { host.sawFailure(launchID) }
+            if shown.state == .failed, !shown.locked, shown.active, !shown.covered { host.launching.sawFailure(launchID) }
         }
         // Here, so it stays if the launch binds while it is shown: End by launch id then ends
         // its session.
@@ -447,8 +438,8 @@ struct LaunchView: View {
                     }
                 }
             } actions: {
-                if host.failedRequest(launch.id) != nil {
-                    Button("Change the Request") { host.change(failed: launch.id) }
+                if host.launching.changeable.contains(launch.id) {
+                    Button("Change the Request") { host.launching.change(failed: launch.id) }
                 }
                 // The Mac said it couldn't stop what this launch started: End tries again,
                 // until the Mac says a stop worked.
@@ -489,7 +480,7 @@ struct LaunchView: View {
         ending = true
         defer { ending = false }
         do {
-            try await host.end(launch: launchID)
+            try await host.send(.sessionEnd(.launch(launchID)))
         } catch {
             self.error = LaunchRefusal.text(error, for: .end)
         }
@@ -518,123 +509,18 @@ struct EndSessionsView: View {
     /// Those of `batch` not sent yet.
     @State private var pendingEnds = Set<String>()
 
-    private struct Batch: Equatable {
+    private struct Batch {
         let id = UUID()
-        var items: [Item]
+        var items: [EndItem]
         /// `AppLock.departures` when confirmed.
         var departures: Int
     }
 
     private var ending: Bool { batch != nil }
 
-    /// What can be ended: by its launch, or by session for one whose launch this device
-    /// doesn't know. By its launch, so an End that arrives after another device ended and
-    /// resumed the conversation ends nothing of the new launch.
-    struct Item: Identifiable, Hashable {
-        enum Target: Hashable {
-            case launch(String)
-            case session(String)
-        }
-        var target: Target
-        var title: String
-        var agent: Agent
-        var path: String
-        /// Its conversation goes on at the Mac (`SessionModel.staysAtMac`).
-        var staysAtMac = false
-        /// Instructions wait in it, and something is scheduled in it that ending it stops.
-        var queued = false
-        var scheduled = false
-        /// Something is lost by ending it (`SessionModel.endAsks`), or it is still starting.
-        var asks = true
-        /// The agent, the directory, and what else is to know.
-        var detail = ""
-        var id: Target { target }
-    }
-
-    static func items(_ host: HostConnection) -> [Item] {
-        var items: [(item: Item, note: Note?)] = []
-        for launch in host.launches.values where launch.active {
-            let session = launch.session.flatMap { host.sessions[$0] }
-            // Its session is another launch's now, or has ended: there is nothing of it to end.
-            if let session, session.summary.launchID.map({ $0 != launch.id }) == true || !session.endable(in: host) { continue }
-            let path = session?.summary.cwd ?? launch.path
-            items.append((
-                Item(target: .launch(launch.id), title: session?.title ?? URL(fileURLWithPath: path).lastPathComponent,
-                     agent: launch.agent, path: path, staysAtMac: session?.staysAtMac(in: host) ?? false,
-                     queued: (session?.summary.queue ?? 0) > 0, scheduled: session?.endsSchedule ?? false,
-                     asks: session?.endAsks(in: host) ?? true),
-                launch.state == .starting ? .starting : session?.openAtMac == true ? .openAtMac : nil))
-        }
-        // Sessions End is still offered for (a launch this device doesn't know, or one whose
-        // stop failed).
-        let covered = Set(items.map(\.item.target))
-        for s in host.sessions.values where s.endable(in: host) {
-            guard case .sessionEnd(let end) = host.endCommand(session: s.id) else { continue }
-            let target: Item.Target = switch end {
-            case .launch(let id): .launch(id)
-            case .session(let id): .session(id)
-            }
-            if covered.contains(target) { continue }
-            items.append((
-                Item(target: target, title: s.title, agent: s.summary.agent, path: s.summary.cwd, staysAtMac: s.staysAtMac(in: host),
-                     queued: s.summary.queue > 0, scheduled: s.endsSchedule,
-                     asks: s.endAsks(in: host)),
-                s.stopFailed(in: host) ? .stopFailed : s.openAtMac ? .openAtMac : nil))
-        }
-        let whats = whats(items.map(\.item))
-        return items.map { item, note in
-            var item = item
-            let what = whats[item.target] ?? item.path
-            item.detail = switch note {
-            case nil: what
-            case .starting: String(localized: "\(what) · starting")
-            case .stopFailed: String(localized: "\(what) · couldn't be stopped")
-            case .openAtMac: what + " · " + String(localized: "Open at the Mac")
-            }
-            return item
-        }
-        .sorted {
-            let order = $0.title.localizedStandardCompare($1.title)
-            return order == .orderedSame ? $0.detail < $1.detail : order == .orderedAscending
-        }
-    }
-
-    private enum Note { case starting, stopFailed, openAtMac }
-
-    /// The agent and the directory of each. Sessions of one name in worktrees of one repository are
-    /// told apart by the worktrees' own names.
-    static func whats(_ items: [Item]) -> [Item.Target: String] {
-        let places = places(items.map { SessionModel.home(of: $0.path).path })
-        return items.reduce(into: [:]) { whats, item in
-            let home = SessionModel.home(of: item.path)
-            var parts = [item.agent.displayName, places[home.path] ?? home.path]
-            if home.worktree { parts.append(String(localized: "Worktree")) }
-            let twin = items.contains {
-                $0.target != item.target && $0.title == item.title && $0.agent == item.agent
-                    && $0.path != item.path && SessionModel.home(of: $0.path).path == home.path
-            }
-            if twin, let name = SessionModel.worktreeName(of: item.path) { parts.append(name) }
-            whats[item.target] = parts.joined(separator: " · ")
-        }
-    }
-
-    /// How each of `paths` is named in the list: its directory's name, with as many of the
-    /// directories above it as tell it from the others.
-    static func places(_ paths: [String]) -> [String: String] {
-        let parts = Dictionary(Set(paths).map { ($0, $0.split(separator: "/")) }, uniquingKeysWith: { a, _ in a })
-        return parts.reduce(into: [:]) { names, entry in
-            let (path, mine) = entry
-            var count = 1
-            while count < mine.count, parts.contains(where: { $0.key != path && $0.value.suffix(count) == mine.suffix(count) }) {
-                count += 1
-            }
-            names[path] = count >= mine.count ? SessionHeader.short(path) : mine.suffix(count).joined(separator: "/")
-        }
-    }
-
     var body: some View {
         NavigationStack {
-            let items = Self.items(host)
+            let items = host.ends
             List(selection: $selection) {
                 ForEach(items) { item in
                     VStack(alignment: .leading, spacing: 2) {
@@ -642,7 +528,7 @@ struct EndSessionsView: View {
                         Text(item.detail).font(.caption).foregroundStyle(.secondary)
                     }
                     .accessibilityElement(children: .combine)
-                    .tag(Self.key(item.target))
+                    .tag(item.id)
                 }
                 if items.isEmpty {
                     Text("There is no session to end.").foregroundStyle(.secondary)
@@ -654,9 +540,9 @@ struct EndSessionsView: View {
                 }
             }
             .environment(\.editMode, .constant(.active))
-            .onChange(of: items.map(\.target)) { _, targets in
+            .onChange(of: items.map(\.id)) { _, ids in
                 // A row gone (ended elsewhere) leaves the selection.
-                selection.formIntersection(targets.map(Self.key))
+                selection.formIntersection(ids)
                 if selection.isEmpty { confirming = false }
             }
             .navigationTitle("End Sessions")
@@ -669,7 +555,7 @@ struct EndSessionsView: View {
                     if ending {
                         ProgressView()
                     } else {
-                        let chosen = items.filter { selection.contains(Self.key($0.target)) }
+                        let chosen = items.filter { selection.contains($0.id) }
                         Button("End Selected (\(chosen.count))", role: .destructive) {
                             // Asked only when something is lost by it.
                             if chosen.contains(where: \.asks) { confirming = true } else { end(chosen) }
@@ -679,16 +565,16 @@ struct EndSessionsView: View {
                 }
             }
             .confirmationDialog(
-                "End \(items.filter { selection.contains(Self.key($0.target)) }.count) sessions?",
+                "End \(items.filter { selection.contains($0.id) }.count) sessions?",
                 isPresented: $confirming, titleVisibility: .visible
             ) {
                 Button("End", role: .destructive) {
                     // What is still listed: one ended meanwhile is gone from the list.
-                    let chosen = items.filter { selection.contains(Self.key($0.target)) }
+                    let chosen = items.filter { selection.contains($0.id) }
                     end(chosen)
                 }
             } message: {
-                Text(Self.endMessage(items.filter { selection.contains(Self.key($0.target)) }, in: host))
+                Text(EndItem.message(items.filter { selection.contains($0.id) }))
             }
             // Sent while the list is shown: closed, the rest aren't.
             .task(id: batch?.id) {
@@ -700,49 +586,17 @@ struct EndSessionsView: View {
                 // Not on screen (Control Center, the app switcher): the rest aren't sent.
                 if phase != .active, let batch {
                     self.batch = nil
-                    note(unsent: batch.items.filter { pendingEnds.contains(Self.key($0.target)) })
+                    note(unsent: batch.items.filter { pendingEnds.contains($0.id) })
                 }
             }
         }
     }
 
-    private func end(_ chosen: [Item]) {
+    private func end(_ chosen: [EndItem]) {
         if !chosen.isEmpty, !ending { batch = Batch(items: chosen, departures: lock.departures) }
     }
 
-    /// What ending `items` does. Those open at the Mac go on there.
-    static func endMessage(_ items: [Item], in host: HostConnection) -> String {
-        var lines: [String]
-        if !items.isEmpty, items.allSatisfy(\.staysAtMac) {
-            lines = [String(localized: "These sessions end here, and their conversations stay open at the Mac.")]
-        } else {
-            lines = [
-                String(localized: "Their agents stop on the Mac, and work under way is interrupted."),
-                items.contains { host.cannotResume($0.agent) }
-                    ? String(localized: "The conversations stay, and you can continue them at the Mac.")
-                    : String(localized: "The conversations stay, and you can resume them at any time."),
-            ]
-            if items.contains(where: \.staysAtMac) {
-                lines.append(String(localized: "The ones open at the Mac stay open there."))
-            }
-        }
-        if items.contains(where: \.scheduled) {
-            lines.append(String(localized: "What is scheduled in them won't run while they're ended."))
-        }
-        if items.contains(where: \.queued) {
-            lines.append(String(localized: "Instructions still waiting are discarded."))
-        }
-        return lines.joined(separator: "\n")
-    }
-
-    static func key(_ target: Item.Target) -> String {
-        switch target {
-        case .launch(let id): "l:" + id
-        case .session(let id): "s:" + id
-        }
-    }
-
-    private func note(unsent items: [Item]) {
+    private func note(unsent items: [EndItem]) {
         errors += items.map {
             String(localized: "\($0.title): not sent, as the app left the screen. End it again if still needed.")
         }
@@ -751,7 +605,7 @@ struct EndSessionsView: View {
 
     private func end(_ batch: Batch) async {
         errors = []
-        pendingEnds = Set(batch.items.map { Self.key($0.target) })
+        pendingEnds = Set(batch.items.map { $0.id })
         for (n, item) in batch.items.enumerated() {
             // Only as confirmed: not once the list closed, the app left the screen or locked.
             guard !Task.isCancelled, self.batch?.id == batch.id, scenePhase == .active, !lock.locked,
@@ -760,13 +614,10 @@ struct EndSessionsView: View {
                 if !pendingEnds.isEmpty { note(unsent: Array(batch.items[n...])) }
                 return
             }
-            pendingEnds.remove(Self.key(item.target))
+            pendingEnds.remove(item.id)
             do {
-                switch item.target {
-                case .launch(let id): try await host.end(launch: id)
-                case .session(let id): try await host.end(session: id)
-                }
-                selection.remove(Self.key(item.target))
+                try await host.send(item.command)
+                selection.remove(item.id)
             } catch {
                 errors.append(String(
                     localized: "\(item.title): \(LaunchRefusal.text(error, for: .end))",
@@ -784,60 +635,58 @@ struct LaunchSettingsFields: View {
     var modeless = false
 
     var body: some View {
+        let shown = draft.shown
         // Picked through `pick`, which fits the effort to the model.
-        Picker("AI Model", selection: Binding(get: { draft.shownModel }, set: { draft.pick($0) })) {
-            if draft.modelDefaultListed {
-                Text(verbatim: draft.defaultName).tag(SettingsDraft.Model.standard)
-            }
-            ForEach(draft.models(older: false), id: \.self) { model in
-                Text(verbatim: draft.modelName(model)).tag(SettingsDraft.Model.named(model))
-            }
-            let older = draft.models(older: true)
-            if !older.isEmpty {
+        Picker("AI Model", selection: Binding(get: { shown.model }, set: { draft.pick($0) })) {
+            ForEach(shown.models) { row($0) }
+            if !shown.older.isEmpty {
                 Section("Earlier Models") {
-                    ForEach(older, id: \.self) { model in
-                        Text(verbatim: draft.modelName(model)).tag(SettingsDraft.Model.named(model))
-                    }
+                    ForEach(shown.older) { row($0) }
                 }
             }
             Text("Other…", comment: "A model name to type in").tag(SettingsDraft.Model.other)
         }
         if draft.model == .other {
             VStack(alignment: .leading, spacing: 4) {
-                TextField("Model name", text: $draft.otherModel)
+                TextField("Model name", text: Binding(get: { draft.typed }, set: { draft.type($0) }))
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
                     .font(.body.monospaced())
-                if let problem = draft.modelProblem {
+                if let problem = shown.problem {
                     Text(problem).font(.caption).foregroundStyle(Color.badText)
                 }
             }
         }
-        Picker("Effort", selection: Binding(get: { draft.shownEffort }, set: { draft.effort = $0 })) {
-            if draft.effortDefaultListed {
-                Text(verbatim: draft.defaultName).tag(String?.none)
-            }
-            ForEach(draft.efforts, id: \.self) { effort in
-                Text(verbatim: draft.effortLabel(effort)).tag(String?.some(effort))
+        Picker("Effort", selection: Binding(get: { shown.effort }, set: { draft.effort = $0 })) {
+            ForEach(shown.efforts) { effort in
+                Text(verbatim: effort.name).tag(effort.id)
             }
         }
-        if !modeless, !draft.modes.isEmpty {
+        if !modeless, shown.hasModes {
             NavigationLink {
-                ModeList(agent: draft.agent, modes: draft.modes, defaultListed: draft.modeDefaultListed,
-                         selection: Binding(get: { draft.shownMode }, set: { draft.mode = $0 }))
+                ModeList(agent: draft.agent, modes: shown.modes,
+                         selection: Binding(get: { draft.shown.mode }, set: { draft.mode = $0 }))
             } label: {
                 LabeledContent("Permission Mode") {
-                    Text(draft.shownMode.map { PermissionModes.name($0, agent: draft.agent) } ?? draft.defaultName)
+                    Text(mode(of: shown).name)
                 }
             }
-            if let about = PermissionModes.about(draft.shownMode, agent: draft.agent) {
+            if let about = mode(of: shown).about {
                 Text(about).font(.footnote).foregroundStyle(.secondary)
             }
         }
-        if draft.defaults == nil, !draft.modelDefaultOffered || !draft.effortDefaultOffered {
+        if shown.noWayBack {
             Text("Codex can't take a running session back to its default model or effort.")
                 .font(.footnote).foregroundStyle(.secondary)
         }
+    }
+
+    private func row(_ model: Pick) -> some View {
+        Text(verbatim: model.name).tag(model.id.map(SettingsDraft.Model.named) ?? .standard)
+    }
+
+    private func mode(of shown: SettingsDraft.Shown) -> Pick {
+        shown.modes.first { $0.id == shown.mode } ?? PermissionModes.pick(shown.mode, agent: draft.agent)
     }
 }
 
@@ -859,12 +708,12 @@ struct LaunchSettingsSheet: View {
         var draft = SettingsDraft(agent: session.summary.agent, settings: current, current: current,
                                   catalog: catalog, modes: host.permissionModes[session.summary.agent])
         draft.use(defaultsOf: host, path: session.summary.cwd)
-        draft.runs = session.summary.launchRuns
+        draft.runs = session.runs
         _draft = State(initialValue: draft)
     }
 
     var body: some View {
-        let blocked = session.settingsBlocked(in: host)
+        let blocked = session.may.settingsBlocked
         NavigationStack {
             Form {
                 Section {
@@ -874,9 +723,9 @@ struct LaunchSettingsSheet: View {
                         if let blocked { Text(blocked) }
                         if session.summary.agent == .codex {
                             Text("New settings apply from Codex's next turn.")
-                        } else if session.openAtMac {
+                        } else if session.may.openAtMac {
                             Text("New settings apply once the conversation goes on here.")
-                        } else if session.takesSettingsAnytime {
+                        } else if session.may.settingsAnytime {
                             Text("Claude Code takes new settings at once; the conversation goes on.")
                         } else {
                             Text("Claude Code restarts to take new settings; the conversation goes on.")
@@ -897,7 +746,7 @@ struct LaunchSettingsSheet: View {
                         ProgressView()
                     } else {
                         Button("Apply") { apply() }
-                            .disabled(blocked != nil || !draft.changed)
+                            .disabled(blocked != nil || !draft.shown.changed)
                     }
                 }
             }
@@ -909,7 +758,7 @@ struct LaunchSettingsSheet: View {
             // What it runs with when nothing is chosen.
             .task(id: host.state == .online) { await host.loadDefaults(session.summary.agent, path: session.summary.cwd) }
             .onChange(of: host.launchDefaults, initial: true) { _, _ in draft.use(defaultsOf: host, path: session.summary.cwd) }
-            .onChange(of: session.summary.launchRuns) { _, runs in draft.runs = runs }
+            .onChange(of: session.runs) { _, runs in draft.runs = runs }
             .onChange(of: host.models[session.summary.agent] ?? [], initial: true) { _, catalog in
                 draft.use(catalog)
                 draft.listedModes = host.permissionModes[session.summary.agent] ?? draft.listedModes
@@ -923,13 +772,14 @@ struct LaunchSettingsSheet: View {
     }
 
     private func apply() {
-        guard let settings = draft.settings, !sending else { return }
+        let shown = draft.shown
+        guard let settings = shown.settings, !sending else { return }
         sending = true
         Task {
             defer { sending = false }
             do {
                 // What happens next ("restarting", say); how it went comes as a notice.
-                let message = try await host.change(settings: settings, keep: draft.kept, of: session.id)
+                let message = try await host.change(settings: settings, keep: shown.kept, of: session.id)
                 session.settingsAnswered(message)
                 dismiss()
             } catch {

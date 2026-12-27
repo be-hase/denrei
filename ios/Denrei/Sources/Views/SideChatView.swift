@@ -20,7 +20,7 @@ struct SideChatSheet: View {
     }
 
     private var side: SideChat { session.side }
-    private var online: Bool { host.state == .online && session.summary.section != .ended }
+    private var online: Bool { host.state == .online && session.section != .ended }
 
     var body: some View {
         NavigationStack {
@@ -46,7 +46,7 @@ struct SideChatSheet: View {
                 })
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                SideComposer(session: session, online: online, ended: session.summary.section == .ended, voice: voice,
+                SideComposer(session: session, online: online, ended: session.section == .ended, voice: voice,
                              focused: $focused, ask: ask, stop: stop)
                     .background(alignment: .top) { ComposerBackdrop() }
             }
@@ -215,7 +215,7 @@ private struct SideExchangeRow: View {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Color.badText)
                         .accessibilityHidden(true)
-                    Text("Not answered: \(why)").foregroundStyle(.secondary)
+                    Text("Not answered: \(why.text)").foregroundStyle(.secondary)
                 }
                 .font(.subheadline)
                 .accessibilityElement(children: .combine)

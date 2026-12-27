@@ -256,6 +256,9 @@ public struct MacText: Hashable, Sendable {
         return code
     }
 
+    /// Where the texts of the codes are.
+    public static var bundle: Bundle { .module }
+
     static let kit = LocalizedStringResource.BundleDescription.atURL(Bundle.module.bundleURL)
 
     /// The catalog's string for a detail, with its values; `nil` for a code this version

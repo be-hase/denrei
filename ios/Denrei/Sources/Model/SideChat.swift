@@ -7,7 +7,7 @@ import Foundation
 @MainActor
 @Observable
 final class SideChat {
-    struct Exchange: Identifiable, Equatable {
+    struct Exchange: Identifiable, Equatable, Decodable {
         /// The command that asked it.
         let id: String
         let side: String
@@ -23,7 +23,7 @@ final class SideChat {
         /// Markdown.
         case answered(String)
         /// Why.
-        case failed(String)
+        case failed(Said)
         case stopped
 
         /// Nothing more comes.
@@ -36,52 +36,33 @@ final class SideChat {
     }
 
     /// The Mac answers side questions (`Welcome.Host.sideChat`).
-    var offered = false
+    private(set) var offered = false
     /// The sheet's draft, kept while it is closed.
     var draft = ""
     /// The sheet is on screen: what comes in the side chat it shows is seen.
     var shown = false {
-        didSet {
-            if shown { return seen() }
-            // One opened for its answer was a visit: next time the latest shows again.
-            if visiting { current = all.last?.side }
-            visiting = false
-        }
+        didSet { does(CoreCall("side_shown", ["on": shown])) }
     }
-    /// The sheet shows a side chat for its answer (`openUnread`), not the latest one.
-    private var visiting = false
-    /// The side chats an answer came in that hasn't been seen, the latest last.
-    private var unseen: [String] = []
     /// An answer came that hasn't been seen.
-    var unread: Bool { !unseen.isEmpty }
-    /// The questions of all side chats not cleared, oldest first.
-    private var all: [Exchange] = []
-    /// The side chat shown and asked in; nil: none yet.
-    private var current: String?
+    private(set) var unread = false
     /// The side chat the Mac is asked to forget, until it has.
     private(set) var clearing: String?
-    /// The side chats cleared: what still comes of one is past.
-    private var cleared: Set<String> = []
-    /// The questions whose answer is news also when the replay brings it: those asked here
-    /// since the app started, and those on their way as the connection was lost.
-    private var awaited: Set<String> = []
-
+    /// How many questions were asked here: the chat goes to each, however soon the Mac has it.
+    private(set) var asked = 0
     /// What the sheet shows.
-    var exchanges: [Exchange] { all.filter { $0.side == current } }
+    private(set) var exchanges: [Exchange] = []
     /// The question whose answer is on its way.
-    var asking: Exchange? { all.last { $0.side == current && !$0.state.over } }
+    var asking: Exchange? { exchanges.last { !$0.state.over } }
+
+    /// The session it is beside, which has the core do what is done here.
+    @ObservationIgnored unowned let session: SessionModel
+
+    init(of session: SessionModel) { self.session = session }
+
+    private func does(_ what: CoreCall) { session.does(what) }
 
     /// Shows the side chat that was answered last and hasn't been seen, if there is one.
-    func openUnread() {
-        guard let side = unseen.last else { return }
-        visiting = side != all.last?.side
-        current = side
-        if shown { seen() }
-    }
-
-    private func seen() {
-        unseen.removeAll { $0 == current }
-    }
+    func openUnread() { does(CoreCall("side_unread")) }
 
     /// A question for the sheet to ask once an answer is in: after what is written there already.
     func addToDraft(_ question: String) {
@@ -89,110 +70,27 @@ final class SideChat {
         draft = written.isEmpty ? question : written + "\n\n" + question
     }
 
-    /// How many questions were asked here: the chat goes to each, however soon the Mac has it.
-    private(set) var asked = 0
-
     /// A question asked here: what `side.ask` names. One asked while the side chat is being
     /// cleared begins another.
-    func begin(_ question: String) -> Exchange {
-        asked += 1
-        let side = current == clearing ? UUIDv7.make() : current ?? UUIDv7.make()
-        current = side
-        let exchange = Exchange(id: UUIDv7.make(), side: side, question: question, state: .sending)
-        all.append(exchange)
-        awaited.insert(exchange.id)
-        return exchange
-    }
+    func begin(_ question: String) -> Exchange? { session.did(CoreCall("side_begin", ["question": question])) }
 
     /// The question didn't get to the Mac, or the Mac refused it. One the Mac says it has
     /// (its answer was lost, not the question) goes on.
-    func failed(_ id: String, _ why: String) {
-        update(id) { if $0 == .sending { $0 = .failed(why) } }
-    }
+    func failed(_ id: String, _ why: String) { does(CoreCall("side_failed", ["id": id, "why": why])) }
 
     /// Takes a question away that failed or was stopped, to ask it again.
-    func remove(_ id: String) {
-        all.removeAll { $0.id == id && $0.state.over }
-    }
+    func remove(_ id: String) { does(CoreCall("side_remove", ["id": id])) }
 
     /// The side chat is to be over: its id, for the Mac to forget it, if anything was asked in it
-    /// and it isn't being cleared already. It stays until the Mac has it (`cleared`), as another
+    /// and it isn't being cleared already. It stays until the Mac has it (`forget`), as another
     /// device shows it until then too.
-    func clear() -> String? {
-        guard let side = current, clearing == nil else { return nil }
-        clearing = side
-        return side
-    }
+    func clear() -> String? { session.did(CoreCall("side_clear")) }
 
     /// The Mac forgot it: the next question begins another.
-    func cleared(_ side: String) { forget(side) }
+    func forget(_ side: String) { does(CoreCall("side_forget", ["side": side])) }
 
     /// The Mac didn't say that it forgot it. Whether it is still here: the Mac's log may have told.
-    func notCleared(_ side: String) -> Bool {
-        guard clearing == side else { return false }
-        clearing = nil
-        return true
-    }
-
-    private func forget(_ side: String) {
-        if clearing == side { clearing = nil }
-        cleared.insert(side)
-        all.removeAll { $0.side == side }
-        if current == side { current = nil }
-        unseen.removeAll { $0 == side }
-    }
-
-    /// A replay begins: what is on its way now may have been answered meanwhile.
-    func catchingUp() {
-        awaited.formUnion(all.filter { !$0.state.over }.map(\.id))
-    }
-
-    /// Another history (`SessionModel.noteGap`).
-    func reset() {
-        all = []
-        current = nil
-        clearing = nil
-        unseen = []
-    }
-
-    /// What the Mac says of a question. `live`: not from the replay.
-    func apply(_ update: SideUpdate, live: Bool) {
-        guard !cleared.contains(update.side) else { return }
-        switch update.state {
-        case .cleared:
-            forget(update.side)
-        case .asking:
-            if all.contains(where: { $0.id == update.commandID }) {
-                self.update(update.commandID) { $0 = .asking(nil) }
-                return
-            }
-            all.append(Exchange(id: update.commandID, side: update.side, question: update.question ?? "", state: .asking(nil)))
-            // The latest side chat, whichever device began it, unless this one is in another.
-            if !shown || current == nil { current = update.side }
-        case .answered:
-            self.update(update.commandID) { $0 = .answered(update.answer ?? "") }
-            // It may have been answered while the Mac wasn't connected.
-            guard live || awaited.contains(update.commandID), !(shown && update.side == current),
-                  all.contains(where: { $0.id == update.commandID }) else { return }
-            unseen.removeAll { $0 == update.side }
-            unseen.append(update.side)
-        case .failed:
-            let why = update.reason?.userText ?? ""
-            self.update(update.commandID) { $0 = .failed(why) }
-        case .cancelled:
-            self.update(update.commandID) { $0 = .stopped }
-        }
-    }
-
-    /// The answer so far.
-    func apply(_ partial: SidePartial) {
-        update(partial.commandID) { if case .asking = $0 { $0 = .asking(partial.text) } }
-    }
-
-    private func update(_ id: String, _ change: (inout State) -> Void) {
-        guard let i = all.lastIndex(where: { $0.id == id }) else { return }
-        change(&all[i].state)
-    }
+    func notCleared(_ side: String) -> Bool { session.did(CoreCall("side_not_cleared", ["side": side])) ?? false }
 
     /// An answer as a quote, for the session's composer.
     static func quote(_ answer: String) -> String {
@@ -201,10 +99,40 @@ final class SideChat {
     }
 }
 
+extension SideChat: CoreMirror {
+    static func setter(_ name: CoreObject.Name, _ fields: CoreObject) throws -> Setter? {
+        switch name.stringValue {
+        case "side": try set(\.exchanges, name, fields)
+        case "side_offered": try set(\.offered, name, fields)
+        case "side_unread": try set(\.unread, name, fields)
+        case "side_clearing": try set(\.clearing, name, fields)
+        case "side_asked": try set(\.asked, name, fields)
+        default: nil
+        }
+    }
+}
+
+extension SideChat.State: Decodable {
+    init(from decoder: any Decoder) throws {
+        if let name = try? decoder.singleValueContainer().decode(String.self) {
+            self = name == "stopped" ? .stopped : .sending
+            return
+        }
+        let o = try CoreObject(decoder)
+        self = if o.has("asking") {
+            .asking(try o.some("asking"))
+        } else if let answer: String = try o.some("answered") {
+            .answered(answer)
+        } else {
+            .failed(try o("failed"))
+        }
+    }
+}
+
 extension HostConnection {
     /// Asks `question` in the session's side chat.
     func ask(_ question: String, beside session: SessionModel) {
-        let exchange = session.side.begin(question)
+        guard let exchange = session.side.begin(question) else { return }
         Task {
             do {
                 try await send(.sideAsk(session: session.id, side: exchange.side, text: question), commandID: exchange.id)
@@ -232,7 +160,7 @@ extension HostConnection {
         guard let side = session.side.clear() else { return }
         do {
             try await send(.sideClear(session: session.id, side: side))
-            session.side.cleared(side)
+            session.side.forget(side)
         } catch {
             if session.side.notCleared(side) { throw error }
         }

@@ -130,13 +130,9 @@ final class ImageDraft {
     struct Uploaded {
         let ids: [String]
         fileprivate let chips: Set<UUID>
+        /// The images themselves, as the core has them.
+        var own: [String] { chips.map(\.uuidString) }
     }
-
-    /// The Mac's ids of those it has.
-    var uploadedIDs: [String] { chips.compactMap(\.uploadedID) }
-
-    /// The draft has the images `sent` has (without it, none), and no other.
-    func unchanged(since sent: Uploaded?) -> Bool { Set(chips.map(\.id)) == sent?.chips ?? [] }
 
     /// Prepares `data` (from Photos, the camera, the pasteboard) as the settings say.
     func add(_ data: Data) {
@@ -177,11 +173,12 @@ final class ImageDraft {
         return chips
     }
 
-    /// Images another draft handed over, all of them, also past what an instruction takes.
+    /// Images another draft handed over, all of them, also past what an instruction takes. Those already
+    /// here come once.
     func take(_ given: [ImageChip], for host: HostConnection) {
         guard !given.isEmpty else { return }
         uploadedTo = host
-        chips += given
+        chips += given.filter { new in !chips.contains { $0.id == new.id } }
     }
 
     private func add(_ ids: [String], from host: KeyID) {
@@ -247,11 +244,6 @@ final class ImageDraft {
         letGo(gone, keeping: keeping)
     }
 
-    /// All sent: they go from the draft, and stay on the Mac and in the cache.
-    func removeAll() {
-        chips = []
-    }
-
     private func letGo(_ gone: [ImageChip], keeping: Set<String> = []) {
         guard let host = uploadedTo else { return }
         // Only this draft's own uploads: a kept id may belong to a request still unanswered,
@@ -286,9 +278,10 @@ final class ImageDraft {
 
     private var resuming: Task<Void, Never>?
 
-    /// The chips sent go (their cached copies stay, to show); any added meanwhile stay.
-    func clear(_ sent: Uploaded) {
-        chips.removeAll { sent.chips.contains($0.id) }
+    /// These were sent: the Mac has them. One added since stays.
+    func clear(_ sent: [String]) {
+        guard !sent.isEmpty else { return }
+        chips.removeAll { sent.contains($0.id.uuidString) }
     }
 
     /// Uploads those not uploaded yet, one at a time: their ids, in order, each once (the same

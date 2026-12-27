@@ -5,8 +5,8 @@ import SwiftUI
 /// current one.
 struct ModeRow: View {
     let agent: Agent
-    /// nil: Default, as the agent is set up on the Mac.
-    let mode: String?
+    /// With no id: Default, as the agent is set up on the Mac.
+    let mode: Pick
     let selected: Bool
     let action: () -> Void
     @ScaledMetric(relativeTo: .body) private var symbolWidth: CGFloat = 28
@@ -14,16 +14,15 @@ struct ModeRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 12) {
-                Image(systemName: PermissionModes.symbol(mode, agent: agent))
+                Image(systemName: PermissionModes.symbol(mode.id, agent: agent))
                     .font(.body)
                     .foregroundStyle(.secondary)
                     .frame(width: symbolWidth)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(mode.map { PermissionModes.name($0, agent: agent) }
-                         ?? String(localized: "Default", comment: "Launch settings"))
+                    Text(mode.id == nil ? String(localized: "Default", comment: "Launch settings") : mode.name)
                         .foregroundStyle(.primary)
-                    if let about = PermissionModes.about(mode, agent: agent) {
+                    if let about = mode.about {
                         Text(about).font(.footnote).foregroundStyle(.secondary)
                     }
                 }
@@ -41,26 +40,22 @@ struct ModeRow: View {
 /// The modes to pick from in a settings form (New session, Resume): picking one goes back.
 struct ModeList: View {
     let agent: Agent
-    let modes: [String]
-    /// Default is among them: the Mac doesn't say which one it is.
-    let defaultListed: Bool
+    /// Default is among them where the Mac doesn't say which one it is.
+    let modes: [Pick]
     @Binding var selection: String?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         List {
-            if defaultListed { row(nil) }
-            ForEach(modes, id: \.self) { row($0) }
+            ForEach(modes) { mode in
+                ModeRow(agent: agent, mode: mode, selected: selection == mode.id) {
+                    selection = mode.id
+                    dismiss()
+                }
+            }
         }
         .navigationTitle("Permission Mode")
         .navigationBarTitleDisplayMode(.inline)
-    }
-
-    private func row(_ mode: String?) -> some View {
-        ModeRow(agent: agent, mode: mode, selected: selection == mode) {
-            selection = mode
-            dismiss()
-        }
     }
 }
 
@@ -82,8 +77,7 @@ struct ModeButton: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Permission Mode")
-        .accessibilityValue(mode.map { PermissionModes.name($0, agent: agent) }
-                            ?? String(localized: "Default", comment: "Launch settings"))
+        .accessibilityValue(PermissionModes.pick(mode, agent: agent).name)
         .accessibilityHint("Opens the list of modes")
     }
 }
@@ -102,28 +96,26 @@ struct ModeSheet: View {
 
     private var agent: Agent { session.summary.agent }
     /// The one chosen, or the one it runs in with none.
-    private var current: String? { session.summary.launchSettings.mode ?? session.summary.launchRuns.mode }
+    private var current: String? { session.summary.launchSettings.mode ?? session.runs.mode }
 
     var body: some View {
-        let blocked = session.settingsBlocked(in: host)
-        let modes = PermissionModes.offered(agent, listed: host.permissionModes[agent])
-        let shown = current.map { modes.contains($0) ? modes : modes + [$0] } ?? modes
+        let blocked = session.may.settingsBlocked
+        // Default only where the Mac doesn't say which one it is.
+        let modes = PermissionModes.offered(agent, listed: host.permissionModes[agent], current: current,
+                                            unsaid: host.defaults(agent)?.mode == nil && !host.awaitsDefaults(agent))
         NavigationStack {
             List {
                 Section {
-                    // Only where the Mac doesn't say which one it is.
-                    if current == nil || host.defaults(agent)?.mode == nil && !host.awaitsDefaults(agent),
-                       PermissionModes.defaultOffered(agent, current: current, running: true) { row(nil) }
-                    ForEach(shown, id: \.self) { row($0) }
+                    ForEach(modes) { row($0) }
                 } footer: {
                     VStack(alignment: .leading, spacing: 4) {
                         if let error { Text(error).foregroundStyle(Color.badText) }
                         if let blocked { Text(blocked) }
                         if agent == .codex {
                             Text("Codex takes the new mode from its next turn.")
-                        } else if session.openAtMac {
+                        } else if session.may.openAtMac {
                             Text("The new mode applies once the conversation goes on here.")
-                        } else if session.takesSettingsAnytime {
+                        } else if session.may.settingsAnytime {
                             Text("Claude Code takes the new mode at once; the conversation goes on.")
                         } else {
                             Text("Claude Code restarts to change its mode; the conversation goes on.")
@@ -141,7 +133,7 @@ struct ModeSheet: View {
             }
         }
         // All of Claude Code's modes in view at once; Codex's few in half the screen.
-        .presentationDetents(shown.count > 3 ? [.fraction(0.8), .large] : [.medium, .large])
+        .presentationDetents(modes.count { $0.id != nil } > 3 ? [.fraction(0.8), .large] : [.medium, .large])
         .task(id: host.state == .online) {
             if host.state == .online, host.models[agent] == nil { await host.loadModels(agent) }
         }
@@ -150,15 +142,15 @@ struct ModeSheet: View {
         }
     }
 
-    private func row(_ mode: String?) -> some View {
-        ModeRow(agent: agent, mode: mode, selected: current == mode) {
-            guard mode != current else { return dismiss() }
-            applying = .some(mode)
+    private func row(_ mode: Pick) -> some View {
+        ModeRow(agent: agent, mode: mode, selected: current == mode.id) {
+            guard mode.id != current else { return dismiss() }
+            applying = .some(mode.id)
             error = nil
             Task {
                 defer { applying = nil }
                 do {
-                    try await apply(mode)
+                    try await apply(mode.id)
                     dismiss()
                 } catch {
                     self.error = LaunchRefusal.text(error, for: .settings)

@@ -4,8 +4,7 @@ import SwiftUI
 /// What runs in the background of a session now, what is scheduled in it, and what has ended,
 /// each with a page of its own (docs/spec/07-ios-app.md#background-tasks).
 struct BackgroundTasksSheet: View {
-    let session: SessionModel
-    @State private var tasks: BackgroundTasks
+    let tasks: BackgroundTasks
     /// Stop All, while it is confirmed, and what it stops: what there was as it was tapped.
     @State private var stoppingAll = false
     @State private var asked: [SessionTask] = []
@@ -13,10 +12,7 @@ struct BackgroundTasksSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
 
-    init(host: HostConnection, session: SessionModel) {
-        self.session = session
-        _tasks = State(initialValue: BackgroundTasks(host: host, session: session))
-    }
+    private var session: SessionModel { tasks.session }
 
     /// How often the Mac is asked for the list while a subagent runs.
     private static let every = Duration.seconds(3)
@@ -59,6 +55,7 @@ struct BackgroundTasksSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+        .onDisappear { tasks.close() }
         .task(id: Asked(online: tasks.host.state == .online, active: scenePhase == .active,
                         background: session.summary.background, subagents: session.summary.subagents)) {
             guard scenePhase == .active else { return }
@@ -206,6 +203,7 @@ private struct TaskPage: View {
     /// How often the output is read again while the task runs.
     private static let every = Duration.seconds(2)
 
+    private var session: SessionModel { tasks.session }
     private var task: SessionTask? { tasks.tasks.first { $0.id == id } ?? last }
 
     private struct Reading: Equatable {
@@ -219,7 +217,7 @@ private struct TaskPage: View {
     }
 
     private func page(_ proxy: ScrollViewProxy) -> some View {
-        let parts = tasks.logs[id]?.parts ?? []
+        let parts = tasks.logs[id]?.entries ?? []
         let start = laidOut.start(of: parts.map(\.first)) { id in parts.lastIndex { $0.holds(id) } }
         return ScrollView {
             if let task, showsLog(task) {
@@ -256,8 +254,7 @@ private struct TaskPage: View {
             if now == nil, last?.kind == .schedule { dismiss() }
             // One the turn waited for leaves no trace as it ends.
             if now == nil, last?.state == .running {
-                last?.state = .ended
-                last?.canStop = false
+                last?.gone()
             }
             if let now { last = now }
         }
@@ -289,17 +286,17 @@ private struct TaskPage: View {
             let now = await tasks.readLog(task, running && reads % 10 != 0 ? .new : .latest)
             if Task.isCancelled { return }
             switch now {
-            case .read(let state):
+            case .logged(let state):
                 noLog = false
                 reads += 1
                 if !running { return }
                 // Over by now, which the summary may not have said.
                 if state != .running { await tasks.load() }
-            case .none:
+            case .notKept:
                 noLog = true
                 if !running || tasks.logsUnsupported { return }
                 if case .output(let output) = await tasks.read(task) { read = .output(output) }
-            case .failed:
+            case .failed, .output:
                 break
             }
             try? await Task.sleep(for: Self.every)
@@ -357,7 +354,7 @@ private struct TaskPage: View {
     /// What a subagent was told, did and said, as a conversation shows it. `all`: `parts` are all that
     /// was read.
     @ViewBuilder
-    private func log(_ task: SessionTask, _ parts: ArraySlice<SubagentLog.Part>, all: Bool, _ proxy: ScrollViewProxy) -> some View {
+    private func log(_ task: SessionTask, _ parts: ArraySlice<TimelineEntry>, all: Bool, _ proxy: ScrollViewProxy) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             if let log = tasks.logs[task.id] {
                 if log.earlier, all {
@@ -384,18 +381,18 @@ private struct TaskPage: View {
     }
 
     @ViewBuilder
-    private func row(_ part: SubagentLog.Part) -> some View {
+    private func row(_ part: TimelineEntry) -> some View {
         switch part {
-        case .prompt(_, let text): ToldCard(text: text)
-        case .entry(.tools(let items)): ToolGroup(items: items, cwd: tasks.session.summary.cwd)
-        case .entry(.item(let item)): TimelineRow(item: item)
-        case .entry: EmptyView()
+        case .tools(let items): ToolGroup(items: items, cwd: session.summary.cwd)
+        case .item(let item):
+            if case let .user(text, _, _) = item.kind { ToldCard(text: text) } else { TimelineRow(item: item) }
+        case .notice, .folded: EmptyView()
         }
     }
 
     /// What was at the top stays there, under what comes before it.
     private func readEarlier(_ task: SessionTask, _ proxy: ScrollViewProxy) {
-        let top = tasks.logs[task.id]?.parts.first?.id
+        let top = tasks.logs[task.id]?.entries.first?.id
         readingEarlier = true
         Task {
             _ = await tasks.readLog(task, .earlier)
@@ -421,7 +418,7 @@ private struct TaskPage: View {
             }
         case .notKept:
             note("What it wrote wasn't kept.")
-        case .failed:
+        case .failed, .logged:
             note("Its output can't be read now.")
         }
     }
@@ -449,14 +446,14 @@ private struct TaskPage: View {
         if task.canStop || task.cancel != nil {
             let ending = tasks.ending.contains(task.id)
             VStack(spacing: 8) {
-                if let effect = said ?? effect(of: task) {
+                if let effect = said ?? task.effect {
                     Text(effect)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
                 }
                 Button(role: .destructive) {
-                    if task.by != nil || tasks.together(with: task) > 0 { asking = true } else { end(task) }
+                    if task.asks { asking = true } else { end(task) }
                 } label: {
                     Group {
                         if ending { ProgressView() } else { Text(task.cancel == nil ? "Stop" : "Cancel Schedule") }
@@ -466,35 +463,13 @@ private struct TaskPage: View {
                 .buttonStyle(.bordered)
                 .controlSize(.large)
                 .disabled(ending || said != nil || tasks.host.state != .online)
-                .confirmationDialog(question(task), isPresented: $asking, titleVisibility: .visible) {
+                .confirmationDialog(task.question, isPresented: $asking, titleVisibility: .visible) {
                     Button(task.cancel == nil ? "Stop" : "Cancel All", role: .destructive) { end(task) }
                 }
             }
             .padding()
             .background(.bar)
         }
-    }
-
-    /// What the button does besides what it says.
-    private func effect(of task: SessionTask) -> String? {
-        switch task.cancel {
-        case .together:
-            let others = tasks.together(with: task)
-            return others > 0
-                ? String(localized: "Claude Code cancels the ones it set itself all together: this one and \(others) more.") : nil
-        case .ask:
-            return String(localized: "Claude is asked to cancel it, as an instruction in the session.")
-        case nil:
-            if task.by != nil { return String(localized: "Stopping it here stops it at the Mac too.") }
-            // A subagent's or command's end goes to Claude, which may go on with it.
-            return tasks.session.summary.agent == .claude
-                ? String(localized: "Claude is told, and may answer.") : nil
-        }
-    }
-
-    private func question(_ task: SessionTask) -> LocalizedStringKey {
-        if task.cancel != nil { return "Cancel \(tasks.together(with: task) + 1) schedules?" }
-        return task.by == .mac ? "Stop what was started at the Mac?" : "Stop what may have been started at the Mac?"
     }
 
     private func end(_ task: SessionTask) {

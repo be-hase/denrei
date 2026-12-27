@@ -75,8 +75,8 @@ struct Composer: View {
         .padding(.bottom, 4)
         .onChange(of: paletteQuery == nil) { _, closed in
             // The list, asked for as the palette opens, and again once the Mac's is old.
-            guard !closed, session.commandsStale, host.state == .online else { return }
-            Task { await host.loadCommands(session) }
+            guard !closed else { return }
+            Task { await host.loadCommands(session, old: true) }
         }
         .dropDestination(for: ImageData.self) { dropped, _ in
             guard !sending else { return false }
@@ -91,7 +91,6 @@ struct Composer: View {
             // Cut short: what was heard, to review.
             if let heard = voice.takeLeftover() { session.draft = session.draft.appending(dictation: heard) }
         }
-        .onChange(of: session.unansweredPrompts) { _, waiting in composing.answered(waiting: waiting) }
         // The keyboard makes room for what comes of it.
         .onChange(of: sending) { _, sending in if sending { focused = false } }
         .onChange(of: session.resendRequest) { _, request in
@@ -100,11 +99,12 @@ struct Composer: View {
         }
         // The names of the agent's models, for the chip.
         .task(id: online) {
-            guard online, session.hasSettings, host.models[session.summary.agent] == nil else { return }
+            guard online, session.may.settings, host.models[session.summary.agent] == nil else { return }
             await host.loadModels(session.summary.agent)
         }
         .onAppear {
             shown.value = true
+            composing.open()
             composing.perform = perform
             composing.eligible = { [shown, lock] in
                 UIApplication.shared.applicationState == .active && !lock.locked && shown.value
@@ -125,20 +125,13 @@ struct Composer: View {
         switch command.run {
         case .none:
             break
-        case _ where SlashPalette.takesArguments(command):
-            session.draft = SlashPalette.written(command, agent: agent) + " "
+        case _ where command.takesArguments:
+            session.draft = command.written + " "
             focused = true
         default:
             session.draft = ""
             perform(command, "")
         }
-    }
-
-    /// What the command named in the field takes, while nothing is written after it.
-    private var argumentHint: String? {
-        guard let (command, args) = SlashPalette.named(session.draft, in: session.paletteCommands, agent: agent),
-              command.run != .none, args.isEmpty, let hint = command.hint, !hint.isEmpty else { return nil }
-        return hint
     }
 
     private var box: some View {
@@ -154,7 +147,7 @@ struct Composer: View {
                 PasteImageChip(draft: images).disabled(sending)
             }
             VoiceDraftView(voice: voice, errorOnly: true)
-            if let hint = argumentHint {
+            if let hint = session.typed?.hint {
                 Text(verbatim: hint)
                     .font(.caption.monospaced())
                     .foregroundStyle(.secondary)
@@ -178,7 +171,7 @@ struct Composer: View {
                 .frame(height: voice.active ? 0 : nil)
                 .opacity(voice.active ? 0 : 1)
                 .accessibilityHidden(voice.active)
-            if large, session.hasSettings {
+            if large, session.may.settings {
                 modelChip
             }
             HStack(spacing: 2) {
@@ -190,11 +183,11 @@ struct Composer: View {
                 } else {
                     ImageAddMenu(draft: images, commands: composing.pristine ? { session.draft = "/"; focused = true } : nil)
                         .disabled(sending)
-                    if session.hasSettings, !PermissionModes.offered(agent, listed: host.permissionModes[agent]).isEmpty {
-                        ModeButton(agent: agent, mode: session.summary.launchSettings.mode ?? session.summary.launchRuns.mode, action: openModes)
+                    if session.may.settings, PermissionModes.offered(agent, listed: host.permissionModes[agent]).contains(where: { $0.id != nil }) {
+                        ModeButton(agent: agent, mode: session.summary.launchSettings.mode ?? session.runs.mode, action: openModes)
                             .disabled(session.summary.launchRestarting)
                     }
-                    if !large, session.hasSettings {
+                    if !large, session.may.settings {
                         modelChip
                     }
                     Spacer(minLength: 0)
@@ -247,8 +240,8 @@ struct Composer: View {
     /// settings. Its mode is the button beside it.
     private var modelChip: some View {
         let s = session.summary
-        let label = Self.modelLabel(settings: s.launchSettings, replying: s.launchModel, effort: s.launchRuns.effort,
-                                    atMac: s.launchHeld == "mac", agent: s.agent, catalog: host.models[s.agent] ?? [])
+        let label = ModelLabel.of(s.launchSettings, replying: session.replying, running: session.runs.effort,
+                                  atMac: session.held == "mac", agent: s.agent, catalog: host.models[s.agent] ?? [])
         return Button(action: openSettings) {
             // The effort goes first when the row is narrow, then the name is shortened.
             ViewThatFits(in: .horizontal) {
@@ -276,32 +269,6 @@ struct Composer: View {
             if let effort { Text(verbatim: effort).foregroundStyle(.tertiary).lineLimit(1) }
             Image(systemName: "chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(.tertiary)
         }
-    }
-
-    /// What the chip says: the model set, by its catalog name (its id until the catalog is
-    /// loaded). None set, or while the conversation is open at the Mac, which has settings of its
-    /// own: the model it runs with (`replying`), or "Default" until the Mac says. The
-    /// catalog's default isn't it: Claude Code's configuration on the Mac may name another. For
-    /// Codex on a Mac that doesn't say, the catalog's default or first, which it runs unless its
-    /// configuration names another. An alias set (`opus`) isn't in the catalog, and is shown as
-    /// the model it stands for. The effort set, the one it runs with (`effort`), or the model's
-    /// default one when known.
-    static func modelLabel(settings: LaunchSettings, replying: String? = nil, effort: String? = nil, atMac: Bool = false,
-                           agent: Agent, catalog: [AgentModel]) -> (name: String, effort: String?) {
-        let entry: AgentModel?
-        if let model = settings.model {
-            entry = catalog.first { $0.model == model }
-        } else {
-            entry = agent == .codex ? AgentModel.defaultModel(in: catalog) ?? catalog.first : nil
-        }
-        let alias = entry == nil && settings.model.map { replying?.contains($0) == true } == true
-        if let replying, atMac || settings.model == nil || alias {
-            // Its effort there isn't known.
-            return (AgentModel.name(ofReplying: replying, in: catalog),
-                    atMac ? nil : (settings.effort ?? effort).map(SettingsDraft.effortName))
-        }
-        let name = entry?.name ?? settings.model ?? String(localized: "Default", comment: "Launch settings")
-        return (name, (settings.effort ?? effort ?? entry?.defaultEffort).map(SettingsDraft.effortName))
     }
 
     /// Send; Stop while a turn runs and nothing is written; Add to Queue once something is.

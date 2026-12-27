@@ -147,18 +147,20 @@ struct FollowsEndTests {
 
     @Test func aSideAnswerBeingWritten() async throws {
         let (host, session) = try connected()
-        func update(_ id: String, _ state: String, _ more: String) throws {
-            session.side.apply(try JSONDecoder().decode(SideUpdate.self, from: Data(#"{"side":"s1","command_id":"\#(id)","state":"\#(state)"\#(more)}"#.utf8)), live: true)
+        func say(_ fields: String) { host.demo([Data(("{" + fields + "}").utf8)]) }
+        func update(_ id: String, _ state: String, _ more: String) {
+            let seq = session.lastSeq + 1
+            say(#""t":"event","s":"codex:a","seq":\#(seq),"at":\#(seq),"kind":"side.updated","side":"s1","command_id":"\#(id)","state":"\#(state)"\#(more)"#)
         }
         let long = Array(repeating: "A line of an answer long enough to read.", count: 60).joined(separator: "\\n\\n")
-        try update("c1", "asking", #","question":"One?""#)
-        try update("c1", "answered", #","answer":"\#(long)""#)
-        try update("c2", "asking", #","question":"Two?""#)
+        update("c1", "asking", #","question":"One?""#)
+        update("c1", "answered", #","answer":"\#(long)""#)
+        update("c2", "asking", #","question":"Two?""#)
         try await check(SideChatSheet(host: host, session: session, vocabulary: [])) { i in
             let text = Array(repeating: "Another line.", count: (i + 1) * 4).joined(separator: "\\n\\n")
-            session.side.apply(try JSONDecoder().decode(SidePartial.self, from: Data(#"{"s":"codex:a","side":"s1","command_id":"c2","text":"\#(text)"}"#.utf8)))
+            say(#""t":"side.partial","s":"codex:a","side":"s1","command_id":"c2","text":"\#(text)""#)
         } own: {
-            try update("c2", "answered", #","answer":"Done.""#)
+            update("c2", "answered", #","answer":"Done.""#)
             host.ask("Three?", beside: session)
         }
     }
@@ -173,7 +175,7 @@ struct FollowsEndTests {
         try await check(NavigationStack { SessionView(host: host, session: session) }.environment(try model()).environment(AppLock())) { i in
             host.demo([reply(20 + i)])
         } own: {
-            session.promptHanded(session.promptAttempt(text: "go on", attachments: []))
+            session.promptHanded(try #require(session.promptAttempt(text: "go on", attachments: [])))
         }
     }
 }

@@ -262,9 +262,7 @@ struct UnifiedDiffTests {
         #expect(tool.about == "Bashful")
         tool.summary = "swift test…"
         #expect(tool.spokenState == "Running")
-        tool.input = .object([:])
-        tool.ok = true
-        tool.diff = "@@ -1 +1,2 @@\n-a\n+b\n+c"
+        tool = TimelineItem.Tool(name: "Bash", summary: "swift test…", input: .object([:]), diff: "@@ -1 +1,2 @@\n-a\n+b\n+c", ok: true)
         #expect(tool.spoken == "Bash: swift test…")
         #expect(tool.spokenState == "Done, 2 lines added, 1 line removed")
         tool.summary = ""

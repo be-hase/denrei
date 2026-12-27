@@ -2,129 +2,160 @@ import DenreiKit
 import Foundation
 
 /// The Resume sheet as it is filled in (docs/spec/07-ios-app.md#resuming): an ended session's
-/// conversation, started again from this device as a launch in its directory. The sheet shows it,
-/// and says when to ask the Mac.
+/// conversation, started again from this device as a launch in its directory. The core in Rust has the
+/// rules (`daemon/crates/denrei-app/src/resume.rs`). The sheet shows it, and says when to ask the Mac.
 @MainActor
 @Observable
-final class ResumeForm {
-    /// What is to know of the conversation at the Mac before it goes on here.
-    enum Note: Equatable {
-        /// It can be opened to be read.
-        case read(AtMac)
-        case said(String)
-    }
-
-    let host: HostConnection
-    let session: SessionModel
+final class ResumeForm: Identifiable {
+    @ObservationIgnored let host: HostConnection
+    @ObservationIgnored let session: SessionModel
     /// The Mac took it, as the launch of this id: the sheet closes.
     @ObservationIgnored var opens: (String) -> Void = { _ in }
+    @ObservationIgnored private var n: Int64 = 0
 
-    var draft: SettingsDraft
+    private var settings: SettingsDraft
+    var draft: SettingsDraft {
+        get { settings }
+        set { if newValue != settings { does(CoreCall("settings", with: newValue)) } }
+    }
+    /// It goes on as it last ran: no settings are offered.
+    private(set) var keepsItsSettings = false
+    @ObservationIgnored private var openAtMac = false
+    /// The Mac has it open, and it can be opened here to be read.
+    private(set) var opened: AtMac?
+    private var note: Said?
+    /// What is to know of the conversation at the Mac before it goes on here.
+    var says: String? { note?.text }
+    private(set) var ready = false
     private(set) var sending = false
-    var error: String?
+    private var asked: AtMac?
     /// It works at the Mac: what becomes of that is asked.
-    var asking: AtMac?
-    /// The command id of the request last sent, kept while it has no answer.
-    private var attempts = ResumeAttempts()
-    /// What has its conversation at the Mac, as the directory's past conversations say.
-    private let hold = ResumeHold()
+    var asking: AtMac? {
+        get { asked }
+        set { if newValue == nil, asked != nil { does(CoreCall("not_taken")) } }
+    }
+    private var failure: Said?
+    var error: String? {
+        get { failure?.text }
+        set { if newValue == nil, failure != nil { does(CoreCall("read")) } }
+    }
 
-    init(host: HostConnection, session: SessionModel) {
+    fileprivate init(host: HostConnection, session: SessionModel) {
         self.host = host
         self.session = session
-        draft = session.resumeSettings(in: host)
+        settings = SettingsDraft(agent: session.summary.agent)
     }
 
-    /// Takes what the Mac has said by now of what the agent takes, and runs with.
-    func use() {
-        let agent = session.summary.agent
-        draft.use(host.models[agent] ?? [])
-        draft.listedModes = host.permissionModes[agent] ?? draft.listedModes
-        draft.use(defaultsOf: host, path: session.summary.cwd)
-    }
+    private func did<Answer: Decodable>(_ what: CoreCall) -> Answer? { host.did(resume: n, what) }
+    private func does(_ what: CoreCall) { let _: Nothing? = did(what) }
 
-    /// A Claude Code session launched from a device by a Mac that ran it as a background
-    /// session (one that doesn't say where its conversations are): those go on as they last
-    /// ran, so no settings are offered. The Mac's denrei takes the settings given.
-    var keepsItsSettings: Bool {
-        session.summary.agent == .claude && session.summary.surface == .launched && session.held == nil
-    }
+    fileprivate func open() { does(CoreCall("open", ["s": session.id])) }
 
-    /// Open at the Mac, as the session's summary says while the Mac lists it, or as the
-    /// directory's past conversations did.
-    private var openAtMac: Bool {
-        hold.atMac || (session.held == .mac && session.maybeOpenAtMac)
-    }
-
-    private var mac: AtMac? { hold.atMac ? hold.mac : openAtMac ? session.atMac : nil }
-
-    /// The Mac has it open, and it can be opened here to be read.
-    var opened: AtMac? { mac.flatMap { $0.opens ? $0 : nil } }
-
-    var note: Note? {
-        if let opened { return .read(opened) }
-        if openAtMac {
-            return .said(
-                mac?.hold != nil
-                    ? String(localized: "This conversation is open at the Mac. Resuming it here closes it in the terminal there. Anything typed there but not sent is lost.")
-                    : mac?.place == .claudeApp
-                    ? String(localized: "The Claude app at the Mac works in this conversation. Resume it here once that is done.")
-                    : String(localized: "This conversation is open at the Mac. Close it there to resume it here."))
-        }
-        guard session.maybeOpenAtMac, !hold.known else { return nil }
-        return .said(String(localized: "If this session is still open at the Mac, close it there first."))
-    }
-
-    var ready: Bool {
-        (keepsItsSettings || draft.settings != nil) && host.state == .online && (!openAtMac || mac?.hold != nil || opened != nil)
+    func close() {
+        does(CoreCall("close"))
+        host.closed(self)
     }
 
     // MARK: At the Mac
 
-    /// What `hold` looks for, and how.
-    private var asked: (id: String, page: (String?) async throws -> PastConversations)? {
-        let s = session.summary
-        guard host.state == .online, host.resumeAgents.contains(s.agent),
-              let id = session.conversationID else { return nil }
-        return (id, { [host] in try await host.history(agent: s.agent, path: s.cwd, cursor: $0) })
-    }
+    /// How often it is looked again while something at the Mac has it: it may be done, or start
+    /// to work.
+    static let every: Duration = .seconds(5)
 
     /// Looks whether its conversation is open at the Mac, and again while it is: the Claude app
     /// may be done answering, or the terminal closed.
-    func followAtMac() async {
-        guard let asked else { return }
-        await hold.follow(asked.id, while: { openAtMac }, ask: asked.page)
+    func followAtMac(every: Duration = every) async {
+        while await look(), openAtMac {
+            do { try await Task.sleep(for: every) } catch { return }
+        }
     }
 
-    func checkAtMac() async {
-        guard let asked else { return }
-        await hold.look(for: asked.id, ask: asked.page)
+    /// Nothing changes when the Mac can't tell. False when it can't be asked.
+    @discardableResult
+    func look() async -> Bool {
+        struct At: Decodable { let agent, path: String }
+        guard let at: At = did(CoreCall("look")) else { return false }
+        var cursor: String?
+        var page = 1
+        while true {
+            guard let result = try? await host.send(.launchHistory(agent: Agent(rawValue: at.agent), path: at.path, cursor: cursor))
+            else { return true }
+            // Its titles are for the sessions, also when no sheet (none is 0) wants the rest any more.
+            let next: String? = host.did(resume: Task.isCancelled ? 0 : n, CoreCall("listed", [
+                "agent": at.agent, "page": page, "cursor": cursor, "data": resultData(result.data),
+            ]))
+            guard let next else { return true }
+            cursor = next
+            page += 1
+        }
     }
 
     // MARK: Resuming
 
-    func start() {
-        guard openAtMac, let mac, let hold = mac.hold else { return start(taking: nil) }
-        if mac.state == .idle { start(taking: TakeOver(hold: hold)) } else { asking = mac }
+    private struct Started: Decodable {
+        let request: LaunchRequest
+        /// What of its settings isn't the Mac's default; nil when none were offered.
+        let own: LaunchSettings?
+        let command: String
     }
 
-    func start(taking takeOver: TakeOver?) {
-        guard !sending, let settings = keepsItsSettings ? session.summary.launchSettings : draft.settings,
-              let request = session.resumeRequest(settings: settings, takeOver: takeOver, read: opened?.read == true)
-        else { return }
-        let commandID = attempts.commandID(for: request)
-        if !keepsItsSettings { host.remember(settings, for: request.agent, path: request.candidate.path) }
-        sending = true
+    /// `takeOver`: chosen for what `asking` says.
+    func start(taking takeOver: TakeOver? = nil) {
+        guard let said: Started = did(CoreCall("start", ["take_over": takeOver])) else { return }
+        if let own = said.own { LaunchSettings.remember(own, for: said.request.agent) }
         Task {
-            defer { sending = false }
             do {
-                opens(try await host.launch(request, commandID: commandID))
+                let id = try await host.launch(said.request, commandID: said.command)
+                does(CoreCall("taken"))
+                opens(id)
             } catch {
-                attempts.failed(error)
                 // What has it at the Mac may have changed.
-                await checkAtMac()
-                self.error = LaunchRefusal.text(error, for: .resume)
+                await look()
+                does(CoreCall("failed", [
+                    "refused": error is HostConnection.CommandFailed, "why": LaunchRefusal.text(error, for: .resume),
+                ]))
             }
         }
+    }
+
+    // MARK: What the core says
+
+    struct Changes: Decodable {
+        fileprivate let n: Int64
+        fileprivate let set: CoreSet<ResumeForm>?
+    }
+
+    func take(_ changes: Changes) {
+        if n == 0 { n = changes.n }
+        if n == changes.n { changes.set?.apply(to: self) }
+    }
+}
+
+extension ResumeForm: CoreMirror {
+    static func setter(_ name: CoreObject.Name, _ fields: CoreObject) throws -> Setter? {
+        switch name.stringValue {
+        case "draft": try set(\.settings, name, fields)
+        case "keeps_settings": try set(\.keepsItsSettings, name, fields)
+        case "open_at_mac": try set(\.openAtMac, name, fields)
+        case "opened": try set(\.opened, name, fields)
+        case "says": try set(\.note, name, fields)
+        case "ready": try set(\.ready, name, fields)
+        case "sending": try set(\.sending, name, fields)
+        case "asking": try set(\.asked, name, fields)
+        case "error": try set(\.failure, name, fields)
+        // Its session, which it was made for.
+        case "s": { _ in }
+        default: nil
+        }
+    }
+}
+
+extension HostConnection {
+    /// Opens the Resume sheet for `session`.
+    func resuming(_ session: SessionModel) -> ResumeForm {
+        let new = ResumeForm(host: self, session: session)
+        resume = new
+        new.open()
+        return new
     }
 }

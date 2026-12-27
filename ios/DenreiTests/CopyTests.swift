@@ -42,6 +42,13 @@ struct CopyTests {
         try? JSONDecoder().decode(CommandResult.self, from: Data(json.utf8))
     }
 
+    /// New Session as it opens, or as it is, with what a launch left for it.
+    private func form(_ host: HostConnection) -> NewSessionForm {
+        let form = host.newSession()
+        form.showSettled()
+        return form
+    }
+
     private func launch(_ state: String, _ more: String = "") -> Data {
         Data(#"{"t":"event","s":"","seq":9,"at":9,"kind":"launch.updated","launch":"k2","agent":"codex","path":"/w/app","worktree":false,"state":"\#(state)","device":"d"\#(more)}"#.utf8)
     }
@@ -50,7 +57,7 @@ struct CopyTests {
         let hosts = FakeHosts()
         let (host, _) = connection(hosts)
         let session = try #require(host.sessions[original])
-        #expect(session.elsewhere?.app == "ChatGPT" && !session.openAtMac)
+        #expect(session.elsewhere?.app == "ChatGPT" && !session.may.openAtMac)
         #expect(AtMac.label(session.elsewhere) == String(localized: "Open in the \("ChatGPT") App"))
         // Free again, or ended.
         host.demo([Data(#"{"t":"event","s":"\#(original)","seq":2,"at":2,"kind":"session.updated",\#(summary(original).dropFirst())"#.utf8)], path: .local)
@@ -95,8 +102,8 @@ struct CopyTests {
         await host.continueInCopy(session)
         #expect(asked.ops.count == 2 && session.startingCopy)
         // New Session has a form to begin from, for one sent from there.
-        #expect(host.failedRequest("k3") == nil)
-        #expect(host.failedRequest("k2")?.prompt == "now the changelog")
+        #expect(!host.launching.changeable.contains("k3"))
+        #expect(host.launching.changeable.contains("k2"))
     }
 
     @Test func aRefusedCopyKeepsWhatIsWritten() async throws {
@@ -116,7 +123,7 @@ struct CopyTests {
         func discarded(_ command: String, _ seq: Int) -> Data {
             Data(#"{"t":"event","s":"\#(original)","seq":\#(seq),"at":\#(seq),"kind":"prompt.state","command_id":"\#(command)","state":"discarded","reason":"open","detail":{"code":"codex_open_in_app"}}"#.utf8)
         }
-        let sent = session.promptAttempt(text: "go on", attachments: [])
+        let sent = try #require(session.promptAttempt(text: "go on", attachments: []))
         session.promptHanded(sent)
         session.promptSettled(sent)
         host.demo([discarded(sent.commandID, 5)], path: .local)
@@ -125,7 +132,7 @@ struct CopyTests {
         // One sent with a launch that resumed it.
         session.draft = ""
         let dir = LaunchCandidate(name: "app", path: "/w/app", lastUsed: 0, git: true)
-        host.keep(LaunchRequest(agent: .codex, candidate: dir, worktree: false, prompt: "and the tests", resume: "x"),
+        host.launching.keep(LaunchRequest(agent: .codex, candidate: dir, worktree: false, prompt: "and the tests", resume: "x"),
                   of: "k7", commandID: "c7")
         host.demo([discarded("c7", 6)], path: .local)
         #expect(session.draft == "and the tests")
@@ -139,12 +146,12 @@ struct CopyTests {
         let hosts = FakeHosts()
         let (host, _) = connection(hosts)
         let session = try #require(host.sessions[original])
-        #expect(!session.archived)
+        #expect(!session.may.archived)
         let archived = summary(original).replacingOccurrences(of: #""launch":{"#, with: #""launch":{"archived":true,"#)
         host.demo([Data(#"{"t":"event","s":"\#(original)","seq":2,"at":2,"kind":"session.updated",\#(archived.dropFirst())"#.utf8)], path: .local)
-        #expect(session.archived && session.elsewhere == nil)
+        #expect(session.may.archived && session.elsewhere == nil)
         // One sent just before comes back.
-        let sent = session.promptAttempt(text: "go on", attachments: [])
+        let sent = try #require(session.promptAttempt(text: "go on", attachments: []))
         session.promptHanded(sent)
         session.promptSettled(sent)
         host.demo([Data(#"{"t":"event","s":"\#(original)","seq":3,"at":3,"kind":"prompt.state","command_id":"\#(sent.commandID)","state":"discarded","reason":"r","detail":{"code":"codex_archived"}}"#.utf8)], path: .local)
@@ -159,30 +166,30 @@ struct CopyTests {
             Data(#"{"t":"event","s":"\#(original)","seq":\#(seq),"at":\#(seq),"kind":"prompt.state","command_id":"\#(command)","state":"discarded","reason":"open","detail":{"code":"codex_open_in_app"}}"#.utf8)
         }
         // Its answer is in: the composer is empty.
-        let sent = session.promptAttempt(text: "like this", attachments: ["img1", "img2"])
+        let sent = try #require(session.promptAttempt(text: "like this", attachments: ["img1", "img2"]))
         session.promptHanded(sent)
         session.promptSettled(sent)
         host.demo([discarded(sent.commandID, 5)], path: .local)
         #expect(session.draft == "like this" && session.images.chips.count == 2)
-        #expect(session.imagesBack(sent.commandID) && session.items.isEmpty && session.pending.isEmpty)
+        #expect(session.dropped(sent.commandID) && session.items.isEmpty && session.pending.isEmpty)
         // They are uploaded anew: the Mac took those uploads with the instruction.
         #expect(session.images.chips.allSatisfy { $0.uploadedID == nil })
         // Before its answer: those in the composer stay, and aren't doubled.
         session.draft = ""
-        session.images.removeAll()
+        _ = session.images.handOver()
         session.images.keep(["img3"], from: host.host.id)
-        let early = session.promptAttempt(text: "", attachments: ["img3"])
+        let early = try #require(session.promptAttempt(text: "", attachments: ["img3"]))
         session.promptHanded(early)
         host.demo([discarded(early.commandID, 6)], path: .local)
-        #expect(session.images.chips.count == 1 && session.imagesBack(early.commandID) && session.draft.isEmpty)
+        #expect(session.images.chips.count == 1 && session.dropped(early.commandID) && session.draft.isEmpty)
         // No room for them: its row stays, and says so.
-        session.images.removeAll()
+        _ = session.images.handOver()
         let most = AttachmentTransfer.maxPerMessage
         session.images.keep((0..<most).map { "other\($0)" }, from: host.host.id)
-        let full = session.promptAttempt(text: "and this", attachments: ["img4"])
+        let full = try #require(session.promptAttempt(text: "and this", attachments: ["img4"]))
         session.promptHanded(full)
         host.demo([discarded(full.commandID, 7)], path: .local)
-        #expect(session.images.chips.count == most && !session.imagesBack(full.commandID))
+        #expect(session.images.chips.count == most && !session.dropped(full.commandID))
         #expect(session.items.count == 1 && session.draft.isEmpty)
     }
 
@@ -191,8 +198,6 @@ struct CopyTests {
         let (host, asked) = connection(hosts)
         let dir = LaunchCandidate(name: "app", path: "/w/app", lastUsed: 0, git: true)
         let request = LaunchRequest(agent: .codex, candidate: dir, worktree: false, prompt: "", resume: "r", draft: "and the docs")
-        let stored = try JSONDecoder().decode(LaunchRequest.self, from: JSONEncoder().encode(request))
-        #expect(stored == request && stored.kept?.conversation.mac?.copy == true)
         let images = ImageDraft()
         images.keep(["img1"], from: host.host.id)
         _ = try await host.launch(request, images: images)
@@ -213,11 +218,12 @@ struct CopyTests {
         host.demo([launch("bound", #","session":"\#(read)""#)], path: .local)
         #expect(session.draft.isEmpty && session.images.chips.count == 1)
         // Its answer was lost, and the launch's own update tells: the text goes along, and only once.
-        host.unansweredLaunch = UnansweredLaunch(request: request, commandID: "c9")
-        host.demo([Data(#"{"t":"event","s":"","seq":10,"at":10,"kind":"launch.updated","launch":"k9","agent":"codex","path":"/w/app","worktree":false,"state":"bound","device":"d","command_id":"c9","session":"\#(read)"}"#.utf8)], path: .local)
+        host.launching.keep(unanswered: request)
+        let lost = try #require(host.unansweredLaunch?.commandID)
+        host.demo([Data(#"{"t":"event","s":"","seq":10,"at":10,"kind":"launch.updated","launch":"k9","agent":"codex","path":"/w/app","worktree":false,"state":"bound","device":"d","command_id":"\#(lost)","session":"\#(read)"}"#.utf8)], path: .local)
         #expect(session.draft == "and the docs" && host.unansweredLaunch == nil)
         session.draft = ""
-        host.giveDraft("and the docs", of: "k9")
+        host.launching.giveDraft("and the docs", of: "k9")
         #expect(session.draft.isEmpty)
     }
 
@@ -227,17 +233,17 @@ struct CopyTests {
         let (host, _) = connection(hosts)
         let dir = LaunchCandidate(name: "app", path: "/w/app", lastUsed: 0, git: true)
         _ = try await host.launch(LaunchRequest(agent: .codex, candidate: dir, worktree: false, prompt: "a long one"))
-        #expect(host.failedRequest("k2") == nil, "it is still starting")
+        #expect(!host.launching.changeable.contains("k2"), "it is still starting")
         host.demo([launch("failed", #","reason":"no""#)], path: .local)
-        #expect(host.failedRequest("k2")?.prompt == "a long one")
-        host.change(failed: "k2")
-        #expect(host.changeRequest && host.settledLaunch?.request?.prompt == "a long one")
+        #expect(host.launching.changeable.contains("k2"))
+        host.launching.change(failed: "k2")
+        #expect(host.launching.changeRequest && form(host).prompt == "a long one")
         // Nothing was written: nothing to give back.
         let bare = FakeHosts()
         let (other, _) = connection(bare)
         _ = try await other.launch(LaunchRequest(agent: .codex, candidate: dir, worktree: false, prompt: ""))
         other.demo([launch("failed", #","reason":"no""#)], path: .local)
-        #expect(other.failedRequest("k2") == nil)
+        #expect(!other.launching.changeable.contains("k2"))
         // To be read: its images never left the device.
         let read = FakeHosts()
         let (third, _) = connection(read)
@@ -246,28 +252,17 @@ struct CopyTests {
         _ = try await third.launch(
             LaunchRequest(agent: .codex, candidate: dir, worktree: false, prompt: "", resume: "r", draft: "and this"), images: images)
         third.demo([launch("failed", #","reason":"no""#)], path: .local)
-        third.change(failed: "k2")
-        #expect(third.settledLaunch?.request?.draft == "and this")
-        #expect(third.launchDraft?.images.chips.map(\.uploadedID) == ["img1"])
+        third.launching.change(failed: "k2")
+        #expect(form(third).prompt == "and this")
+        #expect(form(third).images.chips.map(\.uploadedID) == ["img1"])
         // Asked for again with the form still there: once.
-        third.change(failed: "k2")
-        #expect(third.launchDraft?.images.chips.count == 1)
+        third.launching.change(failed: "k2")
+        #expect(form(third).images.chips.count == 1)
         // The form is given up: they are still there for the next try.
-        third.launchDraft?.images.clear()
-        third.launchDraft = nil
-        third.changed(taken: false)
-        #expect(third.failedRequest("k2") != nil)
-        third.change(failed: "k2")
-        #expect(third.launchDraft?.images.chips.count == 1)
-        // An earlier launch the Mac takes meanwhile isn't what the form has; the one sent from it is.
-        #expect(!third.isForm("earlier"))
-        third.sent(form: "changed")
-        #expect(third.isForm("changed"))
-        // The Mac took the changed one: they went with it.
-        third.launchDraft = nil
-        third.changed(taken: true)
-        third.change(failed: "k2")
-        #expect(third.launchDraft == nil)
+        form(third).closed(locked: false)
+        #expect(third.launching.changeable.contains("k2"))
+        third.launching.change(failed: "k2")
+        #expect(form(third).images.chips.count == 1)
     }
 
     /// The composer it goes to has as many images as an instruction takes already: all are kept,
@@ -290,26 +285,6 @@ struct CopyTests {
         #expect(session.images.tooMany && !session.images.sendable)
         session.images.remove(try #require(session.images.chips.first))
         #expect(session.images.sendable)
-    }
-
-    @Test func aPastConversationAnotherCodexHasGoesOnInACopy() throws {
-        let page = PastConversations(data: .object(["conversations": .array([
-            .object(["id": .string("a"), "running": .bool(true), "at_mac": .bool(true),
-                     "mac": .object(["place": .string("codex"), "state": .string("busy"), "copy": .bool(true)])]),
-        ])]))
-        let past = try #require(page.conversations.first)
-        #expect(past.available)
-        #expect(AtMac.label(past.mac) == String(localized: "Working in Another Codex"))
-        let dir = LaunchCandidate(name: "app", path: "/w/app", lastUsed: 0, git: true)
-        let request = LaunchRequest(agent: .codex, candidate: dir, worktree: false, prompt: "go", resume: "a", copy: true)
-        // Kept across a restart of the app, to be sent again as it was.
-        let kept = try JSONDecoder().decode(LaunchRequest.self, from: JSONEncoder().encode(request))
-        #expect(kept.copy && kept.same(as: request))
-        var resume = request
-        resume.copy = false
-        #expect(!resume.same(as: request))
-        // A new conversation is no copy.
-        #expect(!LaunchRequest(agent: .codex, candidate: dir, worktree: false, prompt: "go", copy: true).copy)
     }
 
     @Test func aMacThatKnowsNoCopiesIsntAskedForOne() async throws {
@@ -337,18 +312,15 @@ struct CopyTests {
     }
 
     @Test func aFailedCopyIsAskedForAnew() throws {
-        let model = try #require({ () -> SessionModel? in
-            let (host, _) = connection(FakeHosts())
-            return host.sessions[original]
-        }())
+        let hosts = FakeHosts()
+        let (host, _) = connection(hosts)
+        let model = try #require(host.sessions[original])
         let dir = LaunchCandidate(name: "app", path: "/w/app", lastUsed: 0, git: true)
         let request = LaunchRequest(agent: .codex, candidate: dir, worktree: false, prompt: "go", resume: "a", copy: true)
-        let first = model.copyAttempts.commandID(for: request)
-        #expect(model.copyAttempts.commandID(for: request) == first, "with no answer, it is the same command")
-        model.notCopied("no")
-        #expect(model.copyAttempts.commandID(for: request) != first)
-        // Put back in the form, it is a copy still.
-        #expect(request.kept?.conversation.mac?.copy == true)
+        let first = model.copyCommand(request)
+        #expect(model.copyCommand(request) == first, "with no answer, it is the same command")
+        model.copyFailed(refused: true, attachments: false, why: "no")
+        #expect(model.copyCommand(request) != first)
     }
 
     @Test func aFirstInstructionTheCopyDidntTakeShowsWhatItSaid() throws {
@@ -356,10 +328,10 @@ struct CopyTests {
         let (host, _) = connection(hosts)
         let session = try #require(host.sessions[original])
         let dir = LaunchCandidate(name: "app", path: "/w/app", lastUsed: 0, git: true)
-        host.keep(LaunchRequest(agent: .codex, candidate: dir, worktree: false, prompt: "and the tests", resume: "x", copy: true),
+        host.launching.keep(LaunchRequest(agent: .codex, candidate: dir, worktree: false, prompt: "and the tests", resume: "x", copy: true),
                   of: "k7", commandID: "c7")
         host.demo([Data(#"{"t":"event","s":"\#(original)","seq":6,"at":6,"kind":"prompt.state","command_id":"c7","state":"discarded","reason":"Codex didn't start the turn (no such model)"}"#.utf8)], path: .local)
         guard case let .user(text, _, _)? = session.items.last?.kind else { Issue.record("no row"); return }
-        #expect(text == "and the tests" && session.failures["c7"] != nil && session.draft.isEmpty)
+        #expect(text == "and the tests" && session.failure(of: "c7") != nil && session.draft.isEmpty)
     }
 }

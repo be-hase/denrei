@@ -16,37 +16,27 @@ final class HostConnection: Identifiable {
     }
 
     nonisolated let id: String
-    /// The New session form's first prompt and images when the lock closed it: given back
-    /// when it opens again.
-    var launchDraft: LaunchForm?
     /// The models of each agent's catalog, as the Mac last gave them (`loadModels`); none
     /// until then, or when it has none.
-    var models: [Agent: [AgentModel]] = [:]
+    var models: [Agent: [AgentModel]] = [:] { didSet { knows() } }
     /// The permission modes each agent takes, as `launch.models` gave them
-    /// (`LaunchSettings.permissionModes`: an older Mac's are Claude Code's five and none for
-    /// Codex); none until then.
-    var permissionModes: [Agent: [String]] = [:]
+    /// (an older Mac's are Claude Code's five and none for Codex); none until then.
+    var permissionModes: [Agent: [String]] = [:] { didSet { knows() } }
     /// What an agent runs with in a directory (`path` nil: wherever) when nothing is chosen, as
     /// the Mac last said (`loadDefaults`); `.some(nil)` when it couldn't.
-    var launchDefaults: [DefaultsFor: LaunchSettings?] = [:]
+    var launchDefaults: [DefaultsFor: LaunchSettings?] = [:] { didSet { knows() } }
     /// The agents whose conversations the Mac resumes (`launch.start` with `resume`), as
     /// `launch.models` said; none until it was asked, and none on an older Mac.
-    var resumeAgents: Set<Agent> = []
-    /// The titles of past conversations as the Mac last listed them (`history`) on this
-    /// connection, by the id of the session each would be, for those that aren't sessions here.
-    var conversationTitles: [String: String] = [:]
+    var resumeAgents: Set<Agent> = [] { didSet { knows() } }
     /// Counts the welcomes: a command meant for one connection's Mac isn't sent on another.
     private(set) var welcomes = 0
-    /// The Mac answers side questions, as its last `welcome` said (`SideChat`).
-    private var sideChat = false
-    /// It can take an instruction out of its queue (`Welcome.Host.promptCancel`).
-    private var promptCancel = false
     private(set) var host: PairedHost
     /// `host` as last stored (or as given), which a change that can't be stored reverts to.
     private var storedHost: PairedHost
     private(set) var state: State = .offline {
         didSet {
             guard state != oldValue else { return }
+            knows()
             connectingSince = state == .connecting ? .now : nil
         }
     }
@@ -81,87 +71,17 @@ final class HostConnection: Identifiable {
         case nil: nil
         }
     }
+    /// What the Mac says and what is done here, as the core in Rust makes of it.
+    private let core = SessionCore()
     private(set) var sessions: [String: SessionModel] = [:]
-    /// Launches from devices, by id: those the welcome listed (starting, or bound to an
-    /// active session) and every one updated since.
-    private(set) var launches: [String: Launch] = [:]
-    /// The active launches the last welcome listed, and those this device started since:
-    /// a replayed event can't make another one active again.
-    private var welcomedLaunches: Set<String> = []
-    private var startedSinceWelcome: Set<String> = []
-    /// Host-wide notices of the last day, until dismissed.
-    private(set) var hostNotices: [HostNotice] = []
-    /// Those dismissed (the latest 100), so a replay doesn't bring them back.
-    private var dismissedNotices: [Int64] = [] {
-        didSet { UserDefaults.standard.set(dismissedNotices, forKey: "hostNoticesDismissed." + id) }
-    }
-    /// Launches this device started that failed, until their reason was seen (`LaunchView`).
-    var unseenFailures: Set<String> { Set(unseenFailureRecords.keys) }
-    /// What they showed, kept across restarts of the app (also one offline).
-    /// The latest `keptUnseen`, written in order off the main actor.
-    private var unseenFailureRecords: [String: UnseenFailure] = [:] {
-        didSet {
-            if unseenFailureRecords.count > Self.keptUnseen {
-                let oldest = unseenFailureRecords.values.sorted { ($0.at ?? .distantPast) < ($1.at ?? .distantPast) }
-                for failure in oldest.prefix(unseenFailureRecords.count - Self.keptUnseen) {
-                    unseenFailureRecords[failure.id] = nil
-                }
-            }
-            let records = Array(unseenFailureRecords.values)
-            let key = UnseenFailure.key(host: id)
-            Self.storing.async { [UnseenFailure].store(records, key) }
-        }
-    }
-    private static let keptUnseen = 20
-    /// Writes what is kept, in order, off the main actor.
-    private static let storing = DispatchQueue(label: "denrei.launch-store")
-    /// The launches this device started (the latest 100), across restarts of the app.
-    private var startedHere: [String] = [] {
-        didSet { UserDefaults.standard.set(startedHere, forKey: "launchesStartedHere." + id) }
-    }
-    /// Failures of those whose reason was seen or dismissed (the latest 100).
-    private var seenFailures: [String] = [] {
-        didSet { UserDefaults.standard.set(seenFailures, forKey: "launchFailuresSeen." + id) }
-    }
-    private func unseenHere(_ id: String) -> Bool { startedHere.contains(id) && !seenFailures.contains(id) }
-    /// Launches shown ended or failed only because nothing said otherwise: what the Mac says
-    /// of them later (a welcome, an event) is taken over it.
-    private var inferred: Set<String> = []
-    /// When ended launches were first seen ended, in order, to keep only the latest
-    /// (`trimLaunches`).
-    private(set) var endedOrder: [String: Int] = [:]
-    private var endedCount = 0
-    /// Ended launches kept beyond those still in use.
-    private static let keptEnded = 50
-    /// Request ids of launch attempts, by their command id: a late result may name either.
-    private var launchAttempts: [String: String] = [:]
-    /// Launches whose stop failed (`launch.stop_failed`), until one is told to have worked
-    /// (`launch.stopped`): End tries again.
-    private(set) var stopFailures: Set<String> = []
-    /// The command ids of the launches this device sent (the latest 20), across restarts of
-    /// the app: a launch naming one is this device's, even if its answer never came.
-    private var sentLaunches: [String] = [] {
-        didSet { UserDefaults.standard.set(sentLaunches, forKey: "launchCommandsSent." + id) }
-    }
-    /// Replayed bindings of launches this device knows of: they started, whatever came next.
-    /// Kept until a replay is caught up, through one cut short.
-    private var replayedBound: [String: Launch] = [:]
-    /// Uploads a launch was refused for (`bad_attachment`), also when the answer came late:
-    /// a form sending them again uploads them anew instead.
-    var refusedAttachments: Set<String> = []
-    /// The launch New session sent last, while its answer is unknown: kept here, beyond the
-    /// sheet, so a new try reuses its command id.
-    var unansweredLaunch: UnansweredLaunch? {
-        didSet {
-            if unansweredLaunch != oldValue { UnansweredLaunch.store(unansweredLaunch, UnansweredLaunch.key(host: id)) }
-            if unansweredLaunch?.commandID != oldValue?.commandID { launchAttempts = [:] }
-        }
-    }
-    /// The unanswered launch's late result, until New session shows it (also kept across
-    /// restarts of the app).
-    var settledLaunch: SettledLaunch? {
-        didSet { if settledLaunch != oldValue { SettledLaunch.store(settledLaunch, SettledLaunch.key(host: id)) } }
-    }
+    /// The launches of the Mac, and what was sent for them here.
+    @ObservationIgnored private(set) lazy var launching = Launching(host: self)
+    /// New Session, while it is open, or kept as the lock closed it.
+    @ObservationIgnored var form: NewSessionForm?
+    /// The Resume sheet that is open.
+    @ObservationIgnored var resume: ResumeForm?
+    /// What End Sessions lists.
+    private(set) var ends: [EndItem] = []
     private(set) var hostName: String
     /// Called when `host` changed in a way worth storing (a new discovery key or grant).
     /// False if it couldn't be stored.
@@ -270,9 +190,6 @@ final class HostConnection: Identifiable {
     /// A launch this device started from a session's screen (`/clear`): the Mac's screen
     /// opens it, in place of that session.
     var openLaunch: String?
-    /// A copy that couldn't be made, asked for again: New Session opens with what was asked
-    /// (`settledLaunch`).
-    var changeRequest = false
     #if DEBUG
     /// Answers commands in place of a Mac (Demo.swift).
     var demoAnswer: ((Command.Op) -> CommandResult?)?
@@ -286,40 +203,19 @@ final class HostConnection: Identifiable {
         storedHost = host
         self.keys = keys
         hostName = host.name
-        unansweredLaunch = UnansweredLaunch.stored(UnansweredLaunch.key(host: id))
-        startedHere = UserDefaults.standard.stringArray(forKey: "launchesStartedHere." + id) ?? []
-        sentLaunches = UserDefaults.standard.stringArray(forKey: "launchCommandsSent." + id) ?? []
-        seenFailures = UserDefaults.standard.stringArray(forKey: "launchFailuresSeen." + id) ?? []
-        dismissedNotices = (UserDefaults.standard.array(forKey: "hostNoticesDismissed." + id) as? [Int64]) ?? []
-        for failure in [UnseenFailure].stored(UnseenFailure.key(host: id)) ?? [] {
-            unseenFailureRecords[failure.id] = failure
-            launches[failure.id] = failure.launch
-            if failure.inferred == true { inferred.insert(failure.id) }
-        }
-        settledLaunch = SettledLaunch.stored(SettledLaunch.key(host: id))
+        launching.restore()
     }
 
     /// Sessions in display order: most recent first within each section, then by id, so
     /// that sessions with the same time (none seen yet, say) keep their places.
     func sessions(in section: SessionSection) -> [SessionModel] {
         sessions.values
-            .filter { $0.summary.section == section }
+            .filter { $0.section == section }
             .sorted { ($0.lastActivity, $1.id) > ($1.lastActivity, $0.id) }
     }
 
-    private func newSession(_ summary: SessionSummary) -> SessionModel {
-        let model = SessionModel(summary: summary)
-        model.side.offered = sideChat
-        model.cancelsPrompts = promptCancel
-        model.host = host.id
-        // Of one the user named, it may be that name (`SessionModel.summary`).
-        let title = conversationTitles.removeValue(forKey: summary.id)
-        if summary.label?.isEmpty ?? true { model.conversationTitle = title }
-        return model
-    }
-
     var needsAttention: Int {
-        sessions.values.count { $0.summary.section == .needsYou }
+        sessions.values.count { $0.section == .needsYou }
     }
 
     // MARK: Lifecycle
@@ -830,7 +726,7 @@ final class HostConnection: Identifiable {
     /// go out again.
     private func resumed() {
         for model in sessions.values { model.images.resume(to: self) }
-        launchDraft?.images.resume(to: self)
+        form?.images.resume(to: self)
         flushOutbox()
         // Shares, as after `caught_up`.
         caughtUpHook?()
@@ -847,11 +743,7 @@ final class HostConnection: Identifiable {
                 // Only results of outbox commands. The rest waits for the channel's resumption:
                 // it won't come again.
                 if case .result(let r)? = try? ServerMessage(json: data) {
-                    if let command = lateLaunchCommand(r) {
-                        lateLaunchResult(r, command: command)
-                    } else if let id = r.id ?? (r.commandID.isEmpty ? nil : r.commandID) {
-                        settled(id, r)
-                    }
+                    late(r)
                     continue
                 }
                 if held?.session !== session { held = (session, []) }
@@ -876,201 +768,197 @@ final class HostConnection: Identifiable {
         throw .unexpected(ConnectionError.Reason.unstored)
     }
 
+    /// What of a message says who it is for: the rest of a session's is the core's to read.
+    private struct Envelope: Decodable {
+        let t: String
+        let s: String?
+        let seq: Int64?
+        let kind: String?
+        /// Of an answered approval.
+        let n: Int64?
+        let decision: String?
+
+        /// The Mac's own word to this app, beside what the core makes of it.
+        var toApp: Bool { ["welcome", "host", "result", "unpaired.ack", "refused"].contains(t) }
+
+        init(from decoder: any Decoder) throws {
+            let o = try CoreObject(decoder)
+            t = try o("t")
+            s = try? o.some("s")
+            seq = try? o.some("seq")
+            kind = try? o.some("kind")
+            n = try? o.some("n")
+            decision = try? o.some("decision")
+        }
+    }
+
     private func handle(_ data: Data) {
-        let message: ServerMessage
-        do {
-            message = try ServerMessage(json: data)
-        } catch {
+        guard let envelope = try? JSONDecoder().decode(Envelope.self, from: data),
+              let message = envelope.toApp ? try? ServerMessage(json: data) : .unknown(type: envelope.t) else {
             Log.shared.add("host \(id.prefix(6)): undecodable message")
             return
         }
-        switch message {
-        case .welcome(let w):
-            welcomes += 1
-            state = .online
-            refused = false
-            outdated = nil
-            outdatedByMac = false
-            replaying = true
-            hostName = w.host.name
-            sideChat = w.host.sideChat
-            promptCancel = w.host.promptCancel
-            for model in sessions.values {
-                model.side.offered = sideChat
-                model.cancelsPrompts = promptCancel
-            }
-            var changed = host.update(discoveryKey: w.host.discoveryKey)
-            // Every welcome brings a grant for the relay that lasts longer than the last.
-            if host.update(grant: w.host.grant, device: keys.signer.publicKey) { changed = true }
-            // The enrollment sealed messages carry: the daemon's current one. One that replaces
-            // another was made by a pairing this device didn't keep.
-            let enrolled = host.enrollment
-            if host.update(enrollment: w.host.enrollment) {
-                changed = true
-                if enrolled != nil {
-                    Log.shared.add("host \(id.prefix(6)): paired again at the Mac")
-                }
-            }
-            if host.name != w.host.name {
-                host.name = w.host.name
-                changed = true
-            }
-            // A Mac that uses the local network only: its grant isn't used from now on.
-            if host.update(localOnly: !w.host.internet) { changed = true }
-            // A hub relays channels to the local-only Macs on its network.
-            if host.update(hub: w.host.hub) { changed = true }
-            if changed { storeDetails() }
-            // The Mac's own addresses, which link it to a hub: a cache, as the last address.
-            if host.update(addresses: w.host.addrs) {
-                Log.shared.add("host \(id.prefix(6)): addresses \(host.addresses.joined(separator: " "))")
-                storeCache()
-            }
-            // A session may have been named, and its name cleared, meanwhile.
-            conversationTitles = [:]
-            let listed = Set(w.sessions.map(\.id))
-            for s in w.sessions {
-                let model = sessions[s.id] ?? newSession(s)
-                sessions[s.id] = model
-                model.welcomed(s)
-            }
-            // The Mac lists open sessions only: one missing has closed meanwhile.
-            for (id, model) in sessions where !listed.contains(id) {
-                let open = model.summary.status != .closed
-                model.markClosed()
-                if open { closed(model) }
-            }
-            for (sid, reason) in w.gaps {
-                sessions[sid]?.noteGap(reason)
-            }
-            // The welcome lists the active ones; one missing has ended meanwhile, and the
-            // replay may say how (`caughtUp` settles it otherwise).
-            // A bound launch whose session is open but rc off isn't listed, yet still runs.
-            welcomedLaunches = Set(w.launches.map(\.id))
-                .union(w.sessions.filter { $0.status != .closed }.compactMap(\.launchID))
-            startedSinceWelcome = []
-            for launch in w.launches {
-                claim(launch)
-                overrule(launch.id)
-                launches[launch.id] = launch
-            }
-            // Bound while this device was away, then disconnected (so not listed as a launch):
-            // its open session names it.
-            for s in w.sessions where s.status != .closed {
-                guard let lid = s.launchID, launches[lid]?.state == .starting || inferred.contains(lid) else {
-                    continue
-                }
-                overrule(lid)
-                launches[lid]?.reason = nil
-                launches[lid]?.state = .bound
-                launches[lid]?.session = s.id
-                launches[lid]?.attachHint = s.attachHint
-            }
-        case .event(let e):
-            if e.s.isEmpty {
-                hostCursor = max(hostCursor ?? 0, e.seq)
-                switch e.body {
-                case .launchUpdated(let launch):
-                    applyLaunch(launch)
-                case let .notice(level, code, text, launch, _):
-                    launchNotice(code, launch)
-                    // About a launch not bound to a session (one that couldn't be stopped);
-                    // replayed too, when recent. One that says a stop succeeded only takes
-                    // the failure's notice away.
-                    let recent = Date.now.unixMilliseconds - e.at < 24 * 3600 * 1000
-                    if code != "launch.stopped", recent, !dismissedNotices.contains(e.seq),
-                       !hostNotices.contains(where: { $0.id == e.seq }) {
-                        hostNotices.append(HostNotice(
-                            id: e.seq, level: level, text: text.userText, launch: launch))
-                    }
-                default:
-                    break
-                }
+        if case .welcome(let w) = message { welcomed(w) }
+        let s = envelope.t == "event" ? envelope.s.flatMap { $0.isEmpty ? nil : $0 } : nil
+        // Before: a session new here that needs you changes the widget too.
+        let needed = s.flatMap { sessions[$0] }.map { $0.section == .needsYou }
+        if envelope.t != "result" { take(core.said(data, images: s.flatMap { sessions[$0] }?.images.chips ?? [])) }
+        switch envelope.t {
+        case "event":
+            guard let s else {
+                if let seq = envelope.seq { hostCursor = max(hostCursor ?? 0, seq) }
                 return
             }
-            // Before: a session new here that needs you changes the widget too.
-            let needed = sessions[e.s].map { $0.summary.section == .needsYou }
-            if case .sessionUpdated(let s) = e.body, sessions[e.s] == nil {
-                let model = newSession(s)
-                // Replayed, so not in the welcome's list: it has closed.
-                if replaying { model.markClosed() }
-                sessions[e.s] = model
-                giveDrafts()
+            guard let model = sessions[s] else { return }
+            if envelope.kind == "approval.resolved", let n = envelope.n, let decision = envelope.decision {
+                model.resolved(n, Decision(rawValue: decision))
             }
-            if case let .notice(_, code, _, launch, _) = e.body { launchNotice(code, launch) }
-            let open = sessions[e.s].map { $0.summary.status != .closed } ?? false
-            if case let .promptState(command, state, _, _) = e.body, state == .discarded || state == .rejected, let sent = sentPrompts.first(where: { $0.commandID == command }) {
-                // What a launch was sent with, not delivered: its row says so, with the words, or they
-                // go back into the composer.
-                sessions[e.s]?.handed(sent.commandID, sent.request.prompt, attachments: sent.request.attachments)
-            }
-            sessions[e.s]?.apply(e, live: !replaying)
-            if !replaying, let model = sessions[e.s], (model.summary.section == .needsYou) != needed {
-                needsYouChanged?()
-            }
-            if open, let model = sessions[e.s], model.summary.status == .closed { closed(model) }
-        case .caughtUp:
+            if !replaying, (model.section == .needsYou) != needed { needsYouChanged?() }
+        case "caught_up":
             replaying = false
-            for model in sessions.values { model.caughtUp() }
             // Uploads cut off by the connection go on, also of drafts not shown now.
             for model in sessions.values { model.images.resume(to: self) }
-            launchDraft?.images.resume(to: self)
+            form?.images.resume(to: self)
             caughtUpHook?()
-            // One whose binding was replayed, and that isn't listed, started and has ended since
-            // (unless the replay said how it ended).
-            for (id, bound) in replayedBound.sorted(by: { $0.key < $1.key })
-            where !welcomedLaunches.contains(id) && !startedSinceWelcome.contains(id) && launches[id]?.active != false {
-                overrule(id)
-                inferred.insert(id)
-                launches[id] = bound
-                launches[id]?.state = .ended
-                endedSeen(id)
-            }
-            // Listed through its open session only (rc off): bound, as replayed.
-            for (id, bound) in replayedBound where welcomedLaunches.contains(id) && launches[id] == nil {
-                launches[id] = bound
-            }
-            replayedBound = [:]
-            // Active when last seen, but not any more, and the replay didn't say how it ended.
-            for (id, launch) in launches.sorted(by: { $0.key < $1.key })
-            where launch.active && !welcomedLaunches.contains(id) && !startedSinceWelcome.contains(id) {
-                inferred.insert(id)
-                endedSeen(id)
-                launches[id]?.state = launch.state == .starting ? .failed : .ended
-                if launch.state == .starting {
-                    launches[id]?.reason = MacText(String(localized: "It ended while this device wasn't connected."))
-                    if unseenHere(id), let failed = launches[id] {
-                        unseenFailureRecords[id] = UnseenFailure(failed, inferred: true)
-                    }
-                }
-            }
-            // As the launches stand now.
-            settleCopies()
-            trimLaunches()
             flushOutbox()
-        case .sidePartial(let partial):
-            sessions[partial.s]?.side.apply(partial)
+        default: break
+        }
+        switch message {
         case .host(let update):
             // A device was revoked at the Mac: its tags change.
             if host.update(discoveryKey: update.discoveryKey) { storeDetails() }
         case .result(let r):
-            if let id = r.id, let waiter = pending.removeValue(forKey: id)?.waiter {
-                waiter.resume(returning: r)
-            } else if let command = lateLaunchCommand(r) {
-                lateLaunchResult(r, command: command)
-            } else if let id = r.id ?? (r.commandID.isEmpty ? nil : r.commandID) {
-                // The result of an outbox command whose wait ended: it names the command by
-                // `command_id`.
-                settled(id, r)
-            }
+            if let id = r.id, let waiter = pending.removeValue(forKey: id)?.waiter { waiter.resume(returning: r) } else { late(r) }
         case .unpairedAck(let enrollment):
             // The Mac took this device's `unpaired`, for the enrollment held (or the one it
             // has, if this device never learned it).
             guard let enrollment, host.enrollment == nil || enrollment == host.enrollment else { return }
             unpaired(true)
-        case .refused, .unknown:
+        default:
             // A refusal comes only in place of `welcome`.
             break
         }
+    }
+
+    /// The connection is up, and what the Mac says of itself.
+    private func welcomed(_ w: Welcome) {
+        welcomes += 1
+        replaying = true
+        state = .online
+        refused = false
+        outdated = nil
+        outdatedByMac = false
+        hostName = w.host.name
+        var changed = host.update(discoveryKey: w.host.discoveryKey)
+        // Every welcome brings a grant for the relay that lasts longer than the last.
+        if host.update(grant: w.host.grant, device: keys.signer.publicKey) { changed = true }
+        // The enrollment sealed messages carry: the daemon's current one. One that replaces
+        // another was made by a pairing this device didn't keep.
+        let enrolled = host.enrollment
+        if host.update(enrollment: w.host.enrollment) {
+            changed = true
+            if enrolled != nil {
+                Log.shared.add("host \(id.prefix(6)): paired again at the Mac")
+            }
+        }
+        if host.name != w.host.name {
+            host.name = w.host.name
+            changed = true
+        }
+        // A Mac that uses the local network only: its grant isn't used from now on.
+        if host.update(localOnly: !w.host.internet) { changed = true }
+        // A hub relays channels to the local-only Macs on its network.
+        if host.update(hub: w.host.hub) { changed = true }
+        if changed { storeDetails() }
+        // The Mac's own addresses, which link it to a hub: a cache, as the last address.
+        if host.update(addresses: w.host.addrs) {
+            Log.shared.add("host \(id.prefix(6)): addresses \(host.addresses.joined(separator: " "))")
+            storeCache()
+        }
+    }
+
+    /// A result no one waits for any more: the unanswered launch's, or that of an outbox command
+    /// whose wait ended, which it names by `command_id`.
+    private func late(_ r: CommandResult) {
+        if unansweredLaunch != nil { launching.late(r) }
+        if let id = r.id ?? (r.commandID.isEmpty ? nil : r.commandID) { settled(id, r) }
+    }
+
+    // MARK: The core
+
+    /// Has it do `what` in session `s`, and shows what changed. Its answer.
+    func did<Answer: Decodable>(_ s: String, _ what: CoreCall) -> Answer? { take(core.did(s, what)) }
+
+    /// ...or about the Mac's launches.
+    func did(launches what: CoreCall) { take(core.did(launches: what)) }
+
+    /// ...or in New Session, which has `images`.
+    func did<Answer: Decodable>(form: Int64, images: [ImageChip], _ what: CoreCall) -> Answer? {
+        launching.lend(images)
+        return take(core.did(form: form, images: images, what))
+    }
+
+    /// ...or in the Resume sheet.
+    func did<Answer: Decodable>(resume form: Int64, _ what: CoreCall) -> Answer? { take(core.did(resume: form, what)) }
+
+    /// New Session is done with, or the Resume sheet.
+    func closed(_ form: NewSessionForm) { if self.form === form { self.form = nil } }
+    func closed(_ form: ResumeForm) { if resume === form { resume = nil } }
+
+    /// Tells it what it goes by beside the Mac's messages.
+    private func knows() {
+        let catalogs = models.map { agent, models in
+            (agent.rawValue, CoreFields(["models": models, "modes": permissionModes[agent] ?? []]).inJSON)
+        }
+        take(core.knows([
+            "online": state == .online,
+            "resumes": resumeAgents.map(\.rawValue),
+            "catalogs": JSONValue.object(Dictionary(catalogs, uniquingKeysWith: { a, _ in a })),
+            "defaults": launchDefaults.map { of, runs in
+                CoreFields(["agent": of.agent.rawValue, "path": of.path, "runs": runs]).inJSON
+            },
+        ]))
+    }
+
+    /// Shows what changed; the answer that came with it. Right as something begins to change, SwiftUI
+    /// may draw what waits to be drawn, and what a view does then may ask the core again: what comes of
+    /// that is shown after this, as it counts from it.
+    @discardableResult
+    private func take<Answer>(_ said: CoreAnswer<Answer>?) -> Answer? {
+        guard let said else { return nil }
+        toShow.append { [unowned self] in show(said) }
+        if toShow.count == 1 {
+            while let next = toShow.first {
+                next()
+                toShow.removeFirst()
+            }
+        }
+        return said.answer
+    }
+
+    @ObservationIgnored private var toShow: [() -> Void] = []
+
+    /// Shows what changed, of a session new here too.
+    private func show<Answer>(_ said: CoreAnswer<Answer>) {
+        if let launches = said.launches { launching.take(launches) }
+        for change in said.changes {
+            let model: SessionModel
+            if let known = sessions[change.s] {
+                model = known
+            } else if let summary = change.summary {
+                model = SessionModel(summary: summary, host: self)
+                sessions[change.s] = model
+            } else {
+                continue
+            }
+            let open = model.summary.status != .closed
+            model.take(change)
+            if open, model.summary.status == .closed { closed(model) }
+        }
+        if let form = said.form { self.form?.take(form) }
+        if let resume = said.resume { self.resume?.take(resume) }
+        if let ends = said.ends { self.ends = EndItem.sorted(ends) }
+        launching.letGo()
     }
 
     // MARK: Unpairing
@@ -1233,41 +1121,6 @@ final class HostConnection: Identifiable {
         }
     }
 
-    /// A launch the Mac took from this device, until its first `launch.updated` arrives
-    /// (which may already have). For one `resent`, unknown here and not in the welcome, the
-    /// answer is likely a stored one, for a launch that isn't active now: it shows as ended
-    /// until an event says otherwise.
-    func acceptedLaunch(_ launch: Launch, resent: Bool = false) {
-        startedSinceWelcome.insert(launch.id)
-        if !startedHere.contains(launch.id) { startedHere = Array((startedHere + [launch.id]).suffix(100)) }
-        if let known = launches[launch.id] {
-            // Its failure came first (a replay before a retry's stored answer).
-            if known.state == .failed, unseenHere(launch.id) {
-                unseenFailureRecords[launch.id] = UnseenFailure(known, inferred: inferred.contains(launch.id))
-            }
-            return
-        }
-        var launch = launch
-        if let s = sessions.values.first(where: { $0.summary.launchID == launch.id && $0.summary.status != .closed }) {
-            // Bound already, and its session listed (rc off, so not in welcome.launches).
-            launch.state = .bound
-            launch.session = s.id
-            launch.attachHint = s.summary.attachHint
-        } else if resent, !replaying, !welcomedLaunches.contains(launch.id) {
-            inferred.insert(launch.id)
-            endedSeen(launch.id)
-            launch.state = .ended
-            launch.reason = MacText(String(localized: "It isn't running on the Mac any more."))
-        }
-        launches[launch.id] = launch
-    }
-
-    /// The result of the unanswered launch, come after its wait was given up.
-    func dismissNotice(_ id: Int64) {
-        hostNotices.removeAll { $0.id == id }
-        if !dismissedNotices.contains(id) { dismissedNotices = Array((dismissedNotices + [id]).suffix(100)) }
-    }
-
     /// A session that closed: the images it showed leave this device's cache (shown again,
     /// they come from the Mac while it keeps them).
     private func closed(_ model: SessionModel) {
@@ -1275,265 +1128,6 @@ final class HostConnection: Identifiable {
         guard !ids.isEmpty else { return }
         Task { [host = host.id] in
             for id in ids { await ImageCache.shared.evict(id, host: host) }
-        }
-    }
-
-    /// What was kept about launches, when the host is forgotten.
-    func forgetLaunches() {
-        dismissedNotices = []
-        startedHere = []
-        sentLaunches = []
-        seenFailures = []
-        unseenFailureRecords = [:]
-    }
-
-    /// The reason of a failed launch was shown, or dismissed.
-    func sawFailure(_ id: String) {
-        unseenFailureRecords[id] = nil
-        // Seen: a replay of its failure (a cold start) doesn't bring it back. One only
-        // inferred isn't the Mac's reason: that may still come, and is shown.
-        if !inferred.contains(id), !seenFailures.contains(id) { seenFailures = Array((seenFailures + [id]).suffix(100)) }
-    }
-
-    /// The command id of the unanswered launch, if `r` is its result: named by command id,
-    /// or only by the request id of one of its attempts.
-    private func lateLaunchCommand(_ r: CommandResult) -> String? {
-        guard let unanswered = unansweredLaunch?.commandID else { return nil }
-        if !r.commandID.isEmpty { return r.commandID == unanswered ? unanswered : nil }
-        return r.id.flatMap { launchAttempts[$0] } == unanswered ? unanswered : nil
-    }
-
-    private func lateLaunchResult(_ r: CommandResult, command: String) {
-        guard let unanswered = unansweredLaunch, command == unanswered.commandID else { return }
-        unansweredLaunch = nil
-        launchAttempts = [:]
-        if r.code == "bad_attachment" { refusedAttachments.formUnion(unanswered.request.attachments) }
-        guard r.ok, let id = Self.launchID(r) else {
-            settledLaunch = SettledLaunch(
-                commandID: command,
-                refusal: LaunchRefusal.text(
-                    r.ok ? CommandFailed(code: "bad_response", message: nil) : CommandFailed(code: r.code, message: r.message),
-                    for: .start),
-                request: unanswered.request, attachmentsRefused: r.code == "bad_attachment" ? true : nil)
-            return
-        }
-        let q = unanswered.request
-        acceptedLaunch(
-            Launch(id: id, agent: q.agent, path: q.candidate.path, worktree: q.worktree, state: .starting), resent: true)
-        settledLaunch = SettledLaunch(commandID: command, launch: id)
-        giveDraft(q.draft, of: id)
-    }
-
-    /// What the Mac says of a launch now overrules what was inferred of it: a failure
-    /// inferred is no longer one to tell.
-    private func overrule(_ id: String) {
-        guard inferred.remove(id) != nil else { return }
-        if unseenFailureRecords[id] != nil { unseenFailureRecords[id] = nil }
-    }
-
-    /// Keeps the latest `keptEnded` launches that have ended, beside those still in use: an
-    /// unseen failure, a late answer to show, an open session's.
-    /// The order launches were seen ended in, as events came: the oldest are let go first.
-    private func endedSeen(_ id: String) {
-        endedCount += 1
-        endedOrder[id] = endedCount
-    }
-
-    private func trimLaunches() {
-        let ended = launches.values.filter { !$0.active }.map(\.id)
-        endedOrder = endedOrder.filter { launches[$0.key].map { !$0.active } ?? false }
-        guard ended.count > Self.keptEnded else { return }
-        let open = Set(sessions.values.filter { $0.summary.status != .closed }.compactMap(\.summary.launchID))
-        let inUse = { (id: String) in
-            self.unseenFailureRecords[id] != nil || self.settledLaunch?.launch == id || open.contains(id)
-                || self.stopFailures.contains(id)
-                || self.launches[id]?.session.map { sid in self.sessions[sid].map { $0.summary.status != .closed } ?? false } == true
-        }
-        let evictable = ended.filter { !inUse($0) }.sorted { endedOrder[$0, default: 0] < endedOrder[$1, default: 0] }
-        for id in evictable.prefix(max(0, evictable.count - Self.keptEnded)) {
-            launches[id] = nil
-            endedOrder[id] = nil
-            inferred.remove(id)
-        }
-    }
-
-    private func sentLaunch(_ commandID: String) {
-        if !sentLaunches.contains(commandID) { sentLaunches = Array((sentLaunches + [commandID]).suffix(20)) }
-    }
-
-    /// A launch.* notice: a failed stop, or one that has since worked.
-    private func launchNotice(_ code: String, _ launch: String?) {
-        guard let launch else { return }
-        switch code {
-        case "launch.stop_failed":
-            stopFailures.insert(launch)
-        case "launch.stopped":
-            stopFailures.remove(launch)
-            for notice in hostNotices where notice.launch == launch { dismissNotice(notice.id) }
-        default:
-            break
-        }
-    }
-
-    /// A launch a `launch.updated` names: one this device sent is its own, also when the
-    /// answer never came; for the unanswered one, the update is the Mac's answer.
-    private func claim(_ launch: Launch) {
-        guard let command = launch.commandID, sentLaunches.contains(command) || command == unansweredLaunch?.commandID
-        else { return }
-        if !startedHere.contains(launch.id) { startedHere = Array((startedHere + [launch.id]).suffix(100)) }
-        if command == unansweredLaunch?.commandID {
-            giveDraft(unansweredLaunch?.request.draft, of: launch.id)
-            unansweredLaunch = nil
-            settledLaunch = SettledLaunch(commandID: command, launch: launch.id)
-        }
-    }
-
-    private func applyLaunch(_ launch: Launch) {
-        claim(launch)
-        // Replayed history can't make a launch active: the welcome's snapshot is newer for
-        // one it lists, and one it doesn't list has ended since.
-        if replaying, launch.active, !startedSinceWelcome.contains(launch.id) {
-            let known = launches[launch.id] != nil || welcomedLaunches.contains(launch.id)
-                || startedHere.contains(launch.id) || settledLaunch?.launch == launch.id
-            if launch.state == .bound, known { replayedBound[launch.id] = launch }
-            return
-        }
-        replayedBound[launch.id] = nil
-        let wasInferred = inferred.contains(launch.id)
-        overrule(launch.id)
-        if launch.state == .failed, unseenHere(launch.id), launches[launch.id]?.state != .failed || wasInferred {
-            unseenFailureRecords[launch.id] = UnseenFailure(launch)
-        }
-        launches[launch.id] = launch
-        if !launch.active {
-            endedSeen(launch.id)
-            if !replaying { trimLaunches() }
-        }
-        settleCopies()
-    }
-
-    // MARK: What was sent with a launch
-
-    /// Launches sent from here in this run of the app: what was written for each, until it is
-    /// known to have started, or for the user to have back if it doesn't (the latest 8).
-    private(set) var sentPrompts: [SentLaunch] = []
-
-    struct SentLaunch {
-        /// The launch, once the Mac answered.
-        var id: String?
-        var commandID: String
-        var request: LaunchRequest
-    }
-
-    func keep(_ request: LaunchRequest, of id: String? = nil, commandID: String) {
-        sentPrompts.removeAll { $0.commandID == commandID }
-        sentPrompts = Array((sentPrompts + [SentLaunch(id: id, commandID: commandID, request: request)]).suffix(8))
-        // The images of a launch that failed, and can't be asked for again any more, go too.
-        for id in openedDrafts.keys where launches[id]?.state == .failed && sentRequest(id) == nil {
-            openedDrafts[id] = nil
-        }
-    }
-
-    /// What was written before a conversation was opened to be read, by its launch, until its session
-    /// is here (`giveDrafts`).
-    private var openedDrafts: [String: (text: String, images: [ImageChip])] = [:]
-
-    /// The launches whose text was taken, by whichever answer came first.
-    private var draftsTaken: Set<String> = []
-
-    /// The Mac opened the conversation as launch `id`: what was written goes to its composer, the
-    /// text once.
-    func giveDraft(_ text: String?, of id: String, images: ImageDraft? = nil) {
-        guard let text else { return }
-        let first = draftsTaken.insert(id).inserted
-        let chips = images?.handOver() ?? []
-        let waiting = openedDrafts[id]
-        let written = (text: waiting?.text ?? (first ? text : ""), images: (waiting?.images ?? []) + chips)
-        guard !written.text.isEmpty || !written.images.isEmpty else { return }
-        openedDrafts[id] = written
-        giveDrafts()
-    }
-
-    /// Launch `id` opened a conversation to be read: what was written with it was taken here.
-    func conversationRead(_ id: String) -> Bool { draftsTaken.contains(id) }
-
-    private func giveDrafts() {
-        for (id, written) in openedDrafts {
-            guard let sid = launches[id]?.session, let session = sessions[sid] else { continue }
-            openedDrafts[id] = nil
-            if !written.text.isEmpty, session.draft.trimmingCharacters(in: .whitespacesAndNewlines) != written.text {
-                session.draft = session.draft.appending(dictation: written.text)
-            }
-            session.images.take(written.images, for: self)
-        }
-    }
-
-    /// What was asked for with launch `id`, which failed: for New Session to begin from. Nil when
-    /// nothing was written with it, but for a copy.
-    func failedRequest(_ id: String) -> LaunchRequest? {
-        guard launches[id]?.state == .failed, let request = sentRequest(id)?.request else { return nil }
-        let written = !request.prompt.isEmpty || !request.attachments.isEmpty || request.draft?.isEmpty == false
-            || openedDrafts[id]?.images.isEmpty == false
-        return written || request.copy ? request : nil
-    }
-
-    private func sentRequest(_ id: String) -> SentLaunch? {
-        let command = launches[id]?.commandID
-        return sentPrompts.first { $0.id == id || command != nil && $0.commandID == command }
-    }
-
-    /// The failed launch whose request New Session has, to change, and the launch last sent for it.
-    /// Kept while the lock closes the form.
-    private var changing: (launch: String, sent: String?)?
-
-    /// New Session sent what it has as `commandID`.
-    func sent(form commandID: String) { changing?.sent = commandID }
-
-    /// Whether launch `commandID` is what New Session has: not an earlier one, unanswered until now,
-    /// while it changes a failed launch's request.
-    func isForm(_ commandID: String) -> Bool { changing == nil || changing?.sent == commandID }
-
-    /// New Session is done with the request it had to change: the Mac took it (`taken`), and what
-    /// was kept of the failed launch goes, or it was given up.
-    func changed(taken: Bool) {
-        if taken, let changing { openedDrafts[changing.launch] = nil }
-        changing = nil
-    }
-
-    /// Puts what was asked for with launch `id`, which failed, in New Session.
-    func change(failed id: String) {
-        guard let request = failedRequest(id), let sent = sentRequest(id) else { return }
-        // Images written for a conversation to be read weren't sent: the form has them as they
-        // are. They stay here too, for the next try, until one is taken (`changed`).
-        if let waiting = openedDrafts[id], !waiting.images.isEmpty {
-            let form = launchDraft ?? LaunchForm()
-            form.images.take(waiting.images.filter { chip in !form.images.chips.contains { $0.id == chip.id } }, for: self)
-            launchDraft = form
-        }
-        if changing?.launch != id { changing = (id, nil) }
-        // Its images went with the launch: they are uploaded anew.
-        settledLaunch = SettledLaunch(commandID: sent.commandID, request: request, attachmentsRefused: true)
-        changeRequest = true
-    }
-
-    /// Settles the copies sessions wait for (`SessionModel.copying`), as their launches went.
-    func settleCopies() {
-        giveDrafts()
-        for session in sessions.values {
-            if session.copying == nil, let sent = session.sentCopy,
-               let launch = launches.values.first(where: { $0.commandID == sent.commandID }) {
-                // The Mac took it, though its answer was lost.
-                session.wait(for: launch.id)
-            }
-            guard let copying = session.copying, let launch = launches[copying.launch] else { continue }
-            switch launch.state {
-            case .starting: break
-            case .bound: session.copied()
-            default:
-                session.notCopied(launch.reason?.userText ?? String(localized: "It isn't running on the Mac any more."))
-                // Said by the session that waited.
-                sawFailure(launch.id)
-            }
         }
     }
 
@@ -1638,15 +1232,12 @@ final class HostConnection: Identifiable {
         #endif
         let command = Command(op, commandID: commandID, sentAt: sentAt)
         let json = try JSONEncoder().encode(command)
-        if case .launchStart = op, let rid = command.id, commandID == unansweredLaunch?.commandID {
-            launchAttempts[rid] = commandID
-        }
         let result: CommandResult
         do {
             result = try await send(json: { json }, id: command.id ?? command.commandID, claim: {
                 guard allowed() else { return false }
                 handedOff()
-                if case .launchStart = op { self.sentLaunch(commandID) }
+                if case .launchStart = op { self.launching.sending(attempt: command.id ?? "", commandID: commandID) }
                 return true
             })
         } catch is Skipped {

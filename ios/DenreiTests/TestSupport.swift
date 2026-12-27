@@ -252,3 +252,53 @@ func eventually(_ limit: Duration = .seconds(10), _ condition: () -> Bool) async
     }
     return true
 }
+
+/// A session of a Mac without a channel, told what that Mac says: each message, and the session in
+/// its `welcome`, as JSON.
+@MainActor
+extension SessionModel {
+    /// The Macs, which have the sessions' core.
+    private static var macs: [FakeHosts] = []
+
+    static func told(_ session: String) throws -> SessionModel {
+        let mac = FakeHosts()
+        macs.append(mac)
+        mac.connection.demo([welcome([session])])
+        return try #require(mac.connection.sessions.values.first)
+    }
+
+    private static func welcome(_ sessions: [String], gaps: String = "{}") -> Data {
+        Data(#"{"t":"welcome","host":{"name":"mac"},"clock":1,"gaps":\#(gaps),"sessions":[\#(sessions.joined(separator: ","))]}"#.utf8)
+    }
+
+    /// `live`: after `caught_up`, not from the replay before.
+    func apply(_ event: String, live: Bool) {
+        if live, !host.caughtUp { caughtUp() }
+        host.demo([Data(event.utf8)])
+    }
+
+    func welcomed(_ session: String) { host.demo([Self.welcome([session])]) }
+    func caughtUp() { host.demo([Data(#"{"t":"caught_up"}"#.utf8)]) }
+    /// A welcome that doesn't list it.
+    func markClosed() { host.demo([Self.welcome([])]) }
+    /// One whose history the Mac no longer has: it begins anew.
+    func reset(_ session: String) { host.demo([Self.welcome([session], gaps: #"{"\#(id)":"reset"}"#)]) }
+
+    /// No answer came to it. False: the Mac was seen to have it.
+    @discardableResult
+    func promptUnanswered(_ attempt: PromptAttempt, draft: String = "") -> Bool {
+        did(CoreCall("unanswered", ["id": attempt.commandID, "draft": draft])) ?? false
+    }
+
+    func promptRefused(_ attempt: PromptAttempt) { does(CoreCall("refused", ["id": attempt.commandID])) }
+
+    /// The composer takes what Send Again asked for.
+    func resending(_ request: ResendRequest) {
+        resendRequest = nil
+        does(CoreCall("resending", ["id": request.commandID, "text": request.text]))
+    }
+
+    /// What became of the instruction the row shows, as the row is now.
+    func delivery(of row: TimelineItem) -> Delivery? { items.first { $0.id == row.id }?.delivery }
+    func failure(of command: String) -> FailedPrompt? { items.first { $0.commandID == command }?.failure }
+}

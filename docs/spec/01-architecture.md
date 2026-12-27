@@ -11,7 +11,7 @@ Related ADRs: [0003](../adr/0003-rust-host.md), [0005](../adr/0005-p256-identiti
 | Agent plugins | Host, where still installed | Denrei doesn't need them. Their hooks run `denrei hook`, which does nothing ([02-agent-adapters](02-agent-adapters.md#the-agent-plugins)) |
 | Gateway | Cloudflare (the project's account for official builds) | A Worker that relays sealed messages. Each Mac's daemon keeps a WebSocket open to the host's Durable Object, and devices send it relay requests under the host's grants: offers for the internet path, pairing offers, sealed commands and unpairings. The object forwards each to the daemon and returns the daemon's sealed reply. It stores nothing, and never carries channel content ([04-transport](04-transport.md#relay)) |
 | Website | GitHub Pages (`denrei.hsbrysk.dev`) | The project's pages, the privacy policy and support (`site/`), and the Mac app's appcast (`appcast.xml`) ([08-setup-and-operations](08-setup-and-operations.md#publishing-the-mac-app)) |
-| Denrei app | iPhone / iPad | Pairing, host and session lists, the session chat, the composer (text, images, voice), approvals, launching sessions, settings |
+| Denrei app | iPhone / iPad | Pairing, host and session lists, the session chat, the composer (text, images, voice), approvals, launching sessions, settings. What it shows of a Mac's sessions and launches is `denrei-app`'s to say ([ADR-0033](../adr/0033-one-app-core-in-rust.md)) |
 | Denrei for Android | Android | The same, with sharing to a session and the widget, on the cores `denrei-device` and `denrei-app` ([10-android-app](10-android-app.md)) |
 | Share Extension | iPhone / iPad | Sends text, URLs and images from other apps to a session |
 | Widget extension | iPhone / iPad | The attention widget: how many sessions need you, as the app last saw them ([07-ios-app](07-ios-app.md#widget)) |
@@ -424,7 +424,7 @@ daemon/                  Rust workspace
   crates/denrei-daemon/  daemon library: store, state machines, adapters, transport
   crates/denrei-rtc/     the internet path's WebRTC data channels, on str0m
   crates/denrei-device/  the device side: pairing, finding a Mac and the channel to it, for the Android app
-  crates/denrei-app/     what an app makes of the Mac's messages: sessions, their timelines and launches, for the Android app
+  crates/denrei-app/     what an app makes of the Mac's messages: sessions, their timelines and launches, for both apps
   crates/denrei-ios/     denrei-rtc and denrei-app as the one static library the iOS app links, with their C interfaces
   crates/denrei/         the denrei binary (daemon, CLI)
   vendor/                vendored str0m crates

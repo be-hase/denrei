@@ -425,9 +425,7 @@ final class AppModel: UnpairHosts {
         let saved = save()
         Task { [id = connection.host.id] in await ImageCache.shared.forget(host: id) }
         // What it held for a launch goes with it.
-        connection.unansweredLaunch = nil
-        connection.settledLaunch = nil
-        connection.forgetLaunches()
+        connection.launching.forget()
         // What was shared to it won't go, nor to a pairing with it later.
         shareSessions()
         let (outbox, id) = (outbox, connection.id)

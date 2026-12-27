@@ -17,14 +17,14 @@ struct SessionsView: View {
     @State private var opened: SessionModel?
     /// A launch from this device, shown until its session is (`LaunchView`).
     @State private var watching: String?
-    @State private var newSession = false
+    @State private var newSession: NewSessionForm?
     @State private var endingSeveral = false
     /// End for a session, while it is confirmed.
     @State private var ending: EndRequest?
     @State private var endingLaunch: Launch?
     @State private var disconnecting: SessionModel?
     /// The session whose conversation the Resume sheet starts again.
-    @State private var resuming: SessionModel?
+    @State private var resuming: ResumeForm?
     /// For what `OutboxSection` offers, which changes with time.
     @State private var now = Date.now
 
@@ -71,7 +71,7 @@ struct SessionsView: View {
                             }
                         }
                         .swipeActions {
-                            Button("Dismiss") { host.dismissNotice(notice.id) }
+                            Button("Dismiss") { host.launching.dismiss(notice: notice.id) }
                         }
                     }
                 }
@@ -147,16 +147,16 @@ struct SessionsView: View {
         }
         // The screen shown hears of it at once: this one may only once it shows again.
         .onChange(of: host.openLaunch) { _, id in show(launch: id) }
-        .onChange(of: host.changeRequest) { _, asked in
+        .onChange(of: host.launching.changeRequest) { _, asked in
             guard asked else { return }
-            host.changeRequest = false
-            newSession = true
+            host.launching.changeSeen()
+            newSession = host.newSession()
         }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 // The rest, behind one button: ending several sessions, and the connection.
                 Menu("More", systemImage: "ellipsis") {
-                    if !EndSessionsView.items(host).isEmpty {
+                    if !host.ends.isEmpty {
                         Button("End Sessions…", systemImage: "xmark.circle") { endingSeveral = true }
                     }
                     Section(ConnectionText.full(host, closed: model.closed.contains(host.id))) {
@@ -166,18 +166,18 @@ struct SessionsView: View {
                 }
                 .accessibilityValue(ConnectionText.full(host, closed: model.closed.contains(host.id)))
                 // Offline too when a launch is kept unanswered or its refusal unread.
-                Button("New Session", systemImage: "plus") { newSession = true }
+                Button("New Session", systemImage: "plus") { newSession = host.newSession() }
                     .disabled(host.state != .online && host.unansweredLaunch == nil && host.settledLaunch?.refusal == nil)
             }
         }
-        .sheet(isPresented: $newSession) {
-            NewSessionView(host: host) { id in watching = id }
+        .sheet(item: $newSession) { form in
+            NewSessionView(form: form) { id in watching = id }
         }
         .sheet(isPresented: $endingSeveral) {
             EndSessionsView(host: host)
         }
-        .sheet(item: $resuming) { s in
-            ResumeSheet(host: host, session: s)
+        .sheet(item: $resuming) { form in
+            ResumeSheet(form: form)
         }
         .task(id: ResumeAsked(online: host.state == .online, agents: agentsToAsk)) {
             // Whether the Mac resumes conversations, for the agents of the sessions here.
@@ -189,7 +189,7 @@ struct SessionsView: View {
         .onChange(of: lock.locked) { _, locked in
             // Nothing stays above the lock screen.
             guard locked else { return }
-            newSession = false
+            newSession = nil
             endingSeveral = false
             resuming = nil
             ending = nil
@@ -260,9 +260,9 @@ struct SessionsView: View {
     /// Rename. None runs on a full swipe. Stop is in the session's own screen.
     @ViewBuilder
     private func swipe(for s: SessionModel) -> some View {
-        ForEach(s.actions(in: host), id: \.self) { action in
+        ForEach(s.actions, id: \.self) { action in
             switch action {
-            case .resume: Button("Resume") { resuming = s }.tint(.accentColor)
+            case .resume: Button("Resume") { resuming = host.resuming(s) }.tint(.accentColor)
             // Not of the destructive role: the list would take the row away as if deleted, and
             // the confirmation on it with it.
             case .end:
@@ -276,9 +276,9 @@ struct SessionsView: View {
     /// The same, held down: with their symbols, what ends it last.
     @ViewBuilder
     private func menu(for s: SessionModel) -> some View {
-        let actions = s.actions(in: host)
+        let actions = s.actions
         if actions.contains(.resume) {
-            Button("Resume", systemImage: "arrow.clockwise") { resuming = s }
+            Button("Resume", systemImage: "arrow.clockwise") { resuming = host.resuming(s) }
         }
         Button("Rename", systemImage: "pencil") { rename(s) }
         if actions.contains(.disconnect) {
@@ -291,8 +291,8 @@ struct SessionsView: View {
 
     /// Ends `s`: at once, or after a confirmation when something is lost by it.
     private func end(_ s: SessionModel) {
-        let request = host.endRequest(s)
-        if s.endAsks(in: host) { ending = request } else { run(request.command, quiet: true) }
+        let request = EndRequest(session: s, command: s.endCommand)
+        if s.may.endAsks { ending = request } else { run(request.command, quiet: true) }
     }
 
     private func rename(_ s: SessionModel) {
@@ -308,7 +308,7 @@ struct SessionsView: View {
     /// The agents of the sessions here: whether the Mac resumes them says what Ended offers,
     /// and what End and Disconnect say.
     private var agentsToAsk: Set<Agent> {
-        Set(host.sessions.values.filter { $0.conversationID != nil }.map(\.summary.agent))
+        Set(host.sessions.values.filter { $0.may.conversation != nil }.map(\.summary.agent))
     }
 
     /// `quiet`: what the Mac answers isn't shown.
@@ -368,7 +368,7 @@ private struct StartingSection: View {
                     .buttonStyle(.plain)
                     .swipeActions(allowsFullSwipe: false) {
                         if launch.state == .failed {
-                            Button("Dismiss") { host.sawFailure(launch.id) }
+                            Button("Dismiss") { host.launching.sawFailure(launch.id) }
                         } else {
                             Button("End", role: .destructive) { end(launch) }
                         }
@@ -394,14 +394,14 @@ private struct RowConfirmations: ViewModifier {
                                 titleVisibility: .visible, presenting: ending) { request in
                 Button("End", role: .destructive) { end(request) }
             } message: { _ in
-                Text(session.endMessage(in: host))
+                Text(session.may.endSays)
             }
             // Only a session attached at the Mac, whose agent keeps running there.
             .confirmationDialog("Disconnect this session?", isPresented: $disconnecting, titleVisibility: .visible) {
                 Button("Disconnect", action: disconnect)
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text(session.disconnectMessage(in: host))
+                Text(session.may.disconnectSays)
             }
     }
 }
@@ -454,7 +454,7 @@ private struct SessionRow: View {
         if s.turn == .stopping {
             // Running and stopping share a section: only the stop is said.
             parts.append(String(localized: "Stopping…"))
-        } else if session.openAtMac {
+        } else if session.may.openAtMac {
             // Instructions wait for the Mac.
             parts.append(AtMac.label(session.atMac))
         } else if let mac = session.elsewhere {
@@ -462,7 +462,7 @@ private struct SessionRow: View {
         } else if s.turn != .idle, s.turnAtMac {
             // Codex: a turn started in a terminal there, which can be used here too.
             parts.append(String(localized: "Working at the Mac"))
-        } else if session.archived {
+        } else if session.may.archived {
             parts.append(String(localized: "Archived"))
         }
         return parts.joined(separator: " · ")

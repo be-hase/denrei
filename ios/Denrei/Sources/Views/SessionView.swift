@@ -15,9 +15,9 @@ struct SessionView: View {
     @State private var showingSettings = false
     /// The composer's mode button's sheet.
     @State private var showingModes = false
-    @State private var showingTasks = false
+    @State private var showingTasks: BackgroundTasks?
     @State private var showingSide = false
-    @State private var resuming = false
+    @State private var resuming: ResumeForm?
     /// `/compact` chosen, with its instructions, until it is confirmed.
     @State private var compacting: String?
     /// `/clear` (or Codex's `/new`) chosen, until it is confirmed.
@@ -49,7 +49,7 @@ struct SessionView: View {
     @State private var composerHeight: CGFloat = 0
 
     private var timeline: some View {
-        let entries = TimelineEntry.layout(session.items, running: session.turnRuns, open: openTools.rows.union(openFolds))
+        let entries = session.entries
         // Only the latest instruction says it was delivered; the others say so only when
         // something went otherwise.
         let latest = session.pending.isEmpty
@@ -119,19 +119,19 @@ struct SessionView: View {
                     }
                 }
                 StatusLine(host: host, session: session, closed: model.closed.contains(host.id)) {
-                    showingTasks = true
+                    showingTasks = BackgroundTasks(host: host, session: session)
                 }
-                if session.openAtMac, session.summary.rc {
+                if session.may.openAtMac, session.summary.rc {
                     AtMacBanner(host: host, session: session)
                 }
                 if let mac = session.elsewhere {
                     ElsewhereBanner(host: host, session: session, mac: mac, dictating: voice.active)
-                } else if session.archived {
+                } else if session.may.archived {
                     ArchivedBanner(host: host, session: session)
                 }
-                if session.resumable(in: host) {
+                if session.may.resume {
                     // Ended: in place of the composer, what goes on with its conversation.
-                    ProminentButton("Resume") { resuming = true }
+                    ProminentButton("Resume") { resuming = host.resuming(session) }
                         .disabled(host.state != .online)
                         .padding(.horizontal, TextStyles.side)
                         .padding(.vertical, 8)
@@ -153,6 +153,8 @@ struct SessionView: View {
             .background(alignment: .top) { ComposerBackdrop() }
         }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+        // What is open doesn't fold away.
+        .onChange(of: openTools.rows.union(openFolds), initial: true) { _, open in session.opens(open) }
     }
 
     @ViewBuilder
@@ -161,10 +163,9 @@ struct SessionView: View {
         switch entry {
         case .item(let item):
             if case let .user(text, origin, attachments) = item.kind {
-                let failure = item.commandID.flatMap { session.failures[$0] }
-                UserBubble(text: text, origin: origin, delivery: session.delivery(of: item), attachments: attachments,
+                UserBubble(text: text, origin: origin, delivery: item.delivery, attachments: attachments,
                            command: item.command, agent: session.summary.agent,
-                           latest: item.id == latest, failure: failure,
+                           latest: item.id == latest, failure: item.failure,
                            canResend: host.state == .online && session.summary.rc && session.draft.isEmpty
                                && session.images.isEmpty) {
                     session.requestResend(item)
@@ -173,7 +174,7 @@ struct SessionView: View {
                 TimelineRow(item: item)
             }
         case let .notice(item, times):
-            if let detail = session.noticeDetails[item.id], let card = NoticeCard(detail: detail, item: item) {
+            if let card = NoticeCard(item) {
                 card
             } else {
                 NoticeRow(item: item, times: times)
@@ -205,18 +206,18 @@ struct SessionView: View {
             ToolbarItem(placement: .principal) {
                 SessionHeader(host: host, session: session)
             }
-            if session.side.offered, session.summary.section != .ended {
+            if session.side.offered, session.section != .ended {
                 ToolbarItem(placement: .secondaryAction) {
                     Button("Side Chat", systemImage: "bubble.left.and.bubble.right") { showingSide = true }
                 }
             }
             ToolbarItem(placement: .secondaryAction) {
-                let running = BackgroundTasks.named(in: session.summary).count { $0.state == .running }
+                let running = session.tasks.count { $0.state == .running }
                 Button(running > 0 ? "Background Tasks (\(running))" : "Background Tasks", systemImage: "square.stack.3d.up") {
-                    showingTasks = true
+                    showingTasks = BackgroundTasks(host: host, session: session)
                 }
             }
-            if session.commandAtMac(in: host) != nil {
+            if session.may.command != nil {
                 ToolbarItem(placement: .secondaryAction) {
                     Button("Open on Mac", systemImage: "desktopcomputer") { openOnMac = true }
                 }
@@ -228,15 +229,15 @@ struct SessionView: View {
             ToolbarItem(placement: .secondaryAction) {
                 Button("Copy Path", systemImage: "doc.on.doc") { UIPasteboard.general.string = session.summary.cwd }
             }
-            if session.endable(in: host) {
+            if session.may.end {
                 ToolbarItem(placement: .secondaryAction) {
                     Button("End Session", systemImage: "xmark.circle", role: .destructive) { end() }
                         .disabled(host.state != .online)
                 }
             }
-            if session.resumable(in: host) {
+            if session.may.resume {
                 ToolbarItem(placement: .secondaryAction) {
-                    Button("Resume", systemImage: "arrow.clockwise") { resuming = true }
+                    Button("Resume", systemImage: "arrow.clockwise") { resuming = host.resuming(session) }
                         .disabled(host.state != .online)
                 }
             }
@@ -250,8 +251,8 @@ struct SessionView: View {
         .sheet(isPresented: $showingModes) {
             ModeSheet(host: host, session: session, apply: apply(mode:))
         }
-        .sheet(isPresented: $showingTasks) {
-            BackgroundTasksSheet(host: host, session: session)
+        .sheet(item: $showingTasks) { tasks in
+            BackgroundTasksSheet(tasks: tasks)
         }
         .sheet(isPresented: $showingSide) {
             SideChatSheet(host: host, session: session, vocabulary: voice.vocabulary)
@@ -260,24 +261,24 @@ struct SessionView: View {
             // The sheet has a mic of its own.
             if showing { quiet() }
         }
-        .sheet(isPresented: $resuming) {
-            ResumeSheet(host: host, session: session)
+        .sheet(item: $resuming) { form in
+            ResumeSheet(form: form)
         }
-        .task(id: ResumeAsked(online: host.state == .online, resumable: session.summary.section == .ended)) {
+        .task(id: ResumeAsked(online: host.state == .online, resumable: session.section == .ended)) {
             // Whether the Mac resumes this agent's conversations, once it could be resumed.
             let agent = session.summary.agent
-            guard host.state == .online, session.conversationID != nil, host.asksAgain(agent),
-                  session.summary.section == .ended else { return }
+            guard host.state == .online, session.may.conversation != nil, host.asksAgain(agent),
+                  session.section == .ended else { return }
             await host.loadModels(agent)
         }
         .onChange(of: session.copiedTo) { _, id in
             // The copy takes this session's place on the screen.
             guard let id else { return }
-            session.copiedTo = nil
+            session.copyOpenedSeen()
             host.openLaunch = id
         }
         .alert("Couldn't make a copy", isPresented: Binding(get: { session.copyError != nil },
-                                                            set: { if !$0 { session.copyError = nil } })) {
+                                                            set: { if !$0 { session.copyErrorSeen() } })) {
             Button("OK") {}
         } message: {
             Text(session.copyError ?? "")
@@ -287,9 +288,9 @@ struct SessionView: View {
             if locked {
                 showingSettings = false
                 showingModes = false
-                showingTasks = false
+                showingTasks = nil
                 showingSide = false
-                resuming = false
+                resuming = nil
                 openOnMac = false
                 stoppingAtMac = nil
                 ending = nil
@@ -330,7 +331,7 @@ struct SessionView: View {
                             titleVisibility: .visible, presenting: ending) { end in
             Button("End", role: .destructive) { run(end.command, quiet: true) }
         } message: { _ in
-            Text(session.endMessage(in: host))
+            Text(session.may.endSays)
         }
         .alert("Couldn't do that", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
             Button("OK") {}
@@ -340,8 +341,8 @@ struct SessionView: View {
     }
 
     private var commandDialogs: CommandDialogs {
-        CommandDialogs(agent: session.summary.agent, inPlace: session.takesSettingsAnytime, atMac: session.openAtMac,
-                       worktree: session.fresh(in: host).worktree, ends: session.endMessage(in: host),
+        CommandDialogs(agent: session.summary.agent, inPlace: session.may.settingsAnytime, atMac: session.may.openAtMac,
+                       worktree: session.may.fresh.worktree, ends: session.may.endSays,
                        compacting: $compacting, renewing: $renewing, planning: $planning, renaming: $renaming,
                        exported: $exported, toast: $toast, compact: { run(command: "compact", $0) },
                        renew: renew, plan: plan, rename: rename)
@@ -442,13 +443,13 @@ struct SessionView: View {
     /// once confirmed, `/btw` with its question), and a new session in place of this one
     /// (`/clear`, `/new`).
     private func perform(_ command: SlashCommand, _ args: String) {
-        if SlashPalette.isLocal(command) { return local(command.name, args) }
+        if command.isLocal { return local(command.name, args) }
         switch command.run {
         case .settings where command.name == "plan":
             session.draft = ""
             if session.summary.launchSettings.mode == "plan" {
                 toast = String(localized: "This session is already in Plan mode.")
-            } else if let blocked = session.settingsBlocked(in: host) {
+            } else if let blocked = session.may.settingsBlocked {
                 error = blocked
             } else {
                 planning = true
@@ -464,9 +465,9 @@ struct SessionView: View {
         case .daemon:
             run(command: command.name, args)
         case .newSession:
-            renewingEnd = host.endCommand(session: session.id)
+            renewingEnd = session.endCommand
             // A new worktree doesn't have what wasn't committed in this one.
-            if session.endAsks(in: host) || session.fresh(in: host).worktree { renewing = command } else { renew() }
+            if session.may.endAsks || session.may.fresh.worktree { renewing = command } else { renew() }
         default:
             break
         }
@@ -531,8 +532,8 @@ struct SessionView: View {
 
     /// Ends this session: at once, or after a confirmation when something is lost by it.
     private func end() {
-        let request = host.endRequest(session)
-        if session.endAsks(in: host) { ending = request } else { run(request.command, quiet: true) }
+        let request = EndRequest(session: session, command: session.endCommand)
+        if session.may.endAsks { ending = request } else { run(request.command, quiet: true) }
     }
 
     /// Launches a new session in this one's directory with its settings, and ends this one once
@@ -540,13 +541,13 @@ struct SessionView: View {
     /// shows how it starts.
     private func renew() {
         let s = session.summary
-        let place = session.fresh(in: host)
+        let place = session.may.fresh
         let request = LaunchRequest(
             agent: s.agent,
             candidate: LaunchCandidate(name: URL(fileURLWithPath: place.path).lastPathComponent, path: place.path,
                                        lastUsed: 0, git: place.worktree),
             worktree: place.worktree, prompt: "", settings: s.launchSettings)
-        let end = renewingEnd ?? host.endCommand(session: session.id)
+        let end = renewingEnd ?? session.endCommand
         session.draft = ""
         Task {
             var ended = false
@@ -584,7 +585,7 @@ struct SessionView: View {
     }
 
     /// Not ended: replies are read and instructions heard.
-    private var live: Bool { session.summary.section != .ended }
+    private var live: Bool { session.section != .ended }
 
     /// Nothing is read or heard once the session isn't shown.
     private func quiet() {
@@ -610,7 +611,7 @@ struct SessionView: View {
         }
     }
 
-    private func decide(_ approval: Event.ApprovalRequest, _ decision: Decision, _ reason: String?) async -> Bool {
+    private func decide(_ approval: ApprovalRequest, _ decision: Decision, _ reason: String?) async -> Bool {
         guard !lock.locked, await AppLock.confirmApproval(), !lock.locked else { return false }
         // Authentication takes a while: the connection may have dropped and come back, with
         // the replay still under way, or the request been answered meanwhile. Then nothing is
@@ -747,7 +748,8 @@ private struct NoticeRow: View {
     let times: Int
 
     var body: some View {
-        if case let .notice(text, level) = item.kind {
+        if case let .notice(said, level) = item.kind {
+            let text = said.text
             let shown = times > 1 ? String(localized: "\(text) (\(times) times)") : text
             HStack(alignment: .firstTextBaseline, spacing: 4) {
                 switch level {
@@ -921,9 +923,6 @@ private struct DiffCounts: View {
 }
 
 struct NoticeCard: View {
-    /// The codes shown so: each has a short title and a next step.
-    static let codes: Set<String> = ["claude_not_resumed", "claude_resume_stopped", "claude_settings_stopped"]
-
     let title: String
     let next: String
     let hint: String?
@@ -931,24 +930,13 @@ struct NoticeCard: View {
     @State private var details = false
     @State private var copied = false
 
-    init?(detail: JSONValue, item: TimelineItem) {
-        guard case .object(let d) = detail, case .string(let code)? = d["code"], case let .notice(text, _) = item.kind
-        else { return nil }
-        switch code {
-        case "claude_not_resumed":
-            title = String(localized: "Claude Code couldn't be resumed")
-            next = String(localized: "The next instruction tries again. It can also be continued at the Mac.")
-        case "claude_resume_stopped":
-            title = String(localized: "Claude Code couldn't be resumed")
-            next = String(localized: "The session was stopped. It can be continued at the Mac.")
-        case "claude_settings_stopped":
-            title = String(localized: "Claude Code couldn't restart with the new settings")
-            next = String(localized: "The session was stopped. It can be continued at the Mac.")
-        default:
-            return nil
-        }
-        if case .string(let hint)? = d["hint"], !hint.isEmpty { self.hint = hint } else { hint = nil }
-        full = text
+    /// Nil for a notice that says nothing to do next.
+    init?(_ item: TimelineItem) {
+        guard let step = item.next, case let .notice(text, _) = item.kind else { return nil }
+        title = step.title.text
+        next = step.next.text
+        hint = step.hint
+        full = text.text
     }
 
     var body: some View {
@@ -1134,10 +1122,10 @@ private struct StatusLine: View {
     private var summary: SessionSummary { session.summary }
 
     /// What else runs: its background tasks and subagents.
-    private var others: Int { BackgroundTasks.named(in: summary).count }
+    private var others: Int { session.tasks.count }
 
     /// What runs now, not scheduled for later.
-    private var running: Int { BackgroundTasks.named(in: summary).count { $0.state == .running } }
+    private var running: Int { session.tasks.count { $0.state == .running } }
 
     var body: some View {
         Group {
@@ -1146,8 +1134,8 @@ private struct StatusLine: View {
             } else if host.state != .online {
                 // The header says it isn't connected: here, why, or how far connecting has got.
                 line(Text(ConnectionText.detail(host, closed: closed) ?? ConnectionText.title(host)), dot: dotColor)
-            } else if summary.section == .ended {
-                line(Text(session.endedText(in: host)))
+            } else if session.section == .ended {
+                line(Text(session.may.endedSays ?? ""))
             } else if summary.launchRestarting {
                 if summary.launchRestartReason == "compact" {
                     line(Text("Compacting the conversation…"), icon: ProgressView().controlSize(.mini))
@@ -1427,7 +1415,7 @@ private struct FoldedTools: View {
             .accessibilityHint(open ? "Hides the details" : "Shows the details")
             .accessibilityAddTraits(.isButton)
             if open {
-                ForEach(TimelineEntry.group(fold.items[...])) { entry in
+                ForEach(fold.entries) { entry in
                     switch entry {
                     case .tools(let items): ToolGroup(items: items, cwd: cwd)
                     case let .notice(item, times): NoticeRow(item: item, times: times)

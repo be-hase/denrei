@@ -69,11 +69,12 @@ struct LaunchTests {
             })
         connected(hosts, daemon)
         let host = hosts.connection
-        host.settledLaunch = SettledLaunch(commandID: "c6", launch: "k6")
-        host.unansweredLaunch = UnansweredLaunch(
-            request: LaunchRequest(agent: .claude, candidate: LaunchCandidate(name: "r", path: "/w/r", lastUsed: 0, git: false),
-                                   worktree: false, prompt: "go"),
-            commandID: "cu")
+        // Kept from before the app was started.
+        let request = LaunchRequest(agent: .claude, candidate: LaunchCandidate(name: "r", path: "/w/r", lastUsed: 0, git: false), prompt: "go")
+        KeptLaunches.keep(CoreFields(["command": "c6", "launch": "k6"]).inJSON, "launch.settled", host: host.id)
+        KeptLaunches.keep(CoreFields(["request": request, "command": "cu", "at": 1]).inJSON, "launch.unanswered", host: host.id)
+        host.launching.restore()
+        defer { host.launching.forget() }
         host.start()
         defer { host.stop() }
         #expect(await eventually { host.hostNotices.count == 1 })
@@ -83,30 +84,29 @@ struct LaunchTests {
         #expect(host.unansweredLaunch == nil && host.settledLaunch?.launch == "ku" && host.unseenFailures == ["ku"])
         #expect(host.launches["k1"]?.state == .bound && host.launches["k1"]?.session == "claude:n")
         #expect(host.launches["k1"]?.attachHint == "claude attach n")
-        #expect(host.launch(of: "claude:n")?.id == "k1")
         #expect(host.launches["k2"]?.state == .starting && host.launches["k2"]?.device == "pad")
         #expect(host.launches["k3"]?.state == .bound && host.launches["k3"]?.session == "claude:b")
         #expect(host.sessions.count == 2, "host-wide events open no session")
         // Known as starting, but its open session named it: bound, then ended.
         #expect(host.launches["k5"]?.state == .ended && host.launches["k5"]?.session == "claude:s")
         let s = try #require(host.sessions["claude:s"])
-        #expect(s.stopFailed(in: host) && s.endable(in: host))
-        #expect(s.summary.section == .ended && s.actions(in: host) == [.end, .rename])
+        #expect(s.may.stopFailed && s.may.end)
+        #expect(s.section == .ended && s.actions == [.end, .rename])
         #expect(host.hostNotices.first?.level == .warn && host.hostNotices.first?.launch == "k2")
         #expect(host.stopFailures == ["k5", "k2"])
         // The End's stop failed again: still flagged.
         try await host.send(.sessionEnd(.session("claude:s")), commandID: "fails")
-        #expect(s.stopFailed(in: host))
+        #expect(s.may.stopFailed)
         // Tried again by its launch (the session may have left it).
-        try await host.end(session: "claude:s")
+        try await host.send(s.endCommand)
         #expect(daemon.commands(on: 0, op: "session.end").last?["launch"] == .string("k5"))
         // Until the Mac says a stop worked: then the launch's notice goes too.
         try await host.send(.sessionEnd(.session("claude:s")), commandID: "works")
-        #expect(!s.stopFailed(in: host) && !s.endable(in: host) && host.stopFailures.isEmpty)
-        #expect(s.actions(in: host) == [.rename])
+        #expect(!s.may.stopFailed && !s.may.end && host.stopFailures.isEmpty)
+        #expect(s.actions == [.rename])
         #expect(host.hostNotices.isEmpty)
         // An older Mac's, rc off: not in welcome.launches, yet maybe still running, so End stays.
-        #expect(host.launches["k9"] == nil && host.sessions["claude:r"]?.endable(in: host) == true)
+        #expect(host.launches["k9"] == nil && host.sessions["claude:r"]?.may.end == true)
     }
 
     @Test func onlyTheLatestEndedLaunchesAreKept() async throws {
@@ -141,13 +141,6 @@ struct LaunchTests {
             }
         ) { message in
             switch message["op"] {
-            case .string("launch.candidates"):
-                return ["data": .object([
-                    "candidates": .array([.object([
-                        "name": .string("r"), "path": .string("/w/r"), "last_used": .integer(1765700000123), "git": .bool(true),
-                    ])]),
-                    "cursor": .string("50"),
-                ])]
             case .string("launch.start"):
                 return ["data": .object(["launch": .string(message["command_id"] == .string("retry") ? "k8" : "k7")])]
             case .string("session.end") where message["launch"] == .string("nope"):
@@ -162,19 +155,17 @@ struct LaunchTests {
         defer { host.stop() }
         #expect(await eventually { host.state == .online })
 
-        let page = try await host.candidates(agent: .claude, query: "", cursor: nil)
-        #expect(page.candidates.map(\.path) == ["/w/r"] && page.candidates.first?.git == true && page.cursor == "50")
+        try await host.send(.launchCandidates(agent: .claude, query: nil, cursor: nil))
         let asked = try #require(daemon.commands(on: 0, op: "launch.candidates").first)
         #expect(asked["agent"] == .string("claude") && asked["query"] == nil && asked["cursor"] == nil)
-        _ = try await host.candidates(agent: .codex, query: "w", cursor: "50")
+        try await host.send(.launchCandidates(agent: .codex, query: "w", cursor: "50"))
         let next = daemon.commands(on: 0, op: "launch.candidates").last
         #expect(next?["query"] == .string("w") && next?["cursor"] == .string("50") && next?["agent"] == .string("codex"))
 
-        // Worktree only for a Git candidate.
         let plain = LaunchCandidate(name: "p", path: "/w/p", lastUsed: 0, git: false)
         var handed = false
         let id = try await host.launch(
-            LaunchRequest(agent: .claude, candidate: plain, worktree: true, prompt: "go"), handedOff: { handed = true })
+            LaunchRequest(agent: .claude, candidate: plain, prompt: "go"), handedOff: { handed = true })
         #expect(id == "k7" && handed)
         #expect(host.launches["k7"]?.state == .starting && host.launches["k7"]?.path == "/w/r")
         let started = try #require(daemon.commands(on: 0, op: "launch.start").first)
@@ -190,21 +181,21 @@ struct LaunchTests {
         // A stored answer for a launch the welcome didn't list, with no event: no longer active.
         #expect(host.launches["k8"]?.state == .ended && host.launches["k8"]?.reason != nil)
 
-        await #expect(throws: HostConnection.CommandFailed.self) { try await host.end(launch: "nope") }
+        await #expect(throws: HostConnection.CommandFailed.self) { try await host.send(.sessionEnd(.launch("nope"))) }
         do {
-            try await host.end(launch: "nope")
+            try await host.send(.sessionEnd(.launch("nope")))
         } catch {
             #expect(LaunchRefusal.text(error, for: .end) == "The Mac doesn't know that session or launch any more.")
         }
         // A launch started here that failed: kept in view until its reason was seen.
-        try await host.end(launch: "k7")
+        try await host.send(.sessionEnd(.launch("k7")))
         #expect(host.launches["k7"]?.state == .failed && host.unseenFailures == ["k7"])
-        host.sawFailure("k7")
+        host.launching.sawFailure("k7")
         #expect(host.unseenFailures.isEmpty)
         // Seen, so its failure told again (a replay after a cold start) isn't unseen again.
-        try await host.end(launch: "k7")
+        try await host.send(.sessionEnd(.launch("k7")))
         #expect(host.unseenFailures.isEmpty)
-        try await host.end(session: "claude:n")
+        try await host.send(.sessionEnd(.session("claude:n")))
         #expect(daemon.commands(on: 0, op: "session.end").last?["s"] == .string("claude:n"), "its launch isn't known")
         // No channel: never handed off, so never sent.
         await host.stop()?.value
@@ -215,36 +206,52 @@ struct LaunchTests {
         #expect(!handedOffline)
     }
 
-    @Test func anUnansweredLaunchIsKeptPerHost() throws {
+    @Test func whatTheCoreKeepsIsKeptPerHost() throws {
         let defaults = try #require(UserDefaults(suiteName: "denrei-test-\(UUID().uuidString)"))
-        let request = LaunchRequest(
-            agent: .codex, candidate: LaunchCandidate(name: "r", path: "/w/r", lastUsed: 5, git: false),
-            worktree: true, prompt: "go")
-        #expect(!request.worktree, "only for a Git candidate")
-        let kept = UnansweredLaunch(request: request, commandID: "c1")
-        UnansweredLaunch.store(kept, UnansweredLaunch.key(host: "h1"), in: defaults)
-        let read = try #require(UnansweredLaunch.stored(UnansweredLaunch.key(host: "h1"), in: defaults))
-        #expect(read.commandID == "c1" && read.request.agent == .codex && read.request.candidate.path == "/w/r")
-        #expect(read.request.prompt == "go" && read.request.candidate.name == "r")
-        #expect(abs(read.sentAt.timeIntervalSince(kept.sentAt)) < 0.001, "a retry keeps the time of the action")
-        #expect(UnansweredLaunch.stored(UnansweredLaunch.key(host: "h2"), in: defaults) == nil)
-        UnansweredLaunch.store(nil, UnansweredLaunch.key(host: "h1"), in: defaults)
-        #expect(UnansweredLaunch.stored(UnansweredLaunch.key(host: "h1"), in: defaults) == nil)
+        KeptLaunches.keep(.object(["list": .array([.string("k1")])]), "launches.started", host: "h1", in: defaults)
+        #expect(KeptLaunches.read(host: "h1", in: defaults).inJSON == .object(["launches.started": .object(["list": .array([.string("k1")])])]))
+        #expect(KeptLaunches.read(host: "h2", in: defaults).inJSON == .object([:]))
+        KeptLaunches.keep(nil, "launches.started", host: "h1", in: defaults)
+        #expect(KeptLaunches.read(host: "h1", in: defaults).inJSON == .object([:]))
+    }
+
+    /// An update of the app loses nothing an earlier version kept, a launch without an answer above all.
+    @Test func whatAnEarlierVersionKeptIsTakenOver() throws {
+        let host = FakeHosts().connection, defaults = UserDefaults.standard
+        defer { host.launching.forget() }
+        func was(_ key: String, _ json: String) { defaults.set(Data(json.utf8), forKey: key + "." + host.id) }
+        let request = #"{"agent":"codex","path":"/w/r","name":"r","git":true,"worktree":true,"prompt":"go","attachments":["img1"],"model":"gpt-a","resume":"6f1e","takeOver":{"hold":"h","interrupt":true,"whenIdle":false},"resumeTitle":"Fix it"}"#
+        was("unansweredLaunch", #"{"request":\#(request),"commandID":"c1","sentAt":800000000.5}"#)
+        was("unseenLaunchFailures", #"[{"id":"k2","agent":"claude","path":"/w/s","worktree":false,"device":"phone","reason":"no","detail":{"code":"trust"}}]"#)
+        defaults.set(["k2", "k3"], forKey: "launchesStartedHere." + host.id)
+        defaults.set(["k3"], forKey: "launchFailuresSeen." + host.id)
+        host.launching.restore()
+        let unanswered = try #require(host.unansweredLaunch)
+        #expect(unanswered.commandID == "c1" && unanswered.sentAt == Date(timeIntervalSinceReferenceDate: 800_000_000.5))
+        #expect(unanswered.request == LaunchRequest(
+            agent: .codex, candidate: LaunchCandidate(name: "r", path: "/w/r", lastUsed: 0, git: true), worktree: true, prompt: "go",
+            attachments: ["img1"], settings: LaunchSettings(model: "gpt-a"), resume: "6f1e", takeOver: TakeOver(hold: "h", interrupt: true),
+            resumeTitle: "Fix it"))
+        #expect(host.unseenFailures == ["k2"] && host.launches["k2"]?.state == .failed && host.launches["k2"]?.reason?.english == "no")
+        // Once: it is the core's from then on.
+        #expect(!defaults.dictionaryRepresentation().keys.contains { $0.hasPrefix("unansweredLaunch.") && $0.hasSuffix(host.id) })
+        // A refusal that wasn't read yet.
+        let other = FakeHosts().connection
+        defer { other.launching.forget() }
+        defaults.set(Data(#"{"commandID":"c1","refusal":"The Mac refused.","request":\#(request),"attachmentsRefused":true}"#.utf8),
+                     forKey: "settledLaunch." + other.id)
+        other.launching.restore()
+        #expect(other.settledLaunch?.refusal == "The Mac refused.")
+        let form = other.newSession()
+        form.showSettled()
+        #expect(form.prompt == "go" && form.error == "The Mac refused.")
+    }
+
+    @Test func aRequestTooLongForAMessageIsntSent() {
+        let dir = LaunchCandidate(name: "r", path: "/w/r", lastUsed: 5, git: false)
+        #expect(HostConnection.fits(LaunchRequest(agent: .codex, candidate: dir, prompt: "go")))
         #expect(!HostConnection.fits(LaunchRequest(
-            agent: .claude, candidate: request.candidate, worktree: false,
-            prompt: String(repeating: "a", count: Channel.maxPlaintext))))
-        #expect(HostConnection.fits(request))
-        let settled = SettledLaunch(commandID: "c1", refusal: "no", request: request)
-        SettledLaunch.store(settled, SettledLaunch.key(host: "h1"), in: defaults)
-        #expect(SettledLaunch.stored(SettledLaunch.key(host: "h1"), in: defaults)?.request?.prompt == "go")
-        let failed = Launch(id: "k1", agent: .claude, path: "/w/r", worktree: true, state: .failed, device: "phone",
-                            reason: MacText("Workspace not trusted."))
-        [UnseenFailure].store([UnseenFailure(failed)], UnseenFailure.key(host: "h1"), in: defaults)
-        #expect([UnseenFailure].stored(UnseenFailure.key(host: "h1"), in: defaults)?.first?.launch == failed)
-        #expect(request.same(as: LaunchRequest(
-            agent: .codex, candidate: LaunchCandidate(name: "other", path: "/w/r", lastUsed: 9, git: false),
-            worktree: false, prompt: "go")))
-        #expect(!request.same(as: LaunchRequest(agent: .codex, candidate: request.candidate, worktree: false, prompt: "gone")))
+            agent: .claude, candidate: dir, prompt: String(repeating: "a", count: Channel.maxPlaintext))))
     }
 
     @Test func refusalsReadClearly() {
@@ -297,26 +304,14 @@ struct LaunchTests {
     }
 
     @Test func aLaunchFormClosedByTheLockComesBackAsItWas() {
-        var form = LaunchForm()
+        let hosts = FakeHosts(), host = hosts.connection
+        let form = host.newSession()
         form.prompt = "fix the tests"
-        form.agent = .codex
-        form.worktrees = ["codex|/w/r": true]
-        // Cancelled, or launched: nothing kept.
-        #expect(form.kept(locked: false, taken: false) == nil)
-        #expect(form.kept(locked: true, taken: true) == nil)
-        // A change of the unanswered request, emptied (its photo removed): still a change.
-        var editing = LaunchForm()
-        editing.editing = true
-        let kept = editing.kept(locked: true, taken: false)
-        #expect(kept != nil)
-        let opened = kept?.given(over: LaunchForm())
-        #expect(opened?.editing == true && opened?.prompt == "" && opened?.images.isEmpty == true)
-        // What is written in the form as it opens stays.
-        var fresh = LaunchForm()
-        fresh.prompt = "typed since"
-        let back = form.given(over: fresh)
-        #expect(back.prompt == "typed since" && back.agent == .codex && back.worktrees["codex|/w/r"] == true)
-        #expect(form.given(over: LaunchForm()).prompt == "fix the tests")
+        form.closed(locked: true)
+        #expect(host.newSession() === form && form.prompt == "fix the tests")
+        // Cancelled: nothing kept.
+        form.closed(locked: false)
+        #expect(host.newSession() !== form && host.newSession().prompt.isEmpty)
     }
 
     // MARK: Settings
@@ -364,9 +359,9 @@ struct LaunchTests {
         #expect(plain["model"] == nil && plain["effort"] == nil && plain["mode"] == nil)
 
         let session = try #require(host.sessions["claude:r"])
-        #expect(session.hasSettings && session.summary.launchSettings == LaunchSettings(model: "opus"))
-        #expect(session.settingsBlocked(in: host) == nil)
-        #expect(host.sessions["claude:t"]?.hasSettings == false, "only a launched session has settings")
+        #expect(session.may.settings && session.summary.launchSettings == LaunchSettings(model: "opus"))
+        #expect(session.may.settingsBlocked == nil)
+        #expect(host.sessions["claude:t"]?.may.settings == false, "only a launched session has settings")
 
         let message = try await host.change(settings: LaunchSettings(model: "sonnet", effort: "high", mode: "plan"), of: "claude:r")
         #expect(message?.english == "restarting")
@@ -376,7 +371,7 @@ struct LaunchTests {
         // While it restarts, nothing more can change.
         #expect(await eventually { session.summary.launchRestarting })
         #expect(session.summary.launchSettings == LaunchSettings(model: "sonnet", effort: "high", mode: "plan"))
-        #expect(session.settingsBlocked(in: host) == String(localized: "The session is restarting with the new settings."))
+        #expect(session.may.settingsBlocked == String(localized: "The session is restarting with the new settings."))
 
         do {
             try await host.change(settings: LaunchSettings(model: "bad"), of: "claude:r")
@@ -386,34 +381,21 @@ struct LaunchTests {
             #expect(text == "The Mac didn't take these settings.\n(not a model name Denrei accepts)")
         }
         await host.stop()?.value
-        #expect(session.settingsBlocked(in: host) != nil, "not while offline")
+        #expect(session.may.settingsBlocked != nil, "not while offline")
     }
 
-    @Test func settingsCanChangeOnlyWhileIdle() async throws {
-        let hosts = FakeHosts()
-        let welcome = Data(#"{"t":"welcome","clock":1,"sessions":[],"host":{"name":"mac","version":"1"}}"#.utf8)
-        let daemon = try await LoopbackDaemon(
-            hostKey: hosts.hostKey, device: hosts.device.signing.publicKey, welcome: welcome, answering: true)
-        connected(hosts, daemon)
-        let host = hosts.connection
-        host.start()
-        defer { host.stop() }
-        #expect(await eventually { host.state == .online })
+    @Test func settingsCanChangeOnlyWhileIdle() throws {
         func session(turn: String, rc: Bool = true, status: String = "active") throws -> SessionModel {
-            let json = #"{"t":"welcome","host":{"name":"mac"},"clock":1,"sessions":[{"id":"claude:a","agent":"claude","cwd":"/w","surface":"launched","rc":\#(rc),"status":"\#(status)","turn":"\#(turn)","launch":{"id":"k1"}}]}"#
-            guard case .welcome(let w) = try ServerMessage(json: Data(json.utf8)), let s = w.sessions.first else {
-                throw DenreiError.malformed("welcome")
-            }
-            return SessionModel(summary: s)
+            try .told(#"{"id":"claude:a","agent":"claude","cwd":"/w","surface":"launched","rc":\#(rc),"status":"\#(status)","turn":"\#(turn)","launch":{"id":"k1"}}"#)
         }
-        #expect(try session(turn: "idle").settingsBlocked(in: host) == nil)
-        #expect(try session(turn: "running").settingsBlocked(in: host)
+        #expect(try session(turn: "idle").may.settingsBlocked == nil)
+        #expect(try session(turn: "running").may.settingsBlocked
             == String(localized: "A turn is running. Settings can be changed once it has ended."))
-        #expect(try session(turn: "stopping").settingsBlocked(in: host) != nil)
-        #expect(try session(turn: "awaiting_approval").settingsBlocked(in: host)
+        #expect(try session(turn: "stopping").may.settingsBlocked != nil)
+        #expect(try session(turn: "awaiting_approval").may.settingsBlocked
             == String(localized: "An approval is waiting. Settings can be changed once it is answered and the turn has ended."))
-        #expect(try session(turn: "idle", rc: false).settingsBlocked(in: host) != nil)
-        #expect(try !session(turn: "idle", status: "closed").hasSettings)
+        #expect(try session(turn: "idle", rc: false).may.settingsBlocked != nil)
+        #expect(try !session(turn: "idle", status: "closed").may.settings)
     }
 
     /// Claude Code's models as the Mac lists them.
@@ -437,16 +419,16 @@ struct LaunchTests {
         // A model typed in: checked here, as the Mac would.
         draft.pick(.other)
         #expect(draft.settings == nil && draft.modelProblem == nil, "nothing typed yet")
-        draft.otherModel = "-rf"
+        draft.type("-rf")
         #expect(draft.settings == nil && draft.modelProblem != nil)
-        draft.otherModel = " claude-opus-4-1[1m] "
+        draft.type(" claude-opus-4-1[1m] ")
         #expect(draft.settings?.model == "claude-opus-4-1[1m]" && draft.modelProblem == nil)
         // Read back: a listed model picked by name, any other (an old alias too) typed in and
         // shown as it is.
         let listed = SettingsDraft(agent: .claude, settings: LaunchSettings(model: "claude-haiku-5-5"), catalog: Self.claudeCatalog)
         #expect(listed.model == .named("claude-haiku-5-5") && listed.summary == "Haiku 5.5")
         let typed = SettingsDraft(agent: .claude, settings: LaunchSettings(model: "opus"), catalog: Self.claudeCatalog)
-        #expect(typed.model == .other && typed.otherModel == "opus" && typed.summary == "opus")
+        #expect(typed.model == .other && typed.typed == "opus" && typed.summary == "opus")
         #expect(SettingsDraft.summary(LaunchSettings(model: "claude-opus-5-5"), agent: .claude) == "claude-opus-5-5")
         // bypassPermissions is never offered; one set elsewhere would still show.
         #expect(!SettingsDraft(agent: .claude).modes.contains("bypassPermissions"))
@@ -455,7 +437,7 @@ struct LaunchTests {
         // Codex: no permission mode, and no way back to a default once set.
         var codex = SettingsDraft(agent: .codex, settings: LaunchSettings(model: "gpt-5.2-codex", effort: "high"),
                                   current: LaunchSettings(model: "gpt-5.2-codex", effort: "high"))
-        #expect(!codex.modelDefaultOffered && !codex.effortDefaultOffered)
+        #expect(!codex.modelDefaultListed && !codex.effortDefaultListed)
         #expect(codex.model == .other && codex.settings == LaunchSettings(model: "gpt-5.2-codex", effort: "high"))
         #expect(!codex.changed, "unchanged")
         codex.effort = "xhigh"
@@ -468,10 +450,10 @@ struct LaunchTests {
         #expect(codex.settings?.mode == "plan")
         // A Codex session still on its defaults may stay there, or set one.
         let fresh = SettingsDraft(agent: .codex, current: LaunchSettings())
-        #expect(fresh.modelDefaultOffered && fresh.effortDefaultOffered && !fresh.changed)
+        #expect(fresh.modelDefaultListed && fresh.effortDefaultListed && !fresh.changed)
         #expect(SettingsDraft(agent: .codex).efforts == ["minimal", "low", "medium", "high", "xhigh"])
         // At launch, Codex's defaults are always offered.
-        #expect(SettingsDraft(agent: .codex, settings: LaunchSettings(effort: "high")).effortDefaultOffered)
+        #expect(SettingsDraft(agent: .codex, settings: LaunchSettings(effort: "high")).effortDefaultListed)
     }
 
     @Test func codexPickersComeFromItsCatalog() {
@@ -483,20 +465,18 @@ struct LaunchTests {
         // Without a catalog: Default and Other…, and the fixed effort list.
         let none = SettingsDraft(agent: .codex)
         #expect(none.models.isEmpty && none.efforts == ["minimal", "low", "medium", "high", "xhigh"])
-        #expect(none.defaultEffort == nil)
 
         // The catalog's models by name; for Default, the first model's levels, none marked.
         var draft = SettingsDraft(agent: .codex, catalog: catalog)
         #expect(draft.models == ["gpt-a", "gpt-b"])
         #expect(draft.modelName("gpt-b") == "GPT-B" && draft.modelName("gpt-typed") == "gpt-typed")
-        #expect(draft.efforts == ["low", "medium", "high", "persistent"] && draft.defaultEffort == nil)
+        #expect(draft.efforts == ["low", "medium", "high", "persistent"])
         #expect(draft.effortLabel("medium") == "Medium" && draft.effortLabel("persistent") == "Persistent")
         // A model picked: its levels, none marked while Default is offered (the one way to say
         // "default"), and a level shown as it is when there is no name for it.
         draft.pick(.named("gpt-b"))
-        #expect(draft.efforts == ["low", "high", "ultra"] && draft.defaultEffort == "low")
+        #expect(draft.efforts == ["low", "high", "ultra"])
         #expect(draft.effortLabel("low") == "Low" && draft.effortLabel("high") == "High")
-        #expect(SettingsDraft.effortName("sustained") == "sustained")
         draft.effort = "ultra"
         #expect(draft.settings == LaunchSettings(model: "gpt-b", effort: "ultra"))
         #expect(draft.summary == "GPT-B · Ultra")
@@ -509,10 +489,10 @@ struct LaunchTests {
         // A name typed in that the catalog has: its levels; any other: the fixed list. Typing
         // changes no effort: one set stays offered.
         draft.pick(.other)
-        draft.otherModel = "gpt-a"
-        #expect(draft.efforts == ["low", "medium", "high", "persistent"] && draft.defaultEffort == "medium")
+        draft.type("gpt-a")
+        #expect(draft.efforts == ["low", "medium", "high", "persistent"])
         draft.effort = "persistent"
-        draft.otherModel = "gpt-"
+        draft.type("gpt-")
         #expect(draft.effort == "persistent" && draft.efforts == ["minimal", "low", "medium", "high", "xhigh", "persistent"])
         // An effort remembered that no model of the catalog lists goes when a model is picked.
         var remembered = SettingsDraft(agent: .codex, settings: LaunchSettings(effort: "sustained"), catalog: catalog)
@@ -539,7 +519,7 @@ struct LaunchTests {
         var back = SettingsDraft(agent: .codex, settings: LaunchSettings(model: "gpt-b", effort: "ultra"),
                                  current: LaunchSettings(effort: "ultra"), catalog: catalog)
         back.pick(.standard)
-        #expect(back.effort == "medium" && back.defaultEffort == nil)
+        #expect(back.effort == "medium")
         // An effort set at the Mac that the model doesn't list is still shown.
         let odd = SettingsDraft(agent: .codex, settings: LaunchSettings(model: "gpt-b", effort: "minimal"), catalog: catalog)
         #expect(odd.efforts == ["low", "high", "ultra", "minimal"])
@@ -550,10 +530,10 @@ struct LaunchTests {
         let catalog = Self.claudeCatalog + [AgentModel(model: "small", name: "Small", defaultEffort: "low", efforts: ["low"])]
         var draft = SettingsDraft(agent: .claude, catalog: catalog)
         #expect(draft.shownModel == .standard && draft.modelDefaultListed && draft.effortDefaultListed && draft.modeDefaultListed)
-        draft.awaitsDefaults = true
-        #expect(draft.summary == "…" && draft.defaultName == "…")
-        draft.awaitsDefaults = false
-        draft.defaults = LaunchSettings(model: "claude-opus-5-5", effort: "medium", mode: "auto")
+        draft.set("awaits_defaults", true)
+        #expect(draft.summary == "…")
+        draft.set("awaits_defaults", false)
+        draft.set("defaults", LaunchSettings(model: "claude-opus-5-5", effort: "medium", mode: "auto"))
         #expect(draft.shownModel == .named("claude-opus-5-5") && draft.shownEffort == "medium" && draft.shownMode == "auto")
         #expect(!draft.modelDefaultListed && !draft.effortDefaultListed && !draft.modeDefaultListed)
         #expect(draft.summary == "Opus 5.5 · Medium · Auto")
@@ -567,10 +547,10 @@ struct LaunchTests {
         #expect(draft.settings == LaunchSettings(mode: "plan") && draft.own == LaunchSettings(mode: "plan"))
         // The mode picked stays, though the directory's own, said later, is another.
         draft.mode = "auto"
-        draft.defaults?.mode = "manual"
+        draft.set("defaults", draft.defaults?.with(mode: "manual"))
         #expect(draft.settings?.mode == "auto")
         draft.mode = nil
-        draft.defaults?.mode = "auto"
+        draft.set("defaults", draft.defaults?.with(mode: "auto"))
         // Another model runs with the effort shown, sent along: its own default may be another.
         draft.pick(.named("claude-haiku-5-5"))
         #expect(draft.shownEffort == "medium" && draft.own == LaunchSettings(model: "claude-haiku-5-5", effort: "medium"))
@@ -580,21 +560,21 @@ struct LaunchTests {
         #expect(draft.own == LaunchSettings() && draft.shownEffort == "medium")
         // Remembered from before: what is the default anyway is left to the Mac.
         var old = SettingsDraft(agent: .claude, settings: LaunchSettings(model: "claude-haiku-5-5"), catalog: catalog)
-        old.defaults = draft.defaults
+        old.set("defaults", draft.defaults)
         #expect(old.summary == "Haiku 5.5 · Medium · Auto" && !old.effortDefaultListed)
         old = SettingsDraft(agent: .claude, settings: LaunchSettings(model: "claude-opus-5-5", effort: "medium", mode: "auto"),
                             catalog: catalog)
-        old.defaults = draft.defaults
+        old.set("defaults", draft.defaults)
         #expect(old.own == LaunchSettings())
         // A default the catalog names otherwise, or doesn't have.
         draft = SettingsDraft(agent: .claude, catalog: catalog)
-        draft.defaults = old.defaults
-        draft.defaults?.model = "claude-opus-5-5[1m]"
+        draft.set("defaults", old.defaults)
+        draft.set("defaults", draft.defaults?.with(model: "claude-opus-5-5[1m]"))
         #expect(draft.shownModel == .named("claude-opus-5-5") && draft.models.count == 3)
-        draft.defaults?.model = "claude-opus-6"
+        draft.set("defaults", draft.defaults?.with(model: "claude-opus-6"))
         #expect(draft.shownModel == .named("claude-opus-6") && draft.models.last == "claude-opus-6" && draft.modelName("claude-opus-6") == "Opus 6")
         // What it can't say stays Default.
-        draft.defaults = LaunchSettings(model: "claude-opus-5-5")
+        draft.set("defaults", LaunchSettings(model: "claude-opus-5-5"))
         #expect(draft.effortDefaultListed && draft.shownEffort == nil && !draft.modelDefaultListed)
     }
 
@@ -603,8 +583,8 @@ struct LaunchTests {
         let catalog = Self.claudeCatalog
         for agent in [Agent.claude, .codex] {
             var draft = SettingsDraft(agent: agent, catalog: catalog, modes: ["manual", "auto"])
-            draft.defaults = LaunchSettings(model: "claude-opus-5-5", effort: "medium", mode: "manual")
-            draft.continues = true
+            draft.set("defaults", LaunchSettings(model: "claude-opus-5-5", effort: "medium", mode: "manual"))
+            draft.set("continues", true)
             #expect(draft.shownModel == .standard && draft.modelDefaultListed, "not known")
             #expect(draft.shownEffort == (agent == .claude ? "medium" : nil))
             // Picked, the Mac's default is named: the conversation's may be another.
@@ -621,7 +601,7 @@ struct LaunchTests {
     /// The mode sent is one the form shows.
     @Test func aModeTheFormDoesntShowIsntSent() {
         var draft = SettingsDraft(agent: .codex)
-        draft.defaults = LaunchSettings(mode: "manual")
+        draft.set("defaults", LaunchSettings(mode: "manual"))
         #expect(draft.modes.isEmpty && draft.settings == LaunchSettings())
         draft.listedModes = ["manual", "auto"]
         #expect(draft.settings == LaunchSettings(mode: "manual"))
@@ -634,7 +614,7 @@ struct LaunchTests {
         let none = LaunchSettings()
         var draft = SettingsDraft(agent: .codex, settings: none, current: none, catalog: catalog)
         draft.runs = LaunchSettings(model: "gpt-a", effort: "high", mode: "manual")
-        draft.defaults = LaunchSettings(model: "gpt-b", effort: "low", mode: "manual")
+        draft.set("defaults", LaunchSettings(model: "gpt-b", effort: "low", mode: "manual"))
         #expect(draft.shownModel == .named("gpt-a") && draft.shownEffort == "high" && !draft.changed)
         draft.pick(.named("gpt-b"))
         #expect(draft.settings == LaunchSettings(model: "gpt-b", effort: "low") && draft.changed)
@@ -643,17 +623,17 @@ struct LaunchTests {
         // Codex keeps what was set: the Mac's default is sent by its name, and nothing says Default.
         let set = LaunchSettings(model: "gpt-a", effort: "high")
         draft = SettingsDraft(agent: .codex, settings: set, current: set, catalog: catalog)
-        draft.defaults = LaunchSettings(model: "gpt-b", effort: "low", mode: "manual")
+        draft.set("defaults", LaunchSettings(model: "gpt-b", effort: "low", mode: "manual"))
         draft.pick(.named("gpt-b"))
         #expect(draft.settings == LaunchSettings(model: "gpt-b", effort: "low") && !draft.modelDefaultListed)
         // An effort that isn't known isn't made up.
         let model = LaunchSettings(model: "gpt-a")
         draft = SettingsDraft(agent: .codex, settings: model, current: model, catalog: catalog)
-        draft.defaults = LaunchSettings(model: "gpt-b", effort: "low", mode: "manual")
+        draft.set("defaults", LaunchSettings(model: "gpt-b", effort: "low", mode: "manual"))
         #expect(draft.shownEffort == nil && draft.effortDefaultListed && !draft.changed)
         // Claude Code goes back to the Mac's own.
         draft = SettingsDraft(agent: .claude, settings: set, current: set, catalog: catalog)
-        draft.defaults = LaunchSettings(model: "gpt-b", effort: "low")
+        draft.set("defaults", LaunchSettings(model: "gpt-b", effort: "low"))
         #expect(!draft.changed && !draft.modelDefaultListed && !draft.effortDefaultListed)
         draft.pick(.named("gpt-b"))
         #expect(draft.settings == LaunchSettings() && draft.changed)
@@ -669,9 +649,9 @@ struct LaunchTests {
         let catalog = [AgentModel(model: "gpt-a", name: "GPT-A", defaultEffort: "low", efforts: ["low", "persistent"])]
         // Remembered from the last launch before the catalog came: typed in, until it comes.
         var draft = SettingsDraft(agent: .codex, settings: LaunchSettings(model: "gpt-a", effort: "high"))
-        #expect(draft.model == .other && draft.otherModel == "gpt-a" && draft.summary == "gpt-a · High")
+        #expect(draft.model == .other && draft.typed == "gpt-a" && draft.summary == "gpt-a · High")
         draft.use(catalog)
-        #expect(draft.model == .named("gpt-a") && draft.otherModel.isEmpty)
+        #expect(draft.model == .named("gpt-a") && draft.typed.isEmpty)
         // The effort stays, shown although the model doesn't list it.
         #expect(draft.effort == "high" && draft.efforts == ["low", "persistent", "high"])
         #expect(draft.settings == LaunchSettings(model: "gpt-a", effort: "high") && draft.summary == "GPT-A · High")
@@ -682,20 +662,20 @@ struct LaunchTests {
         // One being typed in when the catalog comes stays typed in, its field with it.
         var typing = SettingsDraft(agent: .codex)
         typing.pick(.other)
-        typing.otherModel = "gpt-a"
+        typing.type("gpt-a")
         typing.use(catalog)
-        #expect(typing.model == .other && typing.otherModel == "gpt-a")
+        #expect(typing.model == .other && typing.typed == "gpt-a")
         #expect(typing.efforts == ["low", "persistent"] && typing.settings == LaunchSettings(model: "gpt-a"))
         // Other… keeps the effort until a model is typed in.
         var other = SettingsDraft(agent: .codex, settings: LaunchSettings(model: "gpt-a", effort: "persistent"),
                                   catalog: catalog)
         other.pick(.other)
-        #expect(other.effort == "persistent" && other.otherModel.isEmpty)
-        other.otherModel = "gpt-a"
+        #expect(other.effort == "persistent" && other.typed.isEmpty)
+        other.type("gpt-a")
         #expect(other.settings == LaunchSettings(model: "gpt-a", effort: "persistent"))
         // Claude Code: its Default model has its fixed levels, whatever the list's first model.
         let claude = SettingsDraft(agent: .claude, catalog: Self.claudeCatalog)
-        #expect(claude.efforts == ["low", "medium", "high", "xhigh", "max"] && claude.defaultEffort == nil)
+        #expect(claude.efforts == ["low", "medium", "high", "xhigh", "max"])
         #expect(SettingsDraft.summary(LaunchSettings(model: "gpt-a"), agent: .codex, catalog: catalog) == "GPT-A")
     }
 
@@ -744,22 +724,13 @@ struct LaunchTests {
         LaunchSettings.remember(LaunchSettings(), for: .claude, in: defaults)
         #expect(LaunchSettings.remembered(for: .claude, in: defaults) == LaunchSettings())
 
-        // An unanswered launch keeps its settings, and is the same one only with them.
         let candidate = LaunchCandidate(name: "r", path: "/w/r", lastUsed: 0, git: false)
-        let request = LaunchRequest(agent: .claude, candidate: candidate, worktree: false, prompt: "go",
-                                    settings: LaunchSettings(model: "opus", effort: "max", mode: "auto"))
-        UnansweredLaunch.store(UnansweredLaunch(request: request, commandID: "c"), "k", in: defaults)
-        #expect(UnansweredLaunch.stored("k", in: defaults)?.request == request)
-        #expect(!request.same(as: LaunchRequest(agent: .claude, candidate: candidate, worktree: false, prompt: "go")))
+        let request = LaunchRequest(agent: .claude, candidate: candidate, prompt: "go", settings: LaunchSettings(model: "opus", effort: "max", mode: "auto"))
         if case let .launchStart(_, _, _, _, _, settings, _, _, _, _) = HostConnection.command(request) {
             #expect(settings == request.settings)
         } else {
             Issue.record("not a launch.start")
         }
-        // Kept by the lock with the rest of the form.
-        var form = LaunchForm()
-        form.settings = ["codex": SettingsDraft(agent: .codex, settings: LaunchSettings(effort: "low"))]
-        #expect(form.given(over: LaunchForm()).settings["codex"]?.effort == "low")
     }
 
     @Test func settingsRefusalsReadClearly() {
@@ -775,5 +746,43 @@ struct LaunchTests {
         #expect(text("bad_setting", nil) == "The Mac didn't take these settings.")
         #expect(text("no_session", "unknown session", "unknown_session") == "The Mac doesn't know that session or launch any more.")
         #expect(LaunchRefusal.Kind(.launchSettings(session: "s", settings: LaunchSettings())) == .settings)
+    }
+}
+
+/// What the pickers show, by the names of what they list.
+extension SettingsDraft {
+    fileprivate var settings: LaunchSettings? { shown.settings }
+    fileprivate var own: LaunchSettings { shown.own }
+    fileprivate var kept: Set<LaunchSettings.Name> { shown.kept }
+    fileprivate var changed: Bool { shown.changed }
+    fileprivate var summary: String { shown.summary }
+    fileprivate var modelProblem: String? { shown.problem }
+    fileprivate var shownModel: Model { shown.model }
+    fileprivate var shownEffort: String? { shown.effort }
+    fileprivate var shownMode: String? { shown.mode }
+    fileprivate var models: [String] { (shown.models + shown.older).compactMap(\.id) }
+    fileprivate var efforts: [String] { shown.efforts.compactMap(\.id) }
+    fileprivate var modes: [String] { shown.modes.compactMap(\.id) }
+    fileprivate var modelDefaultListed: Bool { shown.models.contains { $0.id == nil } }
+    fileprivate var effortDefaultListed: Bool { shown.efforts.contains { $0.id == nil } }
+    fileprivate var modeDefaultListed: Bool { shown.modes.contains { $0.id == nil } }
+    fileprivate func modelName(_ id: String) -> String { (shown.models + shown.older).first { $0.id == id }?.name ?? id }
+    fileprivate func effortLabel(_ id: String) -> String { shown.efforts.first { $0.id == id }?.name ?? id }
+
+    /// What the Mac says, which only its connection sets.
+    fileprivate mutating func set(_ field: String, _ value: (any CoreJSON)?) {
+        guard case .object(var fields) = inJSON else { return }
+        fields[field] = value?.inJSON
+        guard let data = try? JSONEncoder().encode(JSONValue.object(fields)), let now = try? JSONDecoder().decode(Self.self, from: data) else {
+            Issue.record("\(field) isn't taken")
+            return
+        }
+        self = now
+    }
+}
+
+extension LaunchSettings {
+    fileprivate func with(model: String? = nil, mode: String? = nil) -> LaunchSettings {
+        LaunchSettings(model: model ?? self.model, effort: effort, mode: mode ?? self.mode)
     }
 }

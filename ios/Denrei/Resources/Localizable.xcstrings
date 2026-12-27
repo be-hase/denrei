@@ -35,6 +35,7 @@
     },
     "%@ (model default)" : {
       "comment" : "An effort level, the one the model runs with when none is chosen",
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -198,6 +199,7 @@
       }
     },
     "%@ · couldn't be stopped" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -218,6 +220,7 @@
       }
     },
     "%@ · starting" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -611,6 +614,7 @@
       }
     },
     "A model name is up to 64 letters, digits and . - _ : [ ], and doesn't start with -." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -711,6 +715,7 @@
       }
     },
     "A turn is running. Settings can be changed once it has ended." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -742,6 +747,7 @@
     },
     "Accept Edits" : {
       "comment" : "Claude Code's acceptEdits permission mode",
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -793,6 +799,7 @@
     },
     "Admin" : {
       "comment" : "Where a Codex skill comes from",
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -924,6 +931,7 @@
       }
     },
     "Always asks before editing files outside the project or using the internet." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -934,6 +942,7 @@
       }
     },
     "An approval is waiting. Settings can be changed once it is answered and the turn has ended." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -944,6 +953,7 @@
       }
     },
     "An image couldn't be sent." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -1076,6 +1086,7 @@
       }
     },
     "As Claude Code is set up on the Mac." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -1086,6 +1097,7 @@
       }
     },
     "As Codex is set up on the Mac." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -1097,6 +1109,7 @@
     },
     "Ask" : {
       "comment" : "Claude Code's manual permission mode",
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -1147,6 +1160,7 @@
       }
     },
     "Ask beside the conversation, in Side Chat" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -1158,6 +1172,7 @@
     },
     "Ask for Approval" : {
       "comment" : "Codex's manual approval mode",
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -1198,6 +1213,7 @@
       }
     },
     "Asks before edits and most commands." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -1209,6 +1225,7 @@
     },
     "Auto" : {
       "comment" : "Claude Code's auto permission mode",
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -1220,6 +1237,7 @@
     },
     "Auto-review" : {
       "comment" : "Codex's auto approval mode",
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -1270,6 +1288,7 @@
       }
     },
     "Background task" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -1310,6 +1329,7 @@
       }
     },
     "Built-in" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -1340,6 +1360,7 @@
       }
     },
     "Can be run only at the Mac" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -1350,6 +1371,7 @@
       }
     },
     "Can't be run from here" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -1380,6 +1402,7 @@
       }
     },
     "Cancel %lld schedules?" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -1480,6 +1503,7 @@
       }
     },
     "Claude Code cancels the ones it set itself all together: this one and %lld more." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -1490,6 +1514,7 @@
       }
     },
     "Claude Code couldn't be resumed" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -1500,6 +1525,7 @@
       }
     },
     "Claude Code couldn't restart with the new settings" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -1620,6 +1646,7 @@
       }
     },
     "Claude is asked to cancel it, as an instruction in the session." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -1630,6 +1657,7 @@
       }
     },
     "Claude is told, and may answer." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -1768,6 +1796,7 @@
       }
     },
     "Codex's reviewer on the Mac decides on approvals, not this device." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -2109,6 +2138,7 @@
       }
     },
     "Copy the last reply" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -2393,6 +2423,7 @@
       }
     },
     "Discarded" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -2403,6 +2434,7 @@
       }
     },
     "Discarded: %@" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -2444,6 +2476,7 @@
     },
     "Don't Ask" : {
       "comment" : "Claude Code's dontAsk permission mode",
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -2484,6 +2517,7 @@
       }
     },
     "Earlier history is no longer available." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -2494,6 +2528,7 @@
       }
     },
     "Edits and deletes files in the project without asking." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -2695,6 +2730,7 @@
       }
     },
     "Ends this session and starts a new one here" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -2736,6 +2772,7 @@
     },
     "Extra High" : {
       "comment" : "Effort level",
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -2766,6 +2803,7 @@
       }
     },
     "Failed (exit code %lld)" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -2967,6 +3005,7 @@
     },
     "High" : {
       "comment" : "Effort level",
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -2987,6 +3026,7 @@
       }
     },
     "If this session is still open at the Mac, close it there first." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3083,6 +3123,7 @@
       }
     },
     "In use" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3113,6 +3154,7 @@
       }
     },
     "Instruction for the copy" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3123,6 +3165,7 @@
       }
     },
     "Instruction to queue" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3143,6 +3186,7 @@
       }
     },
     "Instructions still waiting are discarded." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3173,6 +3217,7 @@
       }
     },
     "It ended while this device wasn't connected." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3193,6 +3238,7 @@
       }
     },
     "It isn't running on the Mac any more." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3314,6 +3360,7 @@
       }
     },
     "Its agent keeps running at the Mac. To continue on this device later, close the session at the Mac and resume it here." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3324,6 +3371,7 @@
       }
     },
     "Its agent keeps running at the Mac. To continue on this device later, close the session at the Mac, update Denrei for Mac, and resume it here." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3334,6 +3382,7 @@
       }
     },
     "Its agent may still be running on the Mac. End the session to stop it." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3344,6 +3393,7 @@
       }
     },
     "Its agent stops on the Mac, and the work under way is interrupted." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3354,6 +3404,7 @@
       }
     },
     "Its agent stops on the Mac." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3620,6 +3671,7 @@
       }
     },
     "Looks into it before editing, and proposes a plan." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3631,6 +3683,7 @@
     },
     "Low" : {
       "comment" : "Effort level",
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3682,6 +3735,7 @@
     },
     "Max" : {
       "comment" : "Effort level",
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3702,6 +3756,7 @@
       }
     },
     "May have been started at the Mac" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3723,6 +3778,7 @@
     },
     "Medium" : {
       "comment" : "Effort level",
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3734,6 +3790,7 @@
     },
     "Minimal" : {
       "comment" : "Effort level",
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3824,6 +3881,7 @@
       }
     },
     "Never asks: whatever isn't allowed beforehand is refused." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3945,6 +4003,7 @@
     },
     "None" : {
       "comment" : "Effort level",
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -4041,6 +4100,7 @@
       }
     },
     "Not sent by itself: look it over, then Send." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -4051,6 +4111,7 @@
       }
     },
     "Not sent: %@" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -4061,6 +4122,7 @@
       }
     },
     "Not sent: an image was no longer kept on the Mac, so nothing reached the agent." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -4131,6 +4193,7 @@
       }
     },
     "Only in sessions started from the app" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -4191,6 +4254,7 @@
       }
     },
     "Open at the Mac" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -4201,6 +4265,7 @@
       }
     },
     "Open in Another Codex" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -4211,6 +4276,7 @@
       }
     },
     "Open in the %@ App" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -4373,6 +4439,7 @@
     },
     "Persistent" : {
       "comment" : "Effort level: keeps working on long-running tasks",
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -4394,6 +4461,7 @@
     },
     "Plan" : {
       "comment" : "Claude Code's plan permission mode",
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -4405,6 +4473,7 @@
     },
     "Project" : {
       "comment" : "Where a slash command comes from",
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -4535,6 +4604,7 @@
       }
     },
     "Rename this session" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -4556,6 +4626,7 @@
     },
     "Repository" : {
       "comment" : "Where a Codex skill comes from",
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -4683,6 +4754,7 @@
       }
     },
     "Runs what it judges low-risk and blocks the rest; it rarely asks." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -4823,6 +4895,7 @@
       }
     },
     "Session ended at the Mac" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -4833,6 +4906,7 @@
       }
     },
     "Session ended from %@" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -4843,6 +4917,7 @@
       }
     },
     "Session ended from a device" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -4853,6 +4928,7 @@
       }
     },
     "Session ended: %@" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -4863,6 +4939,7 @@
       }
     },
     "Session resumed at the Mac" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -4873,6 +4950,7 @@
       }
     },
     "Session resumed from a device" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -4883,6 +4961,7 @@
       }
     },
     "Session started at the Mac" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -4893,6 +4972,7 @@
       }
     },
     "Session started from a device" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -4933,6 +5013,7 @@
       }
     },
     "Settings can be changed only while connected to the Mac." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -4954,6 +5035,7 @@
       }
     },
     "Share the conversation as Markdown" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5072,6 +5154,7 @@
       }
     },
     "Skills" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5152,6 +5235,7 @@
       }
     },
     "Started at the Mac" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5262,6 +5346,7 @@
       }
     },
     "Stop what may have been started at the Mac?" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5282,6 +5367,7 @@
       }
     },
     "Stop what was started at the Mac?" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5302,6 +5388,7 @@
       }
     },
     "Stopping it here stops it at the Mac too." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5322,6 +5409,7 @@
       }
     },
     "Subagent" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5332,6 +5420,7 @@
       }
     },
     "Subagent (%@)" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5362,6 +5451,7 @@
       }
     },
     "Switch to Plan mode" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5372,6 +5462,7 @@
       }
     },
     "Switch to Plan mode from the next turn" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5382,6 +5473,7 @@
       }
     },
     "Switch to Plan mode; Claude Code restarts" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5403,6 +5495,7 @@
     },
     "Synced" : {
       "comment" : "Where a slash command comes from",
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5414,6 +5507,7 @@
     },
     "System" : {
       "comment" : "Where a Codex skill comes from",
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5454,6 +5548,7 @@
       }
     },
     "The Claude app at the Mac works in this conversation. Resume it here once that is done." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5544,6 +5639,7 @@
       }
     },
     "The Mac couldn't use the images as uploaded. Send again to upload them anew." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5824,6 +5920,7 @@
       }
     },
     "The Mac took the earlier request after all; it is listed with the sessions." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5854,6 +5951,7 @@
       }
     },
     "The Mac's history was reset." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5976,6 +6074,7 @@
       }
     },
     "The conversations stay, and you can continue them at the Mac." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -5986,6 +6085,7 @@
       }
     },
     "The conversations stay, and you can resume them at any time." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -6066,6 +6166,7 @@
       }
     },
     "The next instruction tries again. It can also be continued at the Mac." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -6076,6 +6177,7 @@
       }
     },
     "The ones open at the Mac stay open there." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -6106,6 +6208,7 @@
       }
     },
     "The session is restarting with the new settings." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -6116,6 +6219,7 @@
       }
     },
     "The session was stopped. It can be continued at the Mac." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -6176,6 +6280,7 @@
       }
     },
     "Their agents stop on the Mac, and work under way is interrupted." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -6206,6 +6311,7 @@
       }
     },
     "These sessions end here, and their conversations stay open at the Mac." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -6256,6 +6362,7 @@
       }
     },
     "This conversation is open at the Mac. Close it there to resume it here." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -6277,6 +6384,7 @@
       }
     },
     "This conversation is open at the Mac. Resuming it here closes it in the terminal there. Anything typed there but not sent is lost." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -6419,6 +6527,7 @@
       }
     },
     "This session ends here, and its conversation stays open at the Mac." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -6429,6 +6538,7 @@
       }
     },
     "This session has ended here. It may still be open at the Mac." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -6449,6 +6559,7 @@
       }
     },
     "This session has ended. Update Denrei for Mac to resume it here." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -6679,6 +6790,7 @@
       }
     },
     "Type an instruction" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -6690,6 +6802,7 @@
     },
     "Ultra" : {
       "comment" : "Effort level",
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -6841,6 +6954,7 @@
     },
     "User" : {
       "comment" : "Where a slash command comes from",
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -6871,6 +6985,7 @@
       }
     },
     "Waiting at the Mac" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -6941,6 +7056,7 @@
       }
     },
     "What is scheduled in it won't run while it's ended." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -6951,6 +7067,7 @@
       }
     },
     "What is scheduled in them won't run while they're ended." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -7090,23 +7207,6 @@
         }
       }
     },
-    "Worktree" : {
-      "comment" : "After a session's directory: it works in a Git worktree of that repository",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Worktree"
-          }
-        },
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ワークツリー"
-          }
-        }
-      }
-    },
     "Working at the Mac" : {
       "localizations" : {
         "ja" : {
@@ -7118,6 +7218,7 @@
       }
     },
     "Working in Another Codex" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -7128,6 +7229,7 @@
       }
     },
     "Working in the %@ App" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -7138,7 +7240,14 @@
       }
     },
     "Worktree" : {
+      "comment" : "After a session's directory: it works in a Git worktree of that repository",
       "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Worktree"
+          }
+        },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
@@ -7229,6 +7338,7 @@
     },
     "[name]" : {
       "comment" : "The argument of /rename",
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -7240,6 +7350,7 @@
     },
     "[question]" : {
       "comment" : "The argument of /btw",
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {

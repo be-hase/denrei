@@ -5,14 +5,11 @@ import SwiftUI
 /// as a launch in its directory (docs/spec/07-ios-app.md#resuming). The launch's screen
 /// shows how it starts.
 struct ResumeSheet: View {
-    @State private var form: ResumeForm
+    let form: ResumeForm
     @Environment(\.dismiss) private var dismiss
 
-    init(host: HostConnection, session: SessionModel) {
-        _form = State(initialValue: ResumeForm(host: host, session: session))
-    }
-
     var body: some View {
+        @Bindable var form = form
         let (host, session) = (form.host, form.session)
         let s = session.summary
         NavigationStack {
@@ -46,17 +43,15 @@ struct ResumeSheet: View {
                     }
                     .disabled(form.sending)
                 }
-                switch form.note {
-                case .read(let mac):
+                if let mac = form.opened {
                     Section {
                         ReadNote(mac: mac)
                     }
-                case .said(let note):
+                } else if let note = form.says {
                     Section {
                         Label(note, systemImage: "desktopcomputer")
                             .foregroundStyle(.secondary)
                     }
-                case nil: EmptyView()
                 }
                 if host.state != .online {
                     Section {
@@ -78,7 +73,7 @@ struct ResumeSheet: View {
                         // Plain: a disabled prominent glass button looks the same as an enabled one.
                         Button("Resume") {}.disabled(true)
                     } else if form.opened != nil {
-                        Button("Open") { form.start(taking: nil) }
+                        Button("Open") { form.start() }
                             .buttonStyle(.glassProminent)
                     } else {
                         Button("Resume") { form.start() }
@@ -92,8 +87,6 @@ struct ResumeSheet: View {
                 await form.followAtMac()
             }
             .task(id: host.state == .online) { await host.loadDefaults(s.agent, path: s.cwd) }
-            .onChange(of: host.launchDefaults, initial: true) { _, _ in form.use() }
-            .onChange(of: host.models[s.agent] ?? [], initial: true) { _, _ in form.use() }
             .alert("Couldn't resume", isPresented: Binding(get: { form.error != nil }, set: { if !$0 { form.error = nil } })) {
                 Button("OK") {}
             } message: {
@@ -106,19 +99,20 @@ struct ResumeSheet: View {
                     host.openLaunch = id
                 }
             }
+            .onDisappear { form.close() }
         }
     }
 
     private struct AtMacAsked: Equatable {
         var online: Bool
-        var held: ConversationPlace?
+        var held: String?
     }
 }
 
 /// New Session's choice of conversation: a new one, or one of the directory's past ones to go
 /// on with (docs/spec/07-ios-app.md#new-session). Picking one goes back to the form.
 struct ConversationPicker: View {
-    let choice: ConversationChoice
+    let form: NewSessionForm
     /// What opens the session a conversation (its id) has in the list of sessions; nil when it
     /// has none there.
     var open: (_ conversation: String) -> (() -> Void)? = { _ in nil }
@@ -129,12 +123,12 @@ struct ConversationPicker: View {
 
     var body: some View {
         let searching = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let days = ConversationDay.days(choice.list.conversations, matching: query)
+        let days = ConversationDay.days(form.past.list, matching: query)
         List {
             if !searching {
                 Section {
-                    row(picked: choice.picked == nil) {
-                        choice.pick(nil)
+                    row(picked: form.picked == nil) {
+                        form.pick(conversation: nil)
                     } label: {
                         Label("New Conversation", systemImage: "plus.bubble")
                     }
@@ -147,8 +141,8 @@ struct ConversationPicker: View {
                     ForEach(day.conversations) { c in
                         // One in use in a session of the list: that is where it goes on.
                         let shown = c.available ? nil : open(c.id)
-                        row(picked: choice.picked?.id == c.id, leads: shown != nil) {
-                            if let shown { shown() } else { choice.pick(c) }
+                        row(picked: form.picked?.id == c.id, leads: shown != nil) {
+                            if let shown { shown() } else { form.pick(conversation: c) }
                         } label: {
                             PastConversationLabel(conversation: c)
                         }
@@ -210,18 +204,18 @@ struct ConversationPicker: View {
     /// nothing to show.
     @ViewBuilder
     private func end(empty: Bool, searching: Bool) -> some View {
-        if choice.loading {
+        if form.past.loading {
             HStack {
                 Spacer()
                 ProgressView()
                 Spacer()
             }
-        } else if let error = choice.error {
+        } else if let error = form.past.error {
             VStack(alignment: .leading, spacing: 6) {
                 Text(error).foregroundStyle(.secondary)
-                Button("Try Again") { load(more: choice.list.cursor != nil) }
+                Button("Try Again") { load(more: form.past.more) }
             }
-        } else if choice.list.cursor != nil {
+        } else if form.past.more {
             Section {
                 Button("Load More") { load(more: true) }
             } footer: {
@@ -253,14 +247,10 @@ struct PastConversationLabel: View {
                 if let updated = conversation.updated {
                     ElapsedText(since: updated, ago: true)
                 }
-                if !large, conversation.updated != nil, conversation.atMac || conversation.running {
+                if !large, conversation.updated != nil, conversation.says != nil {
                     Text(verbatim: "·").accessibilityHidden(true)
                 }
-                if conversation.atMac {
-                    Text(AtMac.label(conversation.mac))
-                } else if conversation.running {
-                    Text("In use")
-                }
+                if let says = conversation.says { Text(says) }
             }
             .font(.caption).foregroundStyle(.secondary)
         }

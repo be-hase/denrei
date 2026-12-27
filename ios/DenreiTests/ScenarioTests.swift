@@ -63,7 +63,7 @@ final class ScenarioRun {
     /// The ids made here have names in a scenario, `{{c1}}`: those a step gives, or numbers.
     private var ids: [String: String] = [:]
     private var names: [String: String] = [:]
-    private var attempts: [String: (session: String, attempt: SessionModel.UnansweredPrompt)] = [:]
+    private var attempts: [String: (session: String, attempt: PromptAttempt)] = [:]
     /// The ids the scenario itself has: they stay as they are.
     private let written: Set<String>
     private var shown: [String: JSONValue] = [:]
@@ -81,11 +81,9 @@ final class ScenarioRun {
     /// The composer of the session on screen, and the slash commands it had the app run.
     private var composer: Composing?
     private var performed: [String] = []
-    /// The tool calls whose details show, and the folds that are open, by their session.
-    private var open: [String: Set<String>] = [:]
     private var looks: [Task<Void, Never>] = []
     /// The list its screen last loaded.
-    private var listing: (form: NewSessionForm, generation: Int)?
+    private var listing: (form: NewSessionForm, generation: Int64)?
     /// The settings of a session, or of its resumption, while they are open.
     private var settings: (session: SessionModel, draft: SettingsDraft)?
     /// Something was asked: what comes of a step comes a little later.
@@ -111,7 +109,6 @@ final class ScenarioRun {
             await settle()
             await loadForm()
             followSettings()
-            if let composer { composer.answered(waiting: composer.session.unansweredPrompts) }
             guard (n + 1) % every == 0 || n == steps.count - 1 else { continue }
             out.append(.object(changes()))
         }
@@ -172,27 +169,25 @@ final class ScenarioRun {
         }
     }
 
-    /// New Session's screen loads its list as it opens, and whenever that is to be another. It hands over
-    /// the catalogs as they come.
+    /// New Session's screen loads its list as it opens, and whenever that is to be another.
     private func loadForm() async {
         while let form, listing?.form !== form || listing?.generation != form.generation {
             listing = (form, form.generation)
             Task { await form.load(more: false) }
             await settle()
         }
-        form?.use(host.models)
-        resume?.use()
     }
 
     /// The sheet of a session's settings takes what changes meanwhile.
     private func followSettings() {
-        guard var (session, draft) = settings else { return }
+        guard let (session, now) = settings else { return }
+        var draft = now
         draft.use(host.models[draft.agent] ?? draft.catalog)
         draft.listedModes = host.permissionModes[draft.agent] ?? draft.listedModes
         draft.use(defaultsOf: host, path: session.summary.cwd)
         if let current = draft.current {
             if session.summary.launchSettings != current { draft.follow(session.summary.launchSettings, from: current) }
-            draft.runs = session.summary.launchRuns
+            draft.runs = session.runs
         }
         settings = (session, draft)
     }
@@ -266,7 +261,7 @@ final class ScenarioRun {
             guard let model = host.sessions[try need("s")] else { throw Failed(description: "no session in \(o)") }
             return model
         }
-        func attempt() throws -> (SessionModel, SessionModel.UnansweredPrompt) {
+        func attempt() throws -> (SessionModel, PromptAttempt) {
             guard let sent = attempts[try need("as")], let model = host.sessions[sent.session] else { throw Failed(description: "nothing sent as \(o)") }
             return (model, sent.attempt)
         }
@@ -281,7 +276,8 @@ final class ScenarioRun {
                 attachments = list.compactMap { if case .string(let s) = $0 { s } else { nil } }
             }
             let command = text("command").map { PromptCommand(name: $0, args: text("args") ?? "") }
-            let sent = try model.promptAttempt(text: need("text"), attachments: attachments, command: command)
+            guard let sent = try model.promptAttempt(text: need("text"), attachments: attachments, command: command)
+            else { throw Failed(description: "nothing to send in \(o)") }
             name(sent.commandID, try need("as"))
             attempts[try need("as")] = (model.id, sent)
             model.promptHanded(sent, draft: text("draft"))
@@ -291,26 +287,27 @@ final class ScenarioRun {
         case "refused":
             let (model, sent) = try attempt()
             model.promptSettled(sent)
-            model.promptRefused(sent)
+            model.does(CoreCall("refused", ["id": sent.commandID]))
         case "lost":
             let (model, sent) = try attempt()
-            model.promptUnanswered(sent, draft: text("draft") ?? "")
+            model.does(CoreCall("unanswered", ["id": sent.commandID, "draft": text("draft") ?? ""]))
         case "cancel": try session().cancelBegan(need("id"))
         case "cancel_answered": try session().cancelAnswered(need("id"))
         case "send_again":
             let model = try session(), id = try need("id")
             if let row = model.items.last(where: { $0.commandID == id }) { model.requestResend(row) }
-            if let request = model.resendRequest { model.resending(request) }
-        case "conversation_title": try session().conversationTitle = text("text")
+            if let request = model.resendRequest {
+                model.resendRequest = nil
+                model.does(CoreCall("resending", ["id": request.commandID, "text": request.text]))
+            }
+        case "conversation_title": try session().does(CoreCall("listed", ["title": text("text")]))
         case "command": name(try session().sending(command: need("name"), args: text("args") ?? ""), try need("as"))
         case "command_runs": try session().runningNotice(need("name"), need("id"))
         case "command_taken": try session().commandTaken(need("id"))
         case "command_failed": try session().commandFailed(need("id"), refused: on)
         // `on`: the Mac is too old to list them.
-        case "commands" where on:
-            let model = try session()
-            model.commandsLoaded(SlashCommand.fallback(launched: model.summary.surface == .launched), unsupported: true)
-        case "commands": try session().commandsLoaded(SlashCommand.list(data: o["data"]))
+        case "commands" where on: try session().commandsUnsupported()
+        case "commands": try session().commandsListed(o["data"])
         case "commands_failed": try session().commandsFailed(need("why"))
         case "settings_answered": try session().settingsAnswered(text("text").map { MacText($0, detail: o["detail"]) })
         case "side_shown": try session().side.shown = on
@@ -318,23 +315,23 @@ final class ScenarioRun {
         case "side_write": try session().side.draft = need("text")
         case "side_add": try session().side.addToDraft(need("text"))
         case "side_ask":
-            let asked = try session().side.begin(need("text"))
+            guard let asked = try session().side.begin(need("text")) else { throw Failed(description: "nothing asked in \(o)") }
             name(asked.id, try need("as"))
             name(asked.side, try need("as") + ".side")
         case "side_failed": try session().side.failed(need("id"), need("why"))
         case "side_remove": try session().side.remove(need("id"))
         case "side_clear": _ = try session().side.clear()
-        case "side_cleared": try session().side.cleared(need("side"))
+        case "side_cleared": try session().side.forget(need("side"))
         case "side_not_cleared": _ = try session().side.notCleared(need("side"))
         case "launch_taken":
             // The answer to a launch of this device's.
-            host.acceptedLaunch(
+            host.launching.accepted(
                 try Launch(id: need("launch"), agent: Agent(rawValue: need("agent")), path: need("path"), state: .starting), resent: on)
-        case "launch_change": host.change(failed: try need("launch"))
-        case "failure_seen": host.sawFailure(try need("launch"))
+        case "launch_change": host.launching.change(failed: try need("launch"))
+        case "failure_seen": host.launching.sawFailure(try need("launch"))
         case "dismiss":
             guard case .integer(let n)? = o["notice"] else { throw Failed(description: "no notice in \(o)") }
-            host.dismissNotice(n)
+            host.launching.dismiss(notice: n)
         case "disconnect":
             asks = true
             host.demoDisconnected()
@@ -375,7 +372,7 @@ final class ScenarioRun {
         case "settings_close": settings = nil
         case "opens":
             guard case .array(let ids)? = o["ids"] else { throw Failed(description: "no ids in \(o)") }
-            open[try session().id] = Set(ids.compactMap { if case .string(let id) = $0 { id } else { nil } })
+            try session().opens(Set(ids.compactMap { if case .string(let id) = $0 { id } else { nil } }))
         case "side_send":
             let model = try session(), text = try need("text")
             asks = true
@@ -400,7 +397,7 @@ final class ScenarioRun {
                 case .output(let o):
                     self.object(["text": .string(o.text), "truncated": self.flag(o.truncated), "binary": self.flag(o.binary), "state": .string(o.state.rawValue)])
                 case .notKept: .string("none")
-                case .failed: .string("failed")
+                case .failed, .logged: .string("failed")
                 }
             }
         case "task_log":
@@ -413,9 +410,9 @@ final class ScenarioRun {
             guard let task = task(try need("id"), in: tasks) else { answers[try need("as")] = Self.notThere; break }
             ask(try need("as")) {
                 switch await tasks.readLog(task, part) {
-                case .read(let state): .string("read, " + state.rawValue)
-                case .none: .string("none")
-                case .failed: .string("failed")
+                case .logged(let state): .string("read, " + state.rawValue)
+                case .notKept: .string("none")
+                case .failed, .output: .string("failed")
                 }
             }
         case "tasks_stop":
@@ -434,6 +431,7 @@ final class ScenarioRun {
             let new = Composing(session: try session(), host: host)
             new.perform = { [weak self] in self?.performed.append(($0.name + " " + $1).trimmingCharacters(in: .whitespaces)) }
             composer?.revoke()
+            new.open()
             composer = new
         case let step where step.hasPrefix("compose_"): if let composer { try take(compose: step, Fields(o: o), in: composer) }
         case let step where step.hasPrefix("form_"): try take(form: step, Fields(o: o))
@@ -441,7 +439,7 @@ final class ScenarioRun {
             asks = true
             // One sheet at a time.
             guard resume == nil, form == nil else { return }
-            let new = ResumeForm(host: host, session: try session())
+            let new = host.resuming(try session())
             new.opens = { [weak self] id in
                 self?.opened = id
                 // As its screen does when it goes.
@@ -494,12 +492,13 @@ final class ScenarioRun {
         case "resume_close":
             guard !form.sending else { return }
             looks.forEach { $0.cancel() }
+            form.close()
             resume = nil
         case "resume_settings": if !form.sending, !form.keepsItsSettings { pick(f, in: &form.draft) }
-        case "resume_look": looks.append(Task { await form.checkAtMac() })
+        case "resume_look": looks.append(Task { await form.look() })
         case "resume_start":
             guard form.ready, !form.sending, form.asking == nil else { return }
-            if form.opened != nil { form.start(taking: nil) } else { form.start() }
+            form.start()
         case "resume_take_over":
             guard let hold = form.asking?.hold else { return }
             form.asking = nil
@@ -513,7 +512,7 @@ final class ScenarioRun {
     private func seen(_ form: ResumeForm) -> [String: JSONValue?] {
         (form.keepsItsSettings ? [:] : seen(form.draft)).merging([
             "keeps_settings": flag(form.keepsItsSettings), "reads": form.opened.map { .string(AtMac.label($0)) },
-            "says": { if case .said(let note)? = form.note { .string(note) } else { nil } }(), "ready": flag(form.ready), "sending": flag(form.sending),
+            "says": text(form.says), "ready": flag(form.ready), "sending": flag(form.sending),
             "asks": form.asking.map { .string(AtMac.label($0)) }, "alert": text(form.error),
         ]) { $1 }
     }
@@ -523,15 +522,12 @@ final class ScenarioRun {
         asks = true
         if step == "form_open" {
             guard form == nil, resume == nil else { return }
-            let new = NewSessionForm(host: host)
-            new.opens = { [weak self, weak new] id in
+            let new = host.newSession()
+            new.opens = { [weak self] id in
                 self?.opened = id
                 self?.form = nil
-                // The sheet is gone.
-                Task { new?.closed(locked: false) }
             }
-            form = new
-            new.takeDraft()
+            (form, listing) = (new, nil)
             return
         }
         guard let form, Self.can(step, in: form, waits: host.unansweredLaunch != nil) else { return }
@@ -555,7 +551,7 @@ final class ScenarioRun {
             pick(f, in: &draft)
             form.draft = draft
         case "form_history": Task { await form.loadHistory(more: f.on("on")) }
-        case "form_conversation": form.conversation.pick(form.conversation.list.conversations.first { $0.id == f.text("id") })
+        case "form_conversation": form.pick(conversation: form.past.list.first { $0.id == f.text("id") })
         case "form_change": form.change()
         case "form_as_it_was": form.sendAsItWas()
         case "form_launch": if form.ready { form.launch() }
@@ -564,7 +560,7 @@ final class ScenarioRun {
             form.asking = nil
             form.launch(taking: TakeOver(hold: hold, interrupt: f.on("interrupt"), whenIdle: !f.on("interrupt")))
         case "form_settled": form.showSettled()
-        case "form_read": form.alerted.map(form.acknowledge)
+        case "form_read": form.acknowledge()
         case "form_connected": form.connected()
         case let other: throw Failed(description: "unknown step \(other)")
         }
@@ -575,7 +571,7 @@ final class ScenarioRun {
         switch step {
         case "form_close": !form.launching
         case "form_agent", "form_search", "form_pick", "form_worktree", "form_write", "form_settings", "form_conversation", "form_image": !form.locked
-        case "form_more": form.cursor != nil && !form.loading
+        case "form_more": form.more && !form.loading
         case "form_change": waits && !form.launching && !form.editing
         case "form_as_it_was": waits && !form.launching && form.editing
         default: true
@@ -584,49 +580,50 @@ final class ScenarioRun {
 
     private func pick(_ f: Fields, in draft: inout SettingsDraft) {
         if let model = f.text("model") {
-            draft.pick(draft.models.contains(model) ? .named(model) : .other)
-            if draft.model == .other { draft.otherModel = model }
+            let shown = draft.shown
+            draft.pick((shown.models + shown.older).contains { $0.id == model } ? .named(model) : .other)
+            if draft.model == .other { draft.type(model) }
         }
         // Tapped where it is shown already, nothing changes.
-        if let effort = f.text("effort"), effort != draft.shownEffort { draft.effort = effort }
+        if let effort = f.text("effort"), effort != draft.shown.effort { draft.effort = effort }
         if let mode = f.text("mode") { draft.mode = mode }
     }
 
     /// The pickers: what they show, and what is sent of it.
     private func seen(_ d: SettingsDraft) -> [String: JSONValue?] {
-        let shown: String? = switch d.shownModel {
+        let shown = d.shown, sent = shown.settings
+        let model: String? = switch shown.model {
         case .standard: nil
-        case .named(let name): d.modelName(name)
-        case .other: "Other: " + d.otherModel
+        case .named(let id): (shown.models + shown.older).first { $0.id == id }?.name
+        case .other: "Other: " + d.typed
         }
+        let defaults = [("model", shown.models), ("effort", shown.efforts), ("mode", shown.modes)].filter { $0.1.contains { $0.id == nil } }
         return [
-            "model": text(d.settings?.model), "effort": text(d.settings?.effort), "mode": text(d.settings?.mode), "settings_wrong": flag(d.settings == nil),
-            "models": list((d.models(older: false) + d.models(older: true).map { "earlier " + $0 }).map(JSONValue.string)),
-            "efforts": list(d.efforts.map { .string(d.effortLabel($0)) }), "modes": list(d.modes.map(JSONValue.string)),
-            "shown_model": text(shown), "shown_effort": text(d.shownEffort), "shown_mode": text(d.shownMode),
-            "default": list([d.modelDefaultListed ? "model" : nil, d.effortDefaultListed ? "effort" : nil, d.modeDefaultListed ? "mode" : nil].compactMap { $0 }.map(JSONValue.string)),
-            "settings": .string(d.summary), "changed": flag(d.current != nil && d.changed),
+            "model": text(sent?.model), "effort": text(sent?.effort), "mode": text(sent?.mode), "settings_wrong": flag(sent == nil),
+            "models": list((shown.models.compactMap(\.id) + shown.older.compactMap(\.id).map { "earlier " + $0 }).map(JSONValue.string)),
+            "efforts": list(shown.efforts.filter { $0.id != nil }.map { .string($0.name) }), "modes": list(shown.modes.compactMap(\.id).map(JSONValue.string)),
+            "shown_model": text(model), "shown_effort": text(shown.effort), "shown_mode": text(shown.mode),
+            "default": list(defaults.map { .string($0.0) }), "settings": .string(shown.summary), "changed": flag(d.current != nil && shown.changed),
         ]
     }
 
     private func seen(_ form: NewSessionForm) -> [String: JSONValue?] {
-        let conversation = form.conversation
-        return seen(form.draft).merging([
+        seen(form.draft).merging([
             "agent": .string(form.agent.rawValue), "query": form.query.isEmpty ? nil : .string(form.query),
-            "directories": list(form.candidates.map { .string($0.path + ($0.git ? " git" : "")) }), "more": flag(form.cursor != nil),
+            "directories": list(form.candidates.map { .string($0.path + ($0.git ? " git" : "")) }), "more": flag(form.more),
             "loading": flag(form.loading), "load_error": text(form.loadError), "reloaded": text(form.reloaded),
             "picked": text(form.selected?.path), "worktree": flag(form.worktree), "prompt": form.prompt.isEmpty ? nil : .string(form.prompt),
             "images": list(form.images.chips.map { .string($0.uploadedID ?? "new") }),
             "shows_conversations": flag(form.showsHistory),
-            "conversations": list(conversation.list.conversations.map { c in
+            "conversations": list(form.past.list.map { c in
                 object(["id": .string(c.id), "title": text(c.title), "updated": c.updated.map(said), "available": flag(c.available),
                         "mac": c.mac.map { .string(AtMac.label($0)) }])
             }),
-            "conversations_more": flag(conversation.list.cursor != nil), "conversations_loading": flag(conversation.loading),
-            "conversations_error": text(conversation.error), "conversation": text(conversation.picked?.id),
-            "conversation_title": text(conversation.picked?.title), "written": flag(form.written), "reads": flag(form.reads),
+            "conversations_more": flag(form.past.more), "conversations_loading": flag(form.past.loading),
+            "conversations_error": text(form.past.error), "conversation": text(form.picked?.id),
+            "conversation_title": text(form.picked?.title), "written": flag(form.hasWritten), "reads": flag(form.reads),
             "ready": flag(form.ready), "locked": flag(form.locked), "editing": flag(form.editing), "launching": flag(form.launching),
-            "asks": form.asking.map { .string(AtMac.label($0)) }, "alert": text(form.alerted?.text),
+            "asks": form.asking.map { .string(AtMac.label($0)) }, "alert": text(form.error),
         ]) { $1 }
     }
 
@@ -637,7 +634,7 @@ final class ScenarioRun {
         return new
     }
 
-    private func task(_ id: String, in tasks: BackgroundTasks) -> SessionTask? { tasks.tasks.first { $0.id == id } }
+    private func task(_ id: String, in tasks: BackgroundTasks) -> Denrei.SessionTask? { tasks.tasks.first { $0.id == id } }
 
     /// What comes of a tap on what isn't shown.
     private static let notThere = JSONValue.string("not there")
@@ -695,7 +692,7 @@ final class ScenarioRun {
         case "turn.stop": return model.stop
         case "session.rename": return .sessionRename(session: s, label: try f.need("text"))
         case "session.rc_off": return .sessionRcOff(session: s)
-        case "session.end": return host.endCommand(session: s)
+        case "session.end": return model.endCommand
         case "session.unarchive": return .sessionUnarchive(session: s)
         case "session.command": return .sessionCommand(session: s, name: try f.need("name"), args: f.text("args"))
         case "session.take_over":
@@ -740,7 +737,7 @@ final class ScenarioRun {
             object(["command": .string(said(u.commandID)), "agent": .string(u.request.agent.rawValue), "path": .string(u.request.candidate.path),
                     "prompt": .string(u.request.prompt)])
         }
-        out["change_request"] = flag(host.changeRequest)
+        out["change_request"] = flag(host.launching.changeRequest)
         for (name, answer) in answers { out["answer " + name] = said(answer) }
         for (section, key) in [(SessionSection.needsYou, "needs_you"), (.running, "running"), (.idle, "idle"), (.ended, "ended")] {
             let list = host.sessions(in: section)
@@ -759,10 +756,10 @@ final class ScenarioRun {
         }
         if !notices.isEmpty { out["notices"] = .array(notices) }
         // What End Sessions lists, and what it asks of all of them, and of the first.
-        let ends = EndSessionsView.items(host)
+        let ends = host.ends
         if !ends.isEmpty {
             // How titles are sorted is up to the phone.
-            let each = ends.sorted { EndSessionsView.key($0.target).dropFirst(2) < EndSessionsView.key($1.target).dropFirst(2) }
+            let each = ends.sorted { $0.target.id < $1.target.id }
             out["ends"] = .array(each.map {
                 let ends: JSONValue = switch $0.target {
                 case .launch(let id): .object(["launch": .string(id)])
@@ -770,11 +767,11 @@ final class ScenarioRun {
                 }
                 return object([
                     "sends": ends, "title": .string($0.title), "detail": .string($0.detail), "asks": flag($0.asks),
-                    "stays": flag($0.staysAtMac), "queued": flag($0.queued), "scheduled": flag($0.scheduled),
+                    "stays": flag($0.ends("stays_at_mac")), "queued": flag($0.ends("queued")), "scheduled": flag($0.ends("scheduled")),
                 ])
             })
-            out["ends_say"] = .string(EndSessionsView.endMessage(ends, in: host))
-            out["ends_first_says"] = .string(EndSessionsView.endMessage([each[0]], in: host))
+            out["ends_say"] = .string(EndItem.message(ends))
+            out["ends_first_says"] = .string(EndItem.message([each[0]]))
         }
         for id in host.sessions.keys.sorted() {
             for (key, value) in session(host.sessions[id]!) { out[id + " " + key] = value }
@@ -790,12 +787,12 @@ final class ScenarioRun {
         o["status"] = .string(m.summary.status.rawValue)
         o["turn"] = .string(m.summary.turn.rawValue)
         o["rc"] = flag(m.summary.rc)
-        if m.hasSettings {
+        if m.may.settings {
             let s = m.summary
-            let chip = Composer.modelLabel(settings: s.launchSettings, replying: s.launchModel, effort: s.launchRuns.effort, atMac: s.launchHeld == "mac",
-                                           agent: s.agent, catalog: host.models[s.agent] ?? [])
+            let chip = ModelLabel.of(s.launchSettings, replying: m.replying, running: m.runs.effort, atMac: m.held == "mac",
+                                     agent: s.agent, catalog: host.models[s.agent] ?? [])
             o["chip"] = .string([chip.name, chip.effort].compactMap { $0 }.joined(separator: " "))
-            o["mode"] = text(s.launchSettings.mode ?? s.launchRuns.mode)
+            o["mode"] = text(s.launchSettings.mode ?? m.runs.mode)
         }
         o["activity"] = text(m.activity?.text)
         o["activity_spoken"] = text(m.activity?.spoken)
@@ -810,12 +807,12 @@ final class ScenarioRun {
         o["approval"] = m.approval.map { a in
             // Of a key given twice, it is up to the parser which value stays.
             object([
-                "n": .integer(a.n), "tool": .string(a.tool), "summary": .string(a.summary), "input": a.exactNumbers ? a.input : nil, "command": text(a.command),
+                "n": .integer(a.n), "tool": .string(a.tool), "summary": .string(a.summary), "input": a.exact ? a.input : nil, "command": text(a.command),
                 "cwd": text(a.cwd), "options": .array(a.options.map { .string($0.rawValue) }), "digest": text(a.digest),
                 "displayable": flag(a.displayable), "rules_partial": flag(a.sessionRulesPartial),
-                "rules_say": list(SessionRules.lines(a.sessionRules).map(JSONValue.string)), "rules_known": flag(SessionRules.allKnown(a.sessionRules)),
-                "session_exact": flag(SessionRules.allKnown(a.sessionRules) && !a.sessionRulesPartial && a.exactNumbers),
-                "diff": text(a.diff), "diff_partial": flag(a.diffPartial), "exact": flag(a.exactNumbers),
+                "rules_say": list(a.sessionRules.map { .string($0.text) }), "rules_known": flag(a.sessionRulesKnown),
+                "session_exact": flag(a.sessionExact),
+                "diff": text(a.diff), "diff_partial": flag(a.diffPartial), "exact": flag(a.exact),
                 "answerable": flag(m.canAnswer(a)),
             ])
         }
@@ -837,60 +834,50 @@ final class ScenarioRun {
         o["seq"] = .integer(m.lastSeq)
         o["last_activity"] = m.lastActivity == .distantPast ? nil : said(m.lastActivity)
         o["images"] = list(m.imageIDs.map(JSONValue.string))
-        o["palette"] = list(m.paletteCommands.map { .string($0.name + " " + $0.run.rawValue) })
+        o["palette"] = list(m.commands.map { .string($0.name + " " + $0.run.rawValue) })
         o["palette_state"] = switch m.commandsState {
         case .notLoaded: nil
         case .loading: .string("loading")
         case .loaded: .string("loaded")
         case .unsupported: .string("unsupported")
-        case .failed(let why): .string("failed: " + why)
+        case .failed(let why): .string("failed: " + why.text)
         }
         // What the draft names, and what the palette lists while a name is typed.
-        let agent = m.summary.agent
-        if m.summary.status != .closed, let query = SlashPalette.query(m.draft, agent: agent) {
-            o["typing"] = .string(query)
-            let anytime = m.takesSettingsAnytime
-            o["suggests"] = list(SlashPalette.sections(m.paletteCommands, query: query, agent: agent).flatMap { section, commands in
-                commands.map { c in
-                    let tag = SlashPalette.tag(c).map { " [\($0)]" } ?? ""
-                    let about = SlashPalette.about(c, agent: agent, inPlace: anytime)
-                    return .string("\(section.title): \(SlashPalette.written(c, agent: agent))\(tag) \(about)")
-                }
-            })
-        }
-        if let (command, args) = SlashPalette.named(m.draft, in: m.paletteCommands, agent: agent) {
+        o["typing"] = text(m.typed?.query)
+        o["suggests"] = list((m.typed?.sections ?? []).flatMap { section in
+            section.commands.map { c in .string("\(section.title): \(c.written)\(c.tag.map { " [\($0)]" } ?? "") \(c.about)") }
+        })
+        if let typed = m.typed, let command = typed.command {
             o["names"] = object([
-                "command": .string(command.name), "args": args.isEmpty ? nil : .string(args), "app": flag(SlashPalette.isLocal(command)),
-                "waits": flag(SlashPalette.takesArguments(command)), "now": flag([.daemon, .settings, .newSession].contains(command.run)),
-                "hint": command.run != .none && args.isEmpty && command.hint != "" ? text(command.hint) : nil,
-                "sends": command.run == .agent ? .string(PromptCommand(name: command.name, args: args).text(for: agent)) : nil,
+                "command": .string(command.name), "args": typed.args.isEmpty ? nil : .string(typed.args), "app": flag(command.isLocal),
+                "waits": flag(command.takesArguments), "now": flag(command.runsNow), "hint": text(typed.hint),
+                "sends": command.run == .agent ? .string(m.instruction().text) : nil,
             ])
         }
         // What a device may do with it, and what it is told of that.
         o["at_mac"] = m.atMac.map { .string(AtMac.label($0)) }
-        o["open_at_mac"] = flag(m.openAtMac)
+        o["open_at_mac"] = flag(m.may.openAtMac)
         o["elsewhere"] = m.elsewhere.map { .string(AtMac.label($0)) }
-        o["archived"] = flag(m.archived)
-        o["endable"] = flag(m.endable(in: host))
-        o["disconnectable"] = flag(m.disconnectable)
-        o["resumable"] = flag(m.resumable(in: host))
-        o["stays_at_mac"] = flag(m.staysAtMac(in: host))
-        o["end_asks"] = flag(m.endAsks(in: host))
-        o["end_says"] = m.endable(in: host) ? .string(m.endMessage(in: host)) : nil
-        o["disconnect_says"] = m.disconnectable ? .string(m.disconnectMessage(in: host)) : nil
-        o["ended_says"] = m.summary.section == .ended ? .string(m.endedText(in: host)) : nil
-        o["settings_blocked"] = m.hasSettings ? text(m.settingsBlocked(in: host)) : nil
-        o["has_settings"] = flag(m.hasSettings)
-        o["command_at_mac"] = text(m.commandAtMac(in: host))
-        let fresh = m.fresh(in: host)
-        o["fresh"] = .string(fresh.path + (fresh.worktree ? " worktree" : ""))
+        o["archived"] = flag(m.may.archived)
+        o["endable"] = flag(m.may.end)
+        o["disconnectable"] = flag(m.may.disconnect)
+        o["resumable"] = flag(m.may.resume)
+        o["stays_at_mac"] = flag(m.may.staysAtMac)
+        o["end_asks"] = flag(m.may.endAsks)
+        o["end_says"] = m.may.end ? .string(m.may.endSays) : nil
+        o["disconnect_says"] = m.may.disconnect ? .string(m.may.disconnectSays) : nil
+        o["ended_says"] = text(m.may.endedSays)
+        o["settings_blocked"] = m.may.settings ? text(m.may.settingsBlocked) : nil
+        o["has_settings"] = flag(m.may.settings)
+        o["command_at_mac"] = text(m.may.command)
+        o["fresh"] = .string(m.may.fresh.path + (m.may.fresh.worktree ? " worktree" : ""))
         o["side"] = list(m.side.exchanges.map { e in
             var out: [String: JSONValue?] = ["id": .string(said(e.id)), "side": .string(said(e.side)), "question": .string(e.question)]
             switch e.state {
             case .sending: out["state"] = .string("sending")
             case .asking(let so): out["state"] = .string("asking"); out["text"] = text(so)
             case .answered(let answer): out["state"] = .string("answered"); out["text"] = .string(answer)
-            case .failed(let why): out["state"] = .string("failed"); out["text"] = .string(why)
+            case .failed(let why): out["state"] = .string("failed"); out["text"] = .string(why.text)
             case .stopped: out["state"] = .string("stopped")
             }
             return object(out)
@@ -901,13 +888,14 @@ final class ScenarioRun {
             o["tasks_ending"] = list(tasks.ending.sorted().map(JSONValue.string))
             o["logs_unsupported"] = flag(tasks.logsUnsupported)
             for (id, log) in tasks.logs {
-                o["log " + id] = list(log.parts.map { part in
-                    switch part {
-                    case .prompt(let id, let text): object(["id": .string(id), "told": .string(text)])
-                    case .entry(let e): entry(e)
+                o["log " + id] = list(log.entries.map { e in
+                    if case .item(let item) = e, case .user(let text, _, _) = item.kind {
+                        object(["id": .string(item.id), "told": .string(text)])
+                    } else {
+                        entry(e)
                     }
                 })
-                o["log_rows " + id] = list(SubagentLog.rows(log.items[...], last: log.items.last?.id).map { row($0, m) })
+                o["log_rows " + id] = list(log.items.filter { if case .user = $0.kind { false } else { true } }.map { row($0, m) })
                 o["log_earlier " + id] = flag(log.earlier)
             }
         }
@@ -916,16 +904,16 @@ final class ScenarioRun {
         o["side_draft"] = m.side.draft.isEmpty ? nil : .string(m.side.draft)
         o["side_clearing"] = text(m.side.clearing.map(said))
         o["rows"] = list(m.items.map { row($0, m) })
-        o["layout"] = list(TimelineEntry.layout(m.items, running: m.turnRuns, open: open[m.id] ?? []).map(entry))
+        o["layout"] = list(m.entries.map(entry))
         return o.compactMapValues { $0 }
     }
 
     /// Where it says when, the time itself: how a time is written is up to the phone.
-    private func task(_ t: SessionTask, _ tasks: BackgroundTasks) -> JSONValue {
+    private func task(_ t: Denrei.SessionTask, _ tasks: BackgroundTasks) -> JSONValue {
         object([
             "id": .string(t.id), "name": .string(t.name), "kind": .string(t.kindText), "state": .string(t.stateText), "command": text(t.command),
             "by": text(t.byText), "ran": t.state == .running ? nil : text(t.elapsed(at: .now)), "work": text(t.workText), "can_stop": flag(t.canStop),
-            "ended": t.endedAt.map(said), "next": t.nextAt.map(said), "recurring": flag(t.recurring), "goes_with": count(tasks.together(with: t)),
+            "ended": t.endedAt.map(said), "next": t.nextAt.map(said), "recurring": flag(t.recurring), "goes_with": count(t.together),
             "in": .string(tasks.running.contains(t) ? "running" : tasks.scheduled.contains(t) ? "scheduled" : "finished"),
             "stop_all": flag(tasks.stoppable.contains(t)), "agent_asked": flag(t.cancel == .ask),
         ])
@@ -939,8 +927,8 @@ final class ScenarioRun {
             o["device"] = flag(origin == .device)
             o["attachments"] = list(attachments.map { .string($0.id) })
             o["command"] = command(item.command)
-            o["delivery"] = self.text(m.delivery(of: item)?.text)
-            o["failure"] = item.commandID.flatMap { m.failures[$0] }.map { f in
+            o["delivery"] = self.text(item.delivery?.text)
+            o["failure"] = item.failure.map { f in
                 object([
                     "why": self.text(f.reason), "count": count(f.count), "images": count(f.images), "partial": flag(f.partial),
                     "resendable": flag(f.resendable),
@@ -963,9 +951,9 @@ final class ScenarioRun {
             o["excerpt"] = text(tool.excerpt)
             o["image"] = text(tool.image?.id)
         case .notice(let text, let level):
-            o["notice"] = .string(text)
+            o["notice"] = .string(text.text)
             o["level"] = .string(level.rawValue)
-            if let detail = m.noticeDetails[item.id], let card = NoticeCard(detail: detail, item: item) {
+            if let card = NoticeCard(item) {
                 o["card"] = object(["title": .string(card.title), "next": .string(card.next), "hint": self.text(card.hint)])
             }
         case .output(let name, let markdown, let title, let format):
@@ -996,4 +984,12 @@ final class ScenarioRun {
     private func count(_ n: Int) -> JSONValue? { n == 0 ? nil : .integer(Int64(n)) }
     private func list(_ l: [JSONValue]) -> JSONValue? { l.isEmpty ? nil : .array(l) }
     private func command(_ c: PromptCommand?) -> JSONValue? { c.map { .string($0.args.isEmpty ? $0.name : $0.name + " " + $0.args) } }
+}
+
+extension EndItem.Target {
+    fileprivate var id: String {
+        switch self {
+        case .launch(let id), .session(let id): id
+        }
+    }
 }
