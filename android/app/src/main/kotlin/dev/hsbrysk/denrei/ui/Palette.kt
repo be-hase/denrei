@@ -47,12 +47,13 @@ fun Palette(session: SessionModel, host: HostConnection, query: String, room: Dp
         MaterialTheme.colorScheme.surfaceContainerLow, shadowElevation = 6.dp,
     ) {
         LazyColumn(Modifier.heightIn(max = minOf(room, 290.dp)), contentPadding = PaddingValues(bottom = 8.dp)) {
+            // Without keys: it stays at its top when the Mac's list comes, or another name is typed.
             for ((title, commands) in sections) {
-                item(title) { SectionTitle(title, Modifier.padding(top = 0.dp)) }
-                items(commands, { it.name }) { Row(it, query, choose) }
+                item { SectionTitle(title, Modifier.padding(top = 0.dp)) }
+                items(commands) { Row(it, query, choose) }
             }
             if (note != null || sections.isEmpty()) {
-                item("note") { Quiet(note ?: tr("No command matches"), Modifier.padding(16.dp)) }
+                item { Quiet(note ?: tr("No command matches"), Modifier.padding(16.dp)) }
             }
         }
     }
