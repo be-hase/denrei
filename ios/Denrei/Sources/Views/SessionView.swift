@@ -1307,15 +1307,17 @@ struct SessionHeader: View {
         let s = session.summary
         let online = host.state == .online
         let lead = [s.agent.displayName, s.place].compactMap { $0 }.joined(separator: " · ")
+        let home = SessionModel.home(of: s.cwd)
         VStack(spacing: 0) {
             Text(session.title).font(.headline).lineLimit(1)
             Group {
                 if online {
                     HStack(spacing: 0) {
                         Text(verbatim: lead + " · ").fixedSize()
-                        Text(verbatim: Self.short(s.cwd)).truncationMode(.head)
+                        Text(verbatim: Self.short(home.path)).truncationMode(.head)
                             // Whole, should VoiceOver reach it alone.
-                            .accessibilityLabel(Text(verbatim: s.cwd))
+                            .accessibilityLabel(Text(verbatim: home.path))
+                        if home.worktree { Text(verbatim: " · " + String(localized: "Worktree")).fixedSize() }
                     }
                 } else {
                     Text(verbatim: "\(s.agent.displayName) · \(ConnectionText.title(host))")
@@ -1329,7 +1331,7 @@ struct SessionHeader: View {
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(.isHeader)
         .accessibilityLabel(session.title)
-        .accessibilityValue([lead, s.cwd, online ? nil : ConnectionText.title(host)].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityValue([lead, home.path, home.worktree ? String(localized: "Worktree") : nil, online ? nil : ConnectionText.title(host)].compactMap { $0 }.joined(separator: ", "))
     }
 
     /// The path with the home directory as `~`, as a Mac's are (`/Users/<name>`).

@@ -33,8 +33,8 @@ extension AppModel {
                             return SharedSessions.Session(
                                 // Its name as shown, by the user or the agent.
                                 id: s.id, agent: s.agent.rawValue,
-                                label: model.title == URL(fileURLWithPath: s.cwd).lastPathComponent ? s.label : model.title,
-                                dir: s.cwd.split(separator: "/").last.map(String.init) ?? s.cwd, rc: s.rc,
+                                label: model.title == model.directory ? s.label : model.title,
+                                dir: model.directory, rc: s.rc,
                                 needsYou: s.section == .needsYou,
                                 active: Int64(model.lastActivity.timeIntervalSince1970 * 1000))
                         })

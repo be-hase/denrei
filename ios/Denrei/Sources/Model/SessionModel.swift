@@ -697,14 +697,23 @@ final class SessionModel: Identifiable {
         return conversationTitle ?? lastPrompt ?? directory
     }
 
-    /// The name of the directory it runs in.
-    var directory: String { URL(fileURLWithPath: summary.cwd).lastPathComponent }
+    /// The name of the directory it runs in; in a worktree an agent made, of the repository's.
+    var directory: String { URL(fileURLWithPath: Self.home(of: summary.cwd).path).lastPathComponent }
 
     /// `title` is only the name of its directory, or of the repository its worktree is of.
     private func namesDirectory(_ title: String) -> Bool {
-        if title == directory { return true }
+        if title == directory || title == URL(fileURLWithPath: summary.cwd).lastPathComponent { return true }
         guard let worktree = summary.cwd.range(of: "/.claude/worktrees/") else { return false }
         return title == URL(fileURLWithPath: String(summary.cwd[..<worktree.lowerBound])).lastPathComponent
+    }
+
+    /// The directory `cwd` stands for, and whether it is in a worktree an agent made. Claude Code
+    /// makes one in the repository, under a made-up name: the same place in the repository then.
+    /// Codex's is named after the repository already.
+    static func home(of cwd: String) -> (path: String, worktree: Bool) {
+        guard let made = cwd.range(of: "/.claude/worktrees/") else { return (cwd, cwd.contains("/.codex/worktrees/")) }
+        let below = cwd[made.upperBound...].drop { $0 != "/" }
+        return (String(cwd[..<made.lowerBound] + below), true)
     }
 
     /// The first line of an instruction, as a name: at most 80 characters of it.

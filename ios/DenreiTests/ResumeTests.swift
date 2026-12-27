@@ -259,7 +259,7 @@ struct ResumeTests {
         #expect(s.title == String(repeating: "a", count: 80) + "…")
         // A worktree's session named after the repository.
         let worktree = try named("app", cwd: "/w/app/.claude/worktrees/k3v9")
-        #expect(worktree.title == "k3v9")
+        #expect(worktree.title == "app")
         try worktree.apply(said(1, "Fix the login"), live: true)
         #expect(worktree.title == "Fix the login")
     }

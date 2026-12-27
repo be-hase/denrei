@@ -1,5 +1,6 @@
 package dev.hsbrysk.denrei
 
+import dev.hsbrysk.denrei.model.SessionModel
 import dev.hsbrysk.denrei.model.TimelineEntry
 import dev.hsbrysk.denrei.model.TimelineItem
 import org.junit.Assert.assertEquals
@@ -54,5 +55,14 @@ class TimelineTest {
         assertEquals(listOf("u1", "[t1,t2,t3,t4,t5]"), laidOut(read, true, "t1"))
         // In an open fold, it shows in there.
         assertEquals(listOf("u1", "run(t1,t2,t3,t4,t5)"), laidOut(read, true, "t2", "run-t1"))
+    }
+
+    @Test
+    fun `a worktree goes by its repository`() {
+        assertEquals("/w/app" to false, SessionModel.home("/w/app"))
+        assertEquals("/w/app" to true, SessionModel.home("/w/app/.claude/worktrees/calm-red-fox"))
+        assertEquals("/w/app/ios/Kit" to true, SessionModel.home("/w/app/.claude/worktrees/calm-red-fox/ios/Kit"))
+        val codex = "/Users/me/.codex/worktrees/k3v9/app"
+        assertEquals(codex to true, SessionModel.home(codex))
     }
 }

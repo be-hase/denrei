@@ -202,11 +202,12 @@ class SessionModel(summary: SessionSummary, val host: HostConnection? = null) {
             ?: summary.title?.trim()?.takeIf { it.isNotEmpty() && !namesDirectory(it) }
             ?: conversationTitle ?: lastPrompt ?: directory
 
-    val directory get() = fileName(summary.cwd)
+    /** The name of the directory it runs in; in a worktree an agent made, of the repository's. */
+    val directory get() = fileName(home(summary.cwd).first)
 
     /** [title] is only the name of its directory, or of the repository its worktree is of. */
     private fun namesDirectory(title: String) =
-        title == directory || CLAUDE_WORKTREES in summary.cwd && title == fileName(summary.cwd.substringBefore(CLAUDE_WORKTREES))
+        title == directory || title == fileName(summary.cwd) || CLAUDE_WORKTREES in summary.cwd && title == fileName(summary.cwd.substringBefore(CLAUDE_WORKTREES))
 
     // The turn
 
@@ -846,6 +847,18 @@ class SessionModel(summary: SessionSummary, val host: HostConnection? = null) {
     companion object {
         const val DEVICE = "device"
         internal const val CLAUDE_WORKTREES = "/.claude/worktrees/"
+        internal const val CODEX_WORKTREES = "/.codex/worktrees/"
+
+        /**
+         * The directory [cwd] stands for, and whether it is in a worktree an agent made. Claude Code
+         * makes one in the repository, under a made-up name: the same place in the repository then.
+         * Codex's is named after the repository already.
+         */
+        fun home(cwd: String): Pair<String, Boolean> {
+            if (CLAUDE_WORKTREES !in cwd) return cwd to (CODEX_WORKTREES in cwd)
+            val below = cwd.substringAfter(CLAUDE_WORKTREES).dropWhile { it != '/' }
+            return cwd.substringBefore(CLAUDE_WORKTREES) + below to true
+        }
         private val stopNotices = setOf("claude_not_resumed", "claude_resume_stopped", "claude_settings_stopped")
 
         private fun <T> MutableMap<String, T>.keep(order: ArrayDeque<String>, key: String, value: T) {

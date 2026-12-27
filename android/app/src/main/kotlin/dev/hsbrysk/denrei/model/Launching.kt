@@ -495,7 +495,7 @@ fun SessionModel.settingsBlocked(host: HostConnection): String? = when {
 fun SessionModel.fresh(host: HostConnection): Pair<String, Boolean> {
     val cwd = summary.cwd
     val launch = summary.launchId?.let { host.launches[it] } ?: host.launchOf(id)
-    val made = launch?.worktree == true || SessionModel.CLAUDE_WORKTREES in cwd || "/.codex/worktrees/" in cwd
+    val made = launch?.worktree == true || SessionModel.CLAUDE_WORKTREES in cwd || SessionModel.CODEX_WORKTREES in cwd
     return if (made) (launch?.path ?: cwd.substringBefore(SessionModel.CLAUDE_WORKTREES)) to true else cwd to false
 }
 
@@ -507,7 +507,7 @@ fun SessionModel.resumeRequest(
     read: Boolean = false,
 ): LaunchRequest? = conversationId?.let {
     LaunchRequest(
-        summary.agent, LaunchCandidate(directory, summary.cwd, 0, false), settings = settings, resume = it,
+        summary.agent, LaunchCandidate(fileName(summary.cwd), summary.cwd, 0, false), settings = settings, resume = it,
         takeOver = takeOver, copy = copy, read = read,
     )
 }

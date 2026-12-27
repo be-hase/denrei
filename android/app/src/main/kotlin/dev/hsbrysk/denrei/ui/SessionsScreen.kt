@@ -403,5 +403,7 @@ private fun describe(session: SessionModel): String {
         session.archived -> tr("Archived")
         else -> null
     }
-    return listOfNotNull(Agent.name(s.agent), session.directory.takeIf { it != session.title }, s.placeText, state).joinToString(" · ")
+    val worktree = tr("Worktree").takeIf { SessionModel.home(s.cwd).second }
+    return listOfNotNull(Agent.name(s.agent), session.directory.takeIf { it != session.title }, worktree, s.placeText, state)
+        .joinToString(" · ")
 }

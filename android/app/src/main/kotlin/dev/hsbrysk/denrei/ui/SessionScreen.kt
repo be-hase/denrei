@@ -439,7 +439,8 @@ private fun Title(host: HostConnection, session: SessionModel) {
     val s = session.summary
     val name = Agent.name(s.agent)
     val under = if (host.online) {
-        listOfNotNull(name, s.placeText, shortPath(s.cwd)).joinToString(" · ")
+        val (path, worktree) = SessionModel.home(s.cwd)
+        listOfNotNull(name, s.placeText, shortPath(path), tr("Worktree").takeIf { worktree }).joinToString(" · ")
     } else {
         "$name · ${ConnectionText.title(host)}"
     }

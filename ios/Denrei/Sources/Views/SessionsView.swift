@@ -449,6 +449,7 @@ private struct SessionRow: View {
         let s = session.summary
         var parts = [s.agent.displayName]
         if session.title != session.directory { parts.append(session.directory) }
+        if SessionModel.home(of: s.cwd).worktree { parts.append(String(localized: "Worktree")) }
         if let place = s.place { parts.append(place) }
         if s.turn == .stopping {
             // Running and stopping share a section: only the stop is said.

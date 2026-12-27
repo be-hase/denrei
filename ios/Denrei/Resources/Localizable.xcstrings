@@ -7090,6 +7090,23 @@
         }
       }
     },
+    "Worktree" : {
+      "comment" : "After a session's directory: it works in a Git worktree of that repository",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Worktree"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ワークツリー"
+          }
+        }
+      }
+    },
     "Working at the Mac" : {
       "localizations" : {
         "ja" : {

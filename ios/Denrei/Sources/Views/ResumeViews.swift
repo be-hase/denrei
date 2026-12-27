@@ -37,7 +37,7 @@ struct ResumeSheet: View {
                                 .lineLimit(1).truncationMode(.head)
                         }
                     }
-                    if session.title != URL(fileURLWithPath: s.cwd).lastPathComponent {
+                    if session.title != session.directory {
                         LabeledContent("Name", value: session.title)
                     }
                 } footer: {
