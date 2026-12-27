@@ -405,9 +405,14 @@ final class ScenarioRun {
             }
         case "task_log":
             let tasks = tasks(of: try session())
+            let part: BackgroundTasks.LogPart = switch o["part"] {
+            case .string("earlier"): .earlier
+            case .string("latest"): .latest
+            default: .new
+            }
             guard let task = task(try need("id"), in: tasks) else { answers[try need("as")] = Self.notThere; break }
             ask(try need("as")) {
-                switch await tasks.readLog(task, on ? .earlier : .new) {
+                switch await tasks.readLog(task, part) {
                 case .read(let state): .string("read, " + state.rawValue)
                 case .none: .string("none")
                 case .failed: .string("failed")
@@ -439,6 +444,8 @@ final class ScenarioRun {
             let new = ResumeForm(host: host, session: try session())
             new.opens = { [weak self] id in
                 self?.opened = id
+                // As its screen does when it goes.
+                self?.looks.forEach { $0.cancel() }
                 self?.resume = nil
             }
             resume = new

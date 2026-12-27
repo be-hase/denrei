@@ -15,63 +15,57 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 
-/** What the agent runs beside its turn, or did, or scheduled: an entry of `tasks.list`. */
+/** What the agent runs beside its turn, or did, or scheduled, as the core says it. */
 data class SessionTask(
     val id: String,
     val kind: Kind,
     val state: String,
-    val title: String = "",
-    /** The command line, when it is more than [title] says. */
-    val command: String? = null,
-    val agentType: String? = null,
-    val startedAt: Long? = null,
-    val endedAt: Long? = null,
-    val exit: Long? = null,
-    /** `mac`, or another when it may have been; null for the session. */
-    val by: String? = null,
-    val canStop: Boolean = false,
-    val nextAt: Long? = null,
-    val recurring: Boolean = false,
+    private val named: JsonElement?,
+    private val what: JsonElement?,
+    private val goes: JsonElement?,
+    private val startedBy: JsonElement?,
+    private val work: JsonElement?,
+    /** The command line, when it is more than its name says. */
+    val command: String?,
+    val agentType: String?,
+    val startedAt: Long?,
+    val endedAt: Long?,
+    val nextAt: Long?,
+    val recurring: Boolean,
+    val canStop: Boolean,
+    /** `mac`, or `unsure` when it may have been; null for the session. */
+    val by: String?,
     /** `together`: with every other schedule that says so. `ask`: the agent is asked to, in a turn. */
-    val cancel: String? = null,
-    /** How many tools a subagent has called, and the one it waits for. */
-    val calls: Int? = null,
-    val tool: String? = null,
+    val cancel: String?,
+    /** The other schedules that go with it when it is cancelled. */
+    val together: Int,
+    /** Stop All ends it. */
+    val stopAll: Boolean,
+    private val does: JsonElement?,
+    /** It is asked about before it is stopped or cancelled. */
+    val asks: Boolean,
+    private val asked: JsonElement?,
 ) {
     enum class Kind { COMMAND, SUBAGENT, SCHEDULE, OTHER }
 
     val running get() = state == RUNNING
 
-    val kindText: String
-        get() = when (kind) {
-            Kind.COMMAND -> tr("Command")
-            Kind.SUBAGENT -> agentType?.let { tr("Subagent (%@)", it) } ?: tr("Subagent")
-            Kind.SCHEDULE -> tr("Scheduled")
-            Kind.OTHER -> tr("Background task")
-        }
+    /** Its title, or what it is. */
+    val name get() = named.said()
+    val kindText get() = what.said()
+    val stateText get() = goes.said()
+    val byText get() = startedBy.saidIfAny()
 
-    val name get() = title.ifEmpty { kindText }
+    /** A subagent that runs: how many tools it has called, and the one that runs. */
+    val workText get() = work.saidIfAny()
 
-    val stateText: String
-        get() = when (state) {
-            RUNNING -> tr("Running")
-            SCHEDULED -> tr("Scheduled")
-            "done" -> tr("Done")
-            "failed" -> exit?.let { tr("Failed (exit code %lld)", it) } ?: tr("Failed")
-            "stopped" -> tr("Stopped")
-            else -> tr("Ended")
-        }
+    /** What stopping or cancelling it does besides. */
+    val effect get() = does.saidIfAny()
 
-    val byText: String?
-        get() = when (by) {
-            null -> null
-            "mac" -> tr("Started at the Mac")
-            else -> tr("May have been started at the Mac")
-        }
+    /** What is asked before that. */
+    val question get() = asked.said()
 
     /** How long it has run by [now], or ran. */
     fun elapsed(now: Long): String? {
@@ -79,49 +73,25 @@ data class SessionTask(
         return startedAt?.let { Activity.elapsed((end - it + 500) / 1000) }
     }
 
-    val workText: String?
-        get() = calls?.takeIf { running && it > 0 }?.let {
-            listOfNotNull(tr("%lld tools", it), tool?.let { t -> tr("Running %@", t) }).joinToString(" · ")
-        }
-
     val endedText get() = endedAt?.let(::whenIsIt)
 
     val scheduleText get() = listOfNotNull(nextAt?.let(::whenIsIt), if (recurring) tr("Repeats") else null).joinToString(" · ")
 
+    /** It left the list while it ran: how it ended isn't known. */
+    fun gone() = copy(state = "ended", goes = jsonOf("key" to "Ended"), work = null, canStop = false)
+
     companion object {
         const val RUNNING = "running"
         const val SCHEDULED = "scheduled"
-        private val states = setOf(RUNNING, SCHEDULED, "done", "failed", "stopped")
 
-        fun state(o: JsonObject) = o.str("state")?.takeIf { it in states } ?: "ended"
-
-        fun of(o: JsonObject): SessionTask? = SessionTask(
-            id = o.str("id") ?: return null,
-            kind = when (o.str("kind") ?: return null) {
-                "shell" -> Kind.COMMAND
-                "subagent" -> Kind.SUBAGENT
-                "schedule" -> Kind.SCHEDULE
-                else -> Kind.OTHER
-            },
-            state = state(o), title = o.str("title").orEmpty(), command = o.str("command"), agentType = o.str("agent_type"),
-            startedAt = o.long("started_at"), endedAt = o.long("ended_at"), exit = o.long("exit"), by = o.str("by"),
-            canStop = o.isOn("can_stop"), nextAt = o.long("next_at"), recurring = o.isOn("recurring"), cancel = o.str("cancel"),
-            calls = o.int("calls"), tool = o.str("tool"),
+        fun of(o: JsonObject) = SessionTask(
+            id = o.str("id").orEmpty(), kind = Kind.valueOf(o.str("kind")!!.uppercase()), state = o.str("state").orEmpty(),
+            named = o["name"], what = o["what"], goes = o["goes"], startedBy = o["started_by"], work = o["work"],
+            command = o.str("command"), agentType = o.str("agent_type"),
+            startedAt = o.long("started_at"), endedAt = o.long("ended_at"), nextAt = o.long("next_at"), recurring = o.isOn("recurring"),
+            canStop = o.isOn("can_stop"), by = o.str("by"), cancel = o.str("cancel"), together = o.int("together") ?: 0,
+            stopAll = o.isOn("stop_all"), does = o["effect"], asks = o.isOn("asks"), asked = o["question"],
         )
-
-        /** What a session's summary names, until the Mac has answered, and on one too old to. */
-        fun named(session: SessionModel): List<SessionTask> {
-            if (session.section == Section.ENDED) return emptyList()
-            return session.summary.background.map {
-                val kind = when (it.kind) {
-                    "schedule" -> Kind.SCHEDULE
-                    "subagent" -> Kind.SUBAGENT
-                    else -> Kind.COMMAND
-                }
-                SessionTask(it.id, kind, if (kind == Kind.SCHEDULE) SCHEDULED else RUNNING, it.description, agentType = it.agentType)
-            } + session.summary.subagents.filter { a -> session.summary.background.none { it.id == a.id } }
-                .map { SessionTask(it.id, Kind.SUBAGENT, RUNNING, agentType = it.agentType) }
-        }
 
         private fun whenIsIt(at: Long): String {
             val local = Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault())
@@ -135,116 +105,28 @@ data class SessionTask(
 /** The end of what a task wrote: plain text, masked by the Mac. */
 data class TaskOutput(val text: String, val truncated: Boolean, val binary: Boolean, val state: String)
 
-/** What a subagent was told, did and said, as far as this device has it, page by page. */
-data class SubagentLog(val items: List<Item> = emptyList(), private val more: Boolean = false) {
-    data class Item(val id: String, val at: Long?, val content: Content)
-
-    sealed interface Content
-
-    data class Prompt(val text: String) : Content
-
-    data class Said(val text: String) : Content
-
-    data class Tool(
-        val name: String,
-        val summary: String,
-        val input: JsonElement,
-        val diff: String?,
-        val diffDetail: JsonObject?,
-        val ok: Boolean?,
-        val excerpt: String?,
-        /** It still runs. */
-        val open: Boolean,
-    ) : Content
-
-    /** What comes after an item (or the latest), or right before one. */
-    data class Asked(val after: String? = null, val before: String? = null)
-
+/** What a subagent was told, did and said, as far as this device has it. What it was told is a [TimelineItem.User]. */
+data class SubagentLog(
+    val items: List<TimelineItem> = emptyList(),
+    val entries: List<TimelineEntry> = emptyList(),
     /** There is more before the first item, and room for it. */
-    val earlier get() = more && items.size < MOST
-
-    /** To go on: from the first item that may still change. */
-    val next: Asked
-        get() = Asked(after = items.takeWhile { (it.content as? Tool)?.open != true }.lastOrNull()?.id)
-
-    fun take(data: JsonObject, asked: Asked): SubagentLog {
-        val new = data.objects("items").mapNotNull(::item)
-        val gap = data.isOn("gap")
-        val earlier = data.isOn("earlier")
-        if (asked.before != null) {
-            return if (items.firstOrNull()?.id == asked.before) SubagentLog((new + items).takeLast(MOST), earlier) else this
-        }
-        val same = if (asked.after != null && !gap) {
-            // Asked for before the items were replaced: past.
-            items.indexOfFirst { it.id == asked.after }.takeIf { it >= 0 }?.plus(1) ?: return this
-        } else {
-            // Earlier pages stay where the latest one goes on from them.
-            if (gap) -1 else items.indexOfFirst { it.id == new.firstOrNull()?.id }
-        }
-        val known = if (same >= 0) items.take(same) else emptyList()
-        // One that comes in another place by now is there once.
-        return SubagentLog(
-            (known.filter { k -> new.none { it.id == k.id } } + new).takeLast(MOST), if (same >= 0) more else earlier,
-        )
-    }
-
-    /** What it was told, each by itself, and between them what it did and said. */
-    sealed interface Part {
-        data class Told(val id: String, val text: String) : Part
-
-        data class Entry(val entry: TimelineEntry) : Part
-    }
-
-    val parts: List<Part>
-        get() {
-            val out = mutableListOf<Part>()
-            val rows = mutableListOf<TimelineItem>()
-            fun flush() {
-                out += TimelineEntry.group(rows.toList()).map(Part::Entry)
-                rows.clear()
-            }
-            for (item in items) {
-                val kind = when (val c = item.content) {
-                    is Prompt -> {
-                        flush()
-                        out += Part.Told(item.id, c.text)
-                        continue
-                    }
-                    // The last thing it said is its final reply.
-                    is Said -> TimelineItem.Assistant(c.text, item == items.last())
-                    is Tool -> TimelineItem.Tool(
-                        item.id, JsonPrimitive(c.name), c.summary, c.input, c.diff, c.diffDetail, c.ok, c.excerpt, untold = c.ok == null && !c.open,
-                    )
-                }
-                rows += TimelineItem(item.id, item.at ?: 0, kind)
-            }
-            flush()
-            return out
-        }
-
-    companion object {
-        private const val MOST = 1000
-
-        private fun item(o: JsonObject): Item? {
-            val content = when (o.str("kind")) {
-                "prompt" -> Prompt(o.str("text").orEmpty())
-                "text" -> Said(o.str("text").orEmpty())
-                "tool" -> Tool(
-                    o.str("name").orEmpty(), o.str("summary").orEmpty(), o["input"] ?: JsonNull, o.str("diff"), o.obj("diff_detail"),
-                    o.bool("ok"), o.str("excerpt"), o.isOn("open"),
-                )
-                else -> return null
-            }
-            return Item(o.str("id") ?: return null, o.long("at"), content)
-        }
+    val earlier: Boolean = false,
+) {
+    /** With what the core says is another in it. */
+    fun take(o: JsonObject, session: String): SubagentLog {
+        val at = o.int("at") ?: 0
+        val now = items.take(at) + o.objects("then").map { TimelineItem.of(it, session) } + items.drop(at + (o.int("gone") ?: 0))
+        return SubagentLog(now, Laid.entries(o.list("layout").orEmpty().map(Laid::of), now), o.isOn("earlier"))
     }
 }
 
 /**
  * What runs in the background of a session, what is scheduled in it, and what ended last
- * (docs/spec/07-ios-app.md#background-tasks). The Mac is asked only while the screen is open.
+ * (docs/spec/07-ios-app.md#background-tasks), as the core says it. The Mac is asked only while the
+ * screen is open.
  */
 class BackgroundTasks(private val host: HostConnection, private val session: SessionModel) {
+    private val n = host.did(session.id, "tasks_opened").number
     private var listed by mutableStateOf<List<SessionTask>?>(null)
 
     /** The Mac only names what runs. */
@@ -255,29 +137,44 @@ class BackgroundTasks(private val host: HostConnection, private val session: Ses
     var ending by mutableStateOf(setOf<String>())
         private set
 
-    val tasks get() = listed ?: SessionTask.named(session)
+    /** What each subagent was told, did and said, as far as it was read. */
+    val logs = mutableStateMapOf<String, SubagentLog>()
+
+    /** The Mac is too old to send it: a subagent's page shows its output, as a command's does. */
+    var logsUnsupported by mutableStateOf(false)
+        private set
+
+    /** Until the Mac has answered, and on one too old to, there is what the session's summary names. */
+    val tasks get() = listed ?: session.tasks
     val running get() = tasks.filter { it.running }
     val scheduled get() = tasks.filter { it.state == SessionTask.SCHEDULED }
     val finished get() = tasks.filter { !it.running && it.state != SessionTask.SCHEDULED }
 
     /** What Stop All ends: what runs, but for what the Mac may have started. */
-    val stoppable get() = running.filter { it.canStop && it.by == null }
+    val stoppable get() = tasks.filter { it.stopAll }
 
-    /** The other schedules that go with [task] when it is cancelled. */
-    fun together(task: SessionTask) =
-        if (task.cancel == "together") scheduled.count { it.cancel == "together" && it.id != task.id } else 0
+    /** The core has it do [what]: its answer, with what the sheet shows taken in. */
+    private fun did(what: String, vararg fields: Pair<String, Any?>): JsonObject {
+        val said = host.did(session.id, "tasks", "n" to n, "what" to jsonOf(what to jsonOf(*fields))) as? JsonObject
+        said?.obj("sheet")?.let { sheet ->
+            listed = sheet.list("listed")?.map { SessionTask.of(it as JsonObject) }
+            unsupported = sheet.isOn("unsupported")
+            ending = sheet.strings("ending").toSet()
+            logsUnsupported = sheet.isOn("logs_unsupported")
+        }
+        return said ?: jsonOf()
+    }
+
+    fun close() {
+        did("closed")
+    }
 
     suspend fun load() {
         if (!host.online) return
         try {
-            listed = host.send(Op.tasksList(session.id)).data?.objects("tasks").orEmpty().mapNotNull(SessionTask::of)
-            unsupported = false
+            did("listed", "data" to host.send(Op.tasksList(session.id)).data)
         } catch (e: Trouble) {
-            // Otherwise what is shown stays; the connection says what is wrong with it.
-            if ((e as? CommandFailed)?.code == "unsupported") {
-                unsupported = true
-                listed = null
-            }
+            did("not_listed", "code" to e.code)
         }
     }
 
@@ -292,48 +189,59 @@ class BackgroundTasks(private val host: HostConnection, private val session: Ses
 
         /** Not now: asked again. */
         data object Failed : Read
-    }
 
-    suspend fun read(task: SessionTask): Read = try {
-        val data = host.send(Op.taskOutput(session.id, task.id)).data
-        data?.str("text")
-            ?.let { Read.Output(TaskOutput(it, data.isOn("truncated"), data.isOn("binary"), SessionTask.state(data))) } ?: Read.Failed
-    } catch (e: Trouble) {
-        if ((e as? CommandFailed)?.code in setOf("no_output", "not_found")) Read.None else Read.Failed
-    }
-
-    /** What each subagent was told, did and said, as far as it was read. */
-    val logs = mutableStateMapOf<String, SubagentLog>()
-
-    /** The Mac is too old to send it: a subagent's page shows its output, as a command's does. */
-    var logsUnsupported by mutableStateOf(false)
-        private set
-    private var asks = 0
-
-    /** The last read of each log taken in: one that comes after a later one is past. */
-    private val taken = mutableMapOf<String, Int>()
-
-    /** Reads what came since in the log of subagent [task], or with [earlier] what comes before. */
-    suspend fun readLog(task: SessionTask, earlier: Boolean = false): Read {
-        val log = logs[task.id] ?: SubagentLog()
-        val asked = if (earlier) SubagentLog.Asked(before = log.items.firstOrNull()?.id) else log.next
-        asks += 1
-        val ask = asks
-        return try {
-            val data = host.send(Op.taskLog(session.id, task.id, asked.after, asked.before)).data
-            if (data?.list("items") == null || !earlier && ask <= (taken[task.id] ?: 0)) return Read.Failed
-            if (!earlier) taken[task.id] = ask
-            logs[task.id] = (logs[task.id] ?: SubagentLog()).take(data, asked)
-            Read.Logged(SessionTask.state(data))
-        } catch (e: Trouble) {
-            val code = (e as? CommandFailed)?.code
-            if (code == "unsupported") logsUnsupported = true
-            if (code in setOf("unsupported", "unavailable", "not_found")) Read.None else Read.Failed
+        companion object {
+            /** As the core says it. */
+            fun of(said: JsonElement?): Read {
+                val o = said as? JsonObject ?: return if (said.text == "none") None else Failed
+                o.obj("output")?.let {
+                    return Output(TaskOutput(it.str("text").orEmpty(), it.isOn("truncated"), it.isOn("binary"), it.str("state").orEmpty()))
+                }
+                return Logged(o.str("logged").orEmpty())
+            }
         }
     }
 
+    suspend fun read(task: SessionTask): Read = Read.of(
+        try {
+            did("output", "data" to host.send(Op.taskOutput(session.id, task.id)).data)
+        } catch (e: Trouble) {
+            did("no_output", "code" to e.code)
+        }["read"],
+    )
+
+    enum class Part {
+        /** What came since. */
+        NEW,
+
+        /** All of the latest page, whatever there is. */
+        LATEST,
+
+        /** What comes before what there is. */
+        EARLIER,
+    }
+
+    /** Reads [part] of the log of subagent [task]. */
+    suspend fun readLog(task: SessionTask, part: Part = Part.NEW): Read {
+        val asked = did("ask_log", "task" to task.id, "part" to part.name.lowercase()).obj("asked") ?: return Read.Failed
+        val said = try {
+            val data = host.send(Op.taskLog(session.id, task.id, asked.str("after"), asked.str("before"))).data
+            did("log", "asked" to asked, "data" to data?.toString())
+        } catch (e: Trouble) {
+            did("no_log", "code" to e.code)
+        }
+        said.obj("log")?.let { logs[task.id] = (logs[task.id] ?: SubagentLog()).take(it, session.id) }
+        return Read.of(said["read"])
+    }
+
+    /** Its page is closed. */
+    fun forgetLog(id: String) {
+        did("log_closed", "task" to id)
+        logs.remove(id)
+    }
+
     /** Stops [tasks], those the user was asked about, each by its id. What went wrong, if something did. */
-    suspend fun stop(tasks: List<SessionTask>): String? = ending(tasks) {
+    suspend fun stop(tasks: List<SessionTask>): JsonElement? = ending(tasks) {
         coroutineScope {
             tasks.map { task ->
                 async {
@@ -341,7 +249,7 @@ class BackgroundTasks(private val host: HostConnection, private val session: Ses
                         host.send(Op.taskStop(session.id, task.id, task.by != null))
                         null
                     } catch (e: Trouble) {
-                        e.userText
+                        e.words()
                     }
                 }
             }.awaitAll().firstNotNullOfOrNull { it }
@@ -349,21 +257,23 @@ class BackgroundTasks(private val host: HostConnection, private val session: Ses
     }
 
     /** What the Mac says of it, and what went wrong, if something did. */
-    suspend fun cancel(task: SessionTask): Pair<MacText?, String?> = ending(listOf(task)) {
+    suspend fun cancel(task: SessionTask): Pair<MacText?, JsonElement?> = ending(listOf(task)) {
         try {
             host.send(Op.scheduleCancel(session.id, task.id)).message to null
         } catch (e: Trouble) {
-            null to e.userText
+            null to e.words()
         }
     }
 
     private suspend fun <T> ending(tasks: List<SessionTask>, end: suspend () -> T): T {
-        val ids = tasks.map { it.id }.toSet()
-        ending = ending + ids
+        val ids = tasks.map { it.id }
+        did("ending", "ids" to ids)
         try {
             return end().also { load() }
         } finally {
-            ending = ending - ids
+            did("ended", "ids" to ids)
         }
     }
+
+    private val Trouble.code get() = (this as? CommandFailed)?.code
 }

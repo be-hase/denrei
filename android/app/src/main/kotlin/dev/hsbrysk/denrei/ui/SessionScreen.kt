@@ -90,7 +90,6 @@ import dev.hsbrysk.denrei.model.PendingPrompt
 import dev.hsbrysk.denrei.model.Section
 import dev.hsbrysk.denrei.model.SessionExport
 import dev.hsbrysk.denrei.model.SessionModel
-import dev.hsbrysk.denrei.model.SessionTask
 import dev.hsbrysk.denrei.model.SlashCommand
 import dev.hsbrysk.denrei.model.TimelineEntry
 import dev.hsbrysk.denrei.model.TimelineItem
@@ -460,7 +459,7 @@ private fun Overflow(ui: SessionUi) {
             if (session.side.offered && session.section != Section.ENDED) {
                 Item(tr("Side Chat"), Icons.Default.Forum) { ui.over = Over.SIDE }
             }
-            val running = SessionTask.named(session).count { it.running }
+            val running = session.tasks.count { it.running }
             Item(if (running > 0) tr("Background Tasks (%lld)", running) else tr("Background Tasks"), Icons.Default.Layers) { ui.over = Over.TASKS }
             if (session.may.command != null) Item(tr("Open on Mac"), Icons.Default.Computer) { ui.over = Over.ON_MAC }
             Item(tr("Rename"), Icons.Default.Edit, enabled = host.online) { ui.question = Question.Rename }
@@ -592,7 +591,7 @@ private fun Bottom(ui: SessionUi, composer: ComposerState, room: Dp) = Column(Mo
 private fun StatusLine(host: HostConnection, session: SessionModel, showTasks: () -> Unit) {
     val model = LocalShell.current.model
     val s = session.summary
-    val tasks = SessionTask.named(session)
+    val tasks = session.tasks
     val running = tasks.count { it.running }
     val activity = session.activity
     val outdated = host.outdated

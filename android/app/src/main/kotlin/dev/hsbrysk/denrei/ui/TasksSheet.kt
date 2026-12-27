@@ -43,27 +43,30 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
-import dev.hsbrysk.denrei.model.Agent
 import dev.hsbrysk.denrei.model.BackgroundTasks
+import dev.hsbrysk.denrei.model.BackgroundTasks.Part
 import dev.hsbrysk.denrei.model.BackgroundTasks.Read
 import dev.hsbrysk.denrei.model.HostConnection
+import dev.hsbrysk.denrei.model.MacText
 import dev.hsbrysk.denrei.model.SessionModel
 import dev.hsbrysk.denrei.model.SessionTask
 import dev.hsbrysk.denrei.model.SessionTask.Kind
-import dev.hsbrysk.denrei.model.SubagentLog
 import dev.hsbrysk.denrei.model.TimelineEntry
 import dev.hsbrysk.denrei.model.TimelineItem
 import dev.hsbrysk.denrei.model.main
+import dev.hsbrysk.denrei.model.said
 import dev.hsbrysk.denrei.tr
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonElement
 
 /** What runs in the background, what is scheduled and what ended (docs/spec/07-ios-app.md#background-tasks). */
 @Composable
 fun TasksSheet(host: HostConnection, session: SessionModel, onDismiss: () -> Unit) {
     val tasks = remember { BackgroundTasks(host, session) }
+    DisposableEffect(Unit) { onDispose { tasks.close() } }
     var opened by rememberSaveable { mutableStateOf<String?>(null) }
-    var problem by remember { mutableStateOf<String?>(null) }
+    var problem by remember { mutableStateOf<JsonElement?>(null) }
     var stopping by remember { mutableStateOf<List<SessionTask>?>(null) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(host.online, session.summary.background, session.summary.subagents) {
@@ -112,7 +115,7 @@ fun TasksSheet(host: HostConnection, session: SessionModel, onDismiss: () -> Uni
             onDismiss = { stopping = null },
         ) { main.launch { problem = tasks.stop(asked) } }
     }
-    problem?.let { Told(tr("Couldn't do that"), it) { problem = null } }
+    problem?.let { Told(tr("Couldn't do that"), it.said()) { problem = null } }
 }
 
 @Composable
@@ -167,13 +170,13 @@ private fun TaskPage(
             listed != null -> last = listed
             before == null || before.kind == Kind.SCHEDULE -> onDismiss()
             // One the turn waited for leaves no trace as it ends.
-            before.running -> last = before.copy(state = "ended", canStop = false)
+            before.running -> last = before.gone()
         }
     }
     val task = listed ?: last ?: return
     var read by remember { mutableStateOf<Read?>(null) }
     var noLog by remember { mutableStateOf(false) }
-    var problem by remember { mutableStateOf<String?>(null) }
+    var problem by remember { mutableStateOf<JsonElement?>(null) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val showsLog = task.kind == Kind.SUBAGENT && !tasks.logsUnsupported && (!noLog || id in tasks.logs)
     LaunchedEffect(host.online, task.running) {
@@ -185,7 +188,7 @@ private fun TaskPage(
             }
         }
     }
-    DisposableEffect(Unit) { onDispose { tasks.logs.remove(id) } }
+    DisposableEffect(Unit) { onDispose { tasks.forgetLog(id) } }
 
     FullSheet(task.kindText, onDismiss) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
@@ -205,10 +208,10 @@ private fun TaskPage(
                     Output(read, task.running, host.online)
                 }
             }
-            Actions(host, session, tasks, task, close) { problem = it }
+            Actions(host, tasks, task, close) { problem = it }
         }
     }
-    problem?.let { Told(tr("Couldn't do that"), it) { problem = null } }
+    problem?.let { Told(tr("Couldn't do that"), it.said()) { problem = null } }
 }
 
 /**
@@ -217,23 +220,29 @@ private fun TaskPage(
  */
 private suspend fun follow(tasks: BackgroundTasks, task: SessionTask, noLog: (Boolean) -> Unit, got: (Read) -> Unit) {
     if (task.kind == Kind.SUBAGENT) {
+        var reads = 0
         while (!tasks.logsUnsupported) {
-            when (val now = tasks.readLog(task)) {
+            // All of the latest page first, now and then, and at the end: what Codex lists late may
+            // belong before what is known.
+            when (val now = tasks.readLog(task, if (task.running && reads % 10 != 0) Part.NEW else Part.LATEST)) {
                 is Read.Logged -> {
                     noLog(false)
+                    reads += 1
                     if (!task.running) return
                     // Over by now, which the summary may not have said.
                     if (now.state != SessionTask.RUNNING) tasks.load()
                 }
                 Read.None -> {
                     noLog(true)
-                    if (!task.running) break
+                    if (!task.running || tasks.logsUnsupported) break
                     (tasks.read(task) as? Read.Output)?.let(got)
                 }
                 else -> {}
             }
             delay(2000)
         }
+        // What was read of its log stays.
+        if (!tasks.logsUnsupported && task.id in tasks.logs) return
     }
     // Once it has ended, the Mac may still be reading the last of it: it is asked a few times.
     var tries = 4
@@ -276,22 +285,21 @@ private fun Log(host: HostConnection, session: SessionModel, tasks: BackgroundTa
     if (log == null) {
         return Column(modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) { if (host.online) Spinner(28.dp) }
     }
-    val parts = remember(log) { log.parts }
     val tools = rememberOpenTools(task.id)
     val state = rememberLazyListState()
     rememberFollower(state, log.items.lastOrNull(), null)
-    val calls = { parts.flatMap { ((it as? SubagentLog.Part.Entry)?.entry as? TimelineEntry.Tools)?.items.orEmpty() } }
+    val calls = { log.entries.flatMap { (it as? TimelineEntry.Tools)?.items.orEmpty() } }
     OpensTools(tools, session.summary.cwd, calls) {
         LazyColumn(modifier.fillMaxWidth().padding(horizontal = 16.dp), state, reverseLayout = true, verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom)) {
-            items(parts.asReversed(), { if (it is SubagentLog.Part.Told) it.id else (it as SubagentLog.Part.Entry).entry.id }) { part ->
-                when (part) {
-                    is SubagentLog.Part.Told -> Told(part.text)
-                    is SubagentLog.Part.Entry -> when (val entry = part.entry) {
-                        is TimelineEntry.Tools -> ToolGroup(entry.items, session.summary.cwd, host)
-                        is TimelineEntry.Item -> TimelineRow(entry.item, host)
-                        is TimelineEntry.Notice -> NoticeRow(entry.item.kind as TimelineItem.Notice, entry.times)
-                        is TimelineEntry.Folded -> {}
+            items(log.entries.asReversed(), { it.id }) { entry ->
+                when (entry) {
+                    is TimelineEntry.Tools -> ToolGroup(entry.items, session.summary.cwd, host)
+                    is TimelineEntry.Item -> when (val kind = entry.item.kind) {
+                        is TimelineItem.User -> Told(kind.text)
+                        else -> TimelineRow(entry.item, host)
                     }
+                    // It has none of these.
+                    is TimelineEntry.Notice, is TimelineEntry.Folded -> {}
                 }
             }
             if (log.items.isEmpty()) item("empty") { Quiet(if (task.running) tr("It hasn't written anything yet.") else tr("It wrote nothing.")) }
@@ -301,7 +309,7 @@ private fun Log(host: HostConnection, session: SessionModel, tasks: BackgroundTa
                         reading = true
                         scope.launch {
                             try {
-                                tasks.readLog(task, true)
+                                tasks.readLog(task, Part.EARLIER)
                             } finally {
                                 reading = false
                             }
@@ -356,19 +364,17 @@ private fun Block(title: String, text: String) =
 @Composable
 private fun Actions(
     host: HostConnection,
-    session: SessionModel,
     tasks: BackgroundTasks,
     task: SessionTask,
     close: () -> Unit,
-    failed: (String?) -> Unit,
+    failed: (JsonElement?) -> Unit,
 ) {
     val cancel = task.cancel
     if (!task.canStop && cancel == null) return
-    val others = tasks.together(task)
     val ending = task.id in tasks.ending
     var asking by remember { mutableStateOf(false) }
     /** What the Mac said of a cancel still to come. */
-    var said by remember { mutableStateOf<String?>(null) }
+    var said by remember { mutableStateOf<MacText?>(null) }
 
     fun end() {
         main.launch {
@@ -379,7 +385,7 @@ private fun Actions(
                 // It goes on in the session.
                 cancel == "ask" -> close()
                 else -> {
-                    said = answer?.userText
+                    said = answer
                     // Still there after a while, it can be tried again.
                     delay(10_000)
                     if (answer?.code != "schedule_after_turn") said = null
@@ -388,29 +394,16 @@ private fun Actions(
         }
     }
     Column(Modifier.fillMaxWidth().padding(16.dp), Arrangement.spacedBy(8.dp)) {
-        val effect = said ?: when {
-            cancel == "together" ->
-                if (others > 0) tr("Claude Code cancels the ones it set itself all together: this one and %lld more.", others) else null
-            cancel != null -> tr("Claude is asked to cancel it, as an instruction in the session.")
-            task.by != null -> tr("Stopping it here stops it at the Mac too.")
-            session.summary.agent == Agent.CLAUDE -> tr("Claude is told, and may answer.")
-            else -> null
-        }
-        effect?.let { Quiet(it, Modifier.fillMaxWidth()) }
+        (said?.userText ?: task.effect)?.let { Quiet(it, Modifier.fillMaxWidth()) }
         OutlinedButton(
-            { if (task.by != null || others > 0) asking = true else end() }, Modifier.fillMaxWidth(),
+            { if (task.asks) asking = true else end() }, Modifier.fillMaxWidth(),
             !ending && said == null && host.online, colors = ButtonDefaults.outlinedButtonColors(contentColor = signals.bad),
         ) { if (ending) Spinner() else Text(if (cancel == null) tr("Stop") else tr("Cancel Schedule")) }
     }
     if (asking) {
         Confirm(
-            when {
-                cancel != null -> tr("Cancel %lld schedules?", others + 1)
-                task.by == "mac" -> tr("Stop what was started at the Mac?")
-                else -> tr("Stop what may have been started at the Mac?")
-            },
-            if (cancel != null) "" else tr("Stopping it here stops it at the Mac too."),
-            if (cancel != null) tr("Cancel All") else tr("Stop"), onDismiss = { asking = false }, onConfirm = ::end,
+            task.question, if (cancel != null) "" else task.effect.orEmpty(), if (cancel != null) tr("Cancel All") else tr("Stop"),
+            onDismiss = { asking = false }, onConfirm = ::end,
         )
     }
 }

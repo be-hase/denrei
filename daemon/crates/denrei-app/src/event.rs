@@ -139,19 +139,28 @@ impl Summary {
 
     /// What runs in it in the background: its kind, and whether the Mac started it.
     pub fn background(&self) -> impl Iterator<Item = (&str, bool)> {
-        self.0
-            .objects("background")
-            .filter(|t| t.str("id").is_some())
-            .map(|t| {
-                (
-                    t.str("kind").unwrap_or_default(),
-                    t.str("by") == Some("mac"),
-                )
-            })
+        self.in_background().map(|(_, t)| {
+            (
+                t.str("kind").unwrap_or_default(),
+                t.str("by") == Some("mac"),
+            )
+        })
+    }
+
+    /// ...with its id, and all that is said of it.
+    pub fn in_background(&self) -> impl Iterator<Item = (&str, &Object)> {
+        let tasks = self.0.objects("background");
+        tasks.filter_map(|t| Some((t.str("id")?, t)))
+    }
+
+    /// The subagents running now, by their ids.
+    pub fn subagents(&self) -> impl Iterator<Item = (&str, &Object)> {
+        let subagents = self.0.objects("subagents");
+        subagents.filter_map(|a| Some((a.str("id")?, a)))
     }
 
     pub fn has_subagents(&self) -> bool {
-        self.0.objects("subagents").any(|a| a.str("id").is_some())
+        self.subagents().next().is_some()
     }
 
     /// The launch it runs in.
@@ -274,7 +283,7 @@ pub(crate) struct AsSent<'a> {
     pub session_rules: Option<&'a str>,
 }
 
-fn raw(sent: Option<&str>) -> Option<Raw> {
+pub(crate) fn raw(sent: Option<&str>) -> Option<Raw> {
     sent.filter(|json| *json != "null")
         .map(|json| Raw(json.to_owned()))
 }

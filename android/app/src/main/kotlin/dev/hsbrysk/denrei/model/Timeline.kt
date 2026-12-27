@@ -265,7 +265,7 @@ data class Fold(
     val denied: Int,
 )
 
-/** How a session's timeline is laid out (docs/spec/07-ios-app.md#session). */
+/** How a session's timeline is laid out (docs/spec/07-ios-app.md#session), or a subagent's log, where nothing folds. */
 sealed interface TimelineEntry {
     val id: String
 
@@ -285,24 +285,6 @@ sealed interface TimelineEntry {
         override val id get() = fold.id
     }
 
-    companion object {
-        /** The entries for a subagent's log, where nothing folds. */
-        fun group(items: List<TimelineItem>): List<TimelineEntry> {
-            val out = mutableListOf<TimelineEntry>()
-            for (item in items) {
-                val last = out.lastOrNull()
-                when {
-                    item.kind is TimelineItem.Tool && last is Tools -> out[out.lastIndex] = Tools(last.items + item)
-                    item.kind is TimelineItem.Tool -> out += Tools(listOf(item))
-                    item.kind is TimelineItem.Notice && last is Notice && last.item.kind == item.kind ->
-                        out[out.lastIndex] = last.copy(times = last.times + 1)
-                    item.kind is TimelineItem.Notice -> out += Notice(item, 1)
-                    else -> out += Item(item)
-                }
-            }
-            return out
-        }
-    }
 }
 
 /** An entry as the core says it: how many of the rows it takes, one entry after the other, and what they show. */

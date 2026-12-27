@@ -245,8 +245,8 @@ class Random:
                "turn": self.pick("idle", "running", "running", "awaiting_approval", "stopping"), "queue": self.pick(0, 0, 1, 2), "launch": launch}
         for key, value, chance in (("title", self.pick("shop", "Fix the cart"), 0.3), ("label", "Mine", 0.1), ("aside", True, 0.05),
                                    ("turn_at_mac", True, 0.1), ("turn_gen", self.r.randint(1, 4), 0.5),
-                                   ("background", [{"id": "b", "kind": self.pick("shell", "schedule"), "by": self.pick("mac", "device")}], 0.1),
-                                   ("subagents", [{"id": "s"}], 0.05)):
+                                   ("background", [{"id": self.pick("b", "a1"), "kind": self.pick("shell", "schedule", "subagent"), "by": self.pick("mac", "device"), **self.pick({}, {"description": "Serve"}, {"agent_type": "Explore"})}], 0.1),
+                                   ("subagents", [{"id": "a1", **self.pick({}, {"agent_type": "Explore"})}], 0.1)):
             if self.maybe(chance):
                 out[key] = value
         return out
@@ -422,7 +422,7 @@ class Random:
         if what in ("task_output", "task_cancel"):
             self.do(what, **task)
         elif what == "task_log":
-            self.do(what, **task, on=self.maybe(0.3))
+            self.do(what, **task, **self.pick({}, {}, {"part": "earlier"}, {"part": "latest"}))
         elif what == "tasks_stop":
             self.do(what, **how, **({"ids": [task["id"]]} if self.maybe() else {}))
         elif what == "tell":
@@ -590,13 +590,18 @@ class Random:
                                                                          {"message": "", **self.pick({}, {"detail": detail})}))
             return
         items = [self.pick({"id": f"i{n}", "at": T + n, "kind": "text", "text": f"Said {n}"}, {"id": f"i{n}", "at": T + n, "kind": "prompt", "text": "Do it"},
-                           {"id": f"i{n}", "at": T + n, "kind": "tool", "name": "Grep", "summary": "Grep: x", "ok": True},
-                           {"id": f"i{n}", "at": T + n, "kind": "tool", "name": "Grep", "summary": "Grep: x", "open": True})
+                           {"id": f"i{n}", "at": T + n, "kind": "tool", "name": "Grep", "summary": "Grep: x", "input": {"n": 1.5}, "ok": True},
+                           {"id": f"i{n}", "at": T + n, "kind": "tool", "name": "Grep", "summary": "Grep: x", "open": True},
+                           {"id": f"i{n}", "at": T + n, "kind": "tool", "name": "Edit", "summary": "Edit: a", **self.pick({}, {"ok": False, "excerpt": "No."})}, {"id": f"i{n}", "kind": "later"})
                  for n in range(self.r.randint(1, 5), self.r.randint(4, 9))]
-        tasks = [{"id": i, "kind": k, "state": self.pick("running", "running", "done", "failed"), "title": self.pick("", "Look"), "started_at": T,
-                  "ended_at": T + 5000, "can_stop": self.maybe(0.8), **self.pick({}, {}, {"by": "mac"})} for i, k in (("b1", "shell"), ("a1", "subagent")) if self.maybe(0.8)]
-        if self.maybe():
-            tasks.append({"id": "m1", "kind": "schedule", "state": "scheduled", "title": "Later", "next_at": T, "cancel": self.pick("together", "ask")})
+        tasks = [{"id": i, "kind": k, "title": self.pick("", "Look"), "started_at": T, "ended_at": T + 5000, "can_stop": self.maybe(0.8),
+                  **self.pick(*({"state": s} for s in ("running", "running", "running", "done", "failed", "stopped", "later")), {}),
+                  **self.pick({}, {}, {"by": "mac"}, {"by": "unsure"}), **self.pick({}, {"exit": 2}), **self.pick({}, {"agent_type": "Explore"}),
+                  **self.pick({}, {"calls": self.pick(0, 7), **self.pick({}, {"tool": "Grep"})})}
+                 for i, k in (("b1", "shell"), ("a1", "subagent"), ("o1", "later")) if self.maybe(0.8)]
+        tasks += [{"id": i, "kind": "schedule", "state": self.pick("scheduled", "scheduled", "scheduled", "ended"), "title": "Later", "next_at": T,
+                   "recurring": self.maybe(), **self.pick({}, *({"cancel": c} for c in ("together", "together", "together", "ask", "later")))}
+                  for i in ("m1", "m2", "m3") if self.maybe()]
         data = {"tasks": tasks, "items": items, "state": self.pick("running", "done"), "earlier": self.maybe(), "gap": self.maybe(0.2), "text": "out",
                 "launch": "l-" + self.pick("a", "b", "1"), "resume": self.maybe(0.8), "copy": self.maybe(),
                 "models": [{"model": "large", "name": "Large", "efforts": ["low"], "default_effort": "low", "default": self.maybe(), "older": self.maybe(0.2)}], "permission_modes": ["manual", "plan"],

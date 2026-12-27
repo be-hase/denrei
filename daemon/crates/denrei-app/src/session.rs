@@ -20,6 +20,7 @@ use crate::new_id;
 use crate::rows::{Delivery, Failure, Files, Kind, NextStep, Row, Rows, Tool, ToolEnd};
 use crate::settings::Choice;
 use crate::side::Side;
+use crate::tasks::{self, Task, Tasks};
 use crate::text::{MacText, Text, known, say, tr};
 
 pub(crate) const CLAUDE_WORKTREES: &str = "/.claude/worktrees/";
@@ -233,6 +234,7 @@ pub(crate) struct Session {
     pub copy: Copying,
     pub commands: Commands,
     pub composer: Composer,
+    pub tasks: Tasks,
 }
 
 impl Session {
@@ -273,6 +275,7 @@ impl Session {
             copy: Copying::default(),
             commands: Commands::default(),
             composer: Composer::default(),
+            tasks: Tasks::default(),
         }
     }
 
@@ -1379,6 +1382,7 @@ impl Session {
             side_unread: self.side.unread(),
             side_clearing: self.side.clearing.clone(),
             side_asked: self.side.asked,
+            tasks: tasks::named(&self.summary),
         }
     }
 }
@@ -1443,6 +1447,7 @@ view! {
         commands_state: commands::State,
         typed: Option<Typed>,
         composer: ComposerShown,
+        tasks: Vec<Task>,
     }
 }
 

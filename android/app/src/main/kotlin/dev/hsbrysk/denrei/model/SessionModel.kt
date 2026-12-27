@@ -208,6 +208,10 @@ class SessionModel(summary: SessionSummary, val host: HostConnection) {
     /** Stop, for the turn shown now. */
     val stop get() = Op.turnStop(id, stopGen)
 
+    /** What runs beside the turn, or is scheduled, as its summary names it. */
+    var tasks by mutableStateOf(listOf<SessionTask>())
+        private set
+
     /** The core has it do [what]: its answer, with what changed shown. */
     private fun did(what: String, vararg fields: Pair<String, Any?>): JsonElement? = host.did(id, what, *fields)
 
@@ -385,6 +389,7 @@ class SessionModel(summary: SessionSummary, val host: HostConnection) {
             "commands_state" -> commandsState = CommandsState.of(value)
             "typed" -> typedAs = value as? JsonObject
             "composer" -> composer = ComposerShown.of(value as JsonObject)
+            "tasks" -> tasks = objects().map(SessionTask::of)
             else -> side.set(field, value)
         }
     }

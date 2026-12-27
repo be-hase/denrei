@@ -26,7 +26,6 @@ import dev.hsbrysk.denrei.model.SessionTask
 import dev.hsbrysk.denrei.model.SettingsDraft
 import dev.hsbrysk.denrei.model.SideChat
 import dev.hsbrysk.denrei.model.SlashCommand
-import dev.hsbrysk.denrei.model.SubagentLog
 import dev.hsbrysk.denrei.model.TakeOver
 import dev.hsbrysk.denrei.model.TimelineEntry
 import dev.hsbrysk.denrei.model.TimelineItem
@@ -46,6 +45,7 @@ import dev.hsbrysk.denrei.model.obj
 import dev.hsbrysk.denrei.model.parseObject
 import dev.hsbrysk.denrei.model.ResumeForm
 import dev.hsbrysk.denrei.model.said
+import dev.hsbrysk.denrei.model.saidIfAny
 import dev.hsbrysk.denrei.model.str
 import dev.hsbrysk.denrei.model.strings
 import dev.hsbrysk.denrei.model.text
@@ -117,8 +117,6 @@ class ScenarioTest {
     fun `what is shown follows the language of the app`() {
         // Not on random ones, which are only played to compare what came out.
         assumeTrue(System.getenv("DENREI_SCENARIOS_OUT") == null)
-        // Of background tasks, what the Mac answers is put in words when it does (`BackgroundTasks.kt`), and stays so.
-        fun once(file: File, key: String) = file.name == "background.json" && key.startsWith("answer ")
         val wrong = scenarios().flatMap { file ->
             val text = file.readText()
             Strings.use(Locale.JAPANESE)
@@ -126,7 +124,7 @@ class ScenarioTest {
             Strings.use(Locale.ENGLISH)
             val changed = ScenarioRun(text).run(reading = Locale.JAPANESE)
             japanese.indices.flatMap { at ->
-                japanese[at].keys.union(changed[at].keys).filter { !once(file, it) }.filter { japanese[at][it] != changed[at][it] }
+                japanese[at].keys.union(changed[at].keys).filter { japanese[at][it] != changed[at][it] }
                     .map { "${file.name}, step ${at + 1}, $it:\n  expected ${japanese[at][it]}\n  got      ${changed[at][it]}" }
             }
         }
@@ -338,7 +336,11 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
         fun session() = host.sessions[need("s")] ?: error("no session in $o")
         fun attempt() = attempts[need("as")]?.let { host.sessions.getValue(it.first) to it.second } ?: error("nothing sent as $o")
         /** A tap on what isn't shown comes to nothing. */
-        fun <T : Any> there(what: T?, then: (T) -> Unit) = if (what != null) then(what) else answers[need("as")] = JsonPrimitive("not there")
+        fun <T : Any> there(what: T?, then: (T) -> Unit) {
+            if (what != null) return then(what)
+            told -= need("as")
+            answers[need("as")] = JsonPrimitive("not there")
+        }
         when (val step = need("do")) {
             "write" -> session().draft = need("text")
             // Send was tapped, and the channel took it.
@@ -470,9 +472,14 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
                 }
             }
             "task_log" -> tasks(session()).let { tasks ->
+                val part = when (o.str("part")) {
+                    "earlier" -> BackgroundTasks.Part.EARLIER
+                    "latest" -> BackgroundTasks.Part.LATEST
+                    else -> BackgroundTasks.Part.NEW
+                }
                 there(tasks.named(need("id"))) { task ->
                     ask(need("as")) {
-                        when (val read = tasks.readLog(task, o.isOn("on"))) {
+                        when (val read = tasks.readLog(task, part)) {
                             is BackgroundTasks.Read.Logged -> JsonPrimitive("read, " + read.state)
                             BackgroundTasks.Read.None -> JsonPrimitive("none")
                             else -> JsonPrimitive("failed")
@@ -483,11 +490,16 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
             // Those named, or what Stop All ends.
             "tasks_stop" -> tasks(session()).let { tasks ->
                 val some = if ("ids" in o) o.strings("ids").mapNotNull { tasks.named(it) } else tasks.stoppable
-                ask(need("as")) { tasks.stop(some)?.let(::JsonPrimitive) }
+                val name = need("as")
+                ask(name) { tasks.stop(some)?.let { why -> JsonNull.also { told[name] = { JsonPrimitive(why.said()) } } } }
             }
             "task_cancel" -> tasks(session()).let { tasks ->
                 there(tasks.named(need("id"))) { task ->
-                    ask(need("as")) { tasks.cancel(task).let { (said, problem) -> of("said" to said?.userText, "problem" to problem) } }
+                    val name = need("as")
+                    ask(name) {
+                        val (said, problem) = tasks.cancel(task)
+                        JsonNull.also { told[name] = { of("said" to said?.userText, "problem" to problem.saidIfAny()) } }
+                    }
                 }
             }
             // One sheet at a time.
@@ -872,17 +884,14 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
 
     private fun background(tasks: BackgroundTasks, m: SessionModel): JsonObject {
         val logs = tasks.logs.flatMap { (id, log) ->
-            val rows = log.parts.filterIsInstance<SubagentLog.Part.Entry>().flatMap { rows(it.entry) }
             listOf(
                 "log $id" to items(
-                    log.parts.map {
-                        when (it) {
-                            is SubagentLog.Part.Told -> of("id" to it.id, "told" to it.text)
-                            is SubagentLog.Part.Entry -> JsonPrimitive(entry(it.entry))
-                        }
+                    log.entries.map {
+                        val told = (it as? TimelineEntry.Item)?.item?.kind as? TimelineItem.User
+                        if (told != null) of("id" to it.id, "told" to told.text) else JsonPrimitive(entry(it))
                     },
                 ),
-                "log_rows $id" to items(rows.map { row(it, m) }),
+                "log_rows $id" to items(log.items.filter { it.kind !is TimelineItem.User }.map { row(it, m) }),
                 "log_earlier $id" to log.earlier,
             )
         }
@@ -895,21 +904,13 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
         )
     }
 
-    private fun rows(entry: TimelineEntry) = when (entry) {
-        is TimelineEntry.Item -> listOf(entry.item)
-        // One row stands for the times it was said, which a subagent's log has none of.
-        is TimelineEntry.Notice -> listOf(entry.item)
-        is TimelineEntry.Tools -> entry.items
-        is TimelineEntry.Folded -> entry.fold.items
-    }
-
     /** Where it says when, the time itself: how a time is written is up to the phone. */
     private fun task(t: SessionTask, tasks: BackgroundTasks) = of(
         "id" to t.id, "name" to t.name, "kind" to t.kindText, "state" to t.stateText, "command" to t.command, "by" to t.byText,
         "ran" to if (t.running) null else t.elapsed(System.currentTimeMillis()), "work" to t.workText, "can_stop" to t.canStop,
-        "ended" to t.endedAt?.let(::time), "next" to t.nextAt?.let(::time), "recurring" to t.recurring, "goes_with" to count(tasks.together(t)),
+        "ended" to t.endedAt?.let(::time), "next" to t.nextAt?.let(::time), "recurring" to t.recurring, "goes_with" to count(t.together),
         "in" to if (t in tasks.running) "running" else if (t in tasks.scheduled) "scheduled" else "finished",
-        "stop_all" to (t in tasks.stoppable), "agent_asked" to (t.cancel == "ask"),
+        "stop_all" to t.stopAll, "agent_asked" to (t.cancel == "ask"),
     )
 
     private fun exchange(e: SideChat.Exchange): JsonObject {

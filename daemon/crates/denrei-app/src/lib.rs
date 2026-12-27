@@ -1,6 +1,7 @@
 //! What the apps make of the Mac's messages, the same on every platform: the sessions, their
-//! timelines, what waits to be sent, the slash commands, the launches, New Session, and what may be
-//! done with a session. No screen, no connection, no clock, no storage and no language of its own.
+//! timelines, what waits to be sent, the slash commands, what runs in the background, the launches,
+//! New Session, and what may be done with a session. No screen, no connection, no clock, no storage
+//! and no language of its own.
 //!
 //! An app has a [`Host`] for each paired Mac. It hands over what the Mac says and what the user
 //! does, as JSON ([`Host::call`]), and gets back what changed, to be shown: the fields of a session
@@ -28,6 +29,7 @@ mod rules;
 mod session;
 mod settings;
 mod side;
+mod tasks;
 mod text;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -47,6 +49,7 @@ use may::Mac;
 use resume::{Resume, ResumeCall, ResumeChanges};
 use rows::Change;
 use session::{Session, View};
+use tasks::TasksDo;
 pub use text::{Hole, Text};
 
 fn new_id() -> String {
@@ -206,6 +209,13 @@ enum Do {
     },
     CopyOpenedSeen {},
     CopyErrorSeen {},
+    /// Background Tasks is opened. The answer is its number, by which the app says what is done
+    /// in it.
+    TasksOpened {},
+    Tasks {
+        n: u64,
+        what: TasksDo,
+    },
 }
 
 /// What changed in one session.
@@ -612,6 +622,11 @@ impl Host {
             }
             Do::CopyOpenedSeen {} => session.copy.opened_seen(),
             Do::CopyErrorSeen {} => session.copy.error_seen(),
+            Do::TasksOpened {} => return Ok(session.tasks.open().into()),
+            Do::Tasks { n, what } => {
+                let claude = session.summary().agent() == "claude";
+                return serde_json::to_value(session.tasks.does(n, what, claude));
+            }
             Do::SideShown { on } => session.side.show(on),
             Do::SideUnread {} => session.side.open_unread(),
             Do::SideBegin { question } => {
