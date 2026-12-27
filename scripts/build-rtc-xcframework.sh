@@ -12,13 +12,15 @@
 # `swift build`, `swift test`, xcodegen or xcodebuild, and again after either crate changes. The
 # library is built with `cargo rustc --crate-type staticlib`, so it gets full LTO; it is
 # optimized for size and keeps panic = "unwind", because panics are caught at the ABI.
-# DENREI_RTC_OPT_LEVEL=s trades about 0.4 MB for speed. DENREI_RTC_FEATURES passes Cargo features to
-# every slice, for test builds only (scripts/internet-e2e.py says which): it needs an output of
-# its own, so the default output, the one the app links, never has them. Cargo builds into
-# CARGO_TARGET_DIR if it is set, daemon/target otherwise; the script passes that directory to
-# Cargo explicitly and packages only archives that this run built. Next to the output it writes
-# <name>.inputs.sha256, the digest of the toolchain, daemon/Cargo.lock and the manifests it was
-# built from (scripts/third-party-notices.py --inputs-digest), which ios/scripts/archive.sh checks.
+# DENREI_RTC_OPT_LEVEL=s trades about 0.4 MB for speed. denrei-app and the JSON it reads and
+# writes have "s" already: every message of a Mac goes through them, and that halves the time they
+# take for about 0.3 MB. DENREI_RTC_FEATURES passes Cargo features to every slice, for test builds
+# only (scripts/internet-e2e.py says which): it needs an output of its own, so the default output,
+# the one the app links, never has them. Cargo builds into CARGO_TARGET_DIR if it is set,
+# daemon/target otherwise; the script passes that directory to Cargo explicitly and packages only
+# archives that this run built. Next to the output it writes <name>.inputs.sha256, the digest of
+# the toolchain, daemon/Cargo.lock and the manifests it was built from
+# (scripts/third-party-notices.py --inputs-digest), which ios/scripts/archive.sh checks.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -42,6 +44,8 @@ export CARGO_PROFILE_RELEASE_OPT_LEVEL=${DENREI_RTC_OPT_LEVEL:-z}
 export CARGO_PROFILE_RELEASE_LTO=true
 export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
 export CARGO_PROFILE_RELEASE_PANIC=unwind
+core=()
+for crate in denrei-app serde_json; do core+=(--config "profile.release.package.$crate.opt-level=\"s\""); done
 
 archive() { printf '%s/%s/release/libdenrei_ios.a' "$target_dir" "$1"; }
 
@@ -52,7 +56,8 @@ for t in "${targets[@]}"; do
   # A stale archive must not survive a failed or redirected build.
   rm -f "$(archive "$t")"
   cargo rustc --manifest-path "$root/daemon/Cargo.toml" --target-dir "$target_dir" --locked \
-    -p denrei-ios --release --lib --crate-type staticlib --target "$t" ${features[@]+"${features[@]}"}
+    -p denrei-ios --release --lib --crate-type staticlib --target "$t" "${core[@]}" \
+    ${features[@]+"${features[@]}"}
   if [[ ! -s "$(archive "$t")" ]]; then
     echo "error: cargo didn't produce $(archive "$t")" >&2
     exit 1
