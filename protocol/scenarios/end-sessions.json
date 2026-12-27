@@ -1,0 +1,24 @@
+{
+  "about": "What End Sessions lists: sessions of one name told apart by their worktrees, directories of one name by those above them, one open at the Mac, launches still starting, one whose stop failed, and what is lost by ending them.",
+  "steps": [
+    {"mac": {"t": "welcome", "host": {"name": "Desk", "side_chat": true, "prompt_cancel": true}, "sessions": [
+      {"id": "claude:a", "agent": "claude", "cwd": "/src/shop/.claude/worktrees/odd-name", "surface": "launched", "rc": true, "status": "active", "turn": "idle", "title": "Fix the cart", "launch": {"id": "l1", "held": "daemon"}},
+      {"id": "claude:b", "agent": "claude", "cwd": "/src/shop/.claude/worktrees/thin-name", "surface": "launched", "rc": true, "status": "active", "turn": "running", "title": "Fix the cart", "launch": {"id": "l2", "held": "daemon"}},
+      {"id": "codex:c", "agent": "codex", "cwd": "/Users/me/.codex/worktrees/k3/shop", "surface": "launched", "rc": true, "status": "active", "turn": "idle", "queue": 1, "launch": {"id": "l3"}},
+      {"id": "claude:d", "agent": "claude", "cwd": "/Users/me/shop", "surface": "launched", "rc": true, "status": "active", "turn": "idle", "launch": {"id": "l4", "held": "mac"}},
+      {"id": "claude:e", "agent": "claude", "cwd": "/Users/me/notes", "surface": "terminal", "rc": true, "status": "active", "turn": "idle"},
+      {"id": "claude:f", "agent": "claude", "cwd": "/Users/me/notes", "surface": "launched", "rc": true, "status": "active", "turn": "idle", "background": [{"id": "m1", "kind": "schedule", "by": "device"}], "launch": {"held": "daemon"}}
+    ], "launches": [
+      {"launch": "l1", "agent": "claude", "path": "/src/shop", "worktree": true, "state": "bound", "session": "claude:a"},
+      {"launch": "l7", "agent": "codex", "path": "/Users/me", "state": "starting"}
+    ]}},
+    {"mac": {"t": "caught_up"}},
+    {"mac": {"t": "event", "s": "claude:b", "seq": 1, "at": 1765700001000, "kind": "session.updated", "id": "claude:b", "agent": "claude", "cwd": "/src/shop/.claude/worktrees/thin-name", "surface": "launched", "rc": true, "status": "closed", "turn": "idle", "title": "Fix the cart", "launch": {"id": "l2", "held": "released"}}},
+    {"mac": {"t": "event", "s": "", "seq": 2, "at": 1765700002000, "kind": "launch.updated", "launch": "l7", "agent": "codex", "path": "/Users/me", "state": "failed", "reason": "It couldn't start."}},
+    {"mac": {"t": "event", "s": "claude:a", "seq": 1, "at": 1765700003000, "kind": "session.updated", "id": "claude:a", "agent": "claude", "cwd": "/src/shop/.claude/worktrees/odd-name", "surface": "launched", "rc": true, "status": "active", "turn": "idle", "title": "Fix the cart", "launch": {"id": "l8", "held": "daemon"}}},
+    {"do": "tell", "op": "session.end", "s": "claude:a", "as": "end"},
+    {"do": "tell", "op": "session.end", "s": "claude:f", "as": "end-f"},
+    {"mac": {"t": "event", "s": "codex:c", "seq": 1, "at": 1765700004000, "kind": "session.updated", "id": "codex:c", "agent": "codex", "cwd": "/Users/me/.codex/worktrees/k3/shop", "surface": "launched", "rc": false, "status": "active", "turn": "idle", "launch": {"id": "l3"}}},
+    {"mac": {"t": "event", "s": "codex:c", "seq": 2, "at": 1765700005000, "kind": "notice", "level": "error", "code": "launch.stop_failed", "text": "The launch couldn't be stopped.", "launch": "l3"}}
+  ]
+}

@@ -426,6 +426,7 @@ final class ScenarioRun {
     private func take(form step: String, _ f: Fields) throws {
         asks = true
         if step == "form_open" {
+            guard form == nil else { return }
             let new = NewSessionForm(host: host)
             new.opens = { [weak self, weak new] id in
                 self?.opened = id
@@ -643,6 +644,24 @@ final class ScenarioRun {
             object(["id": .integer($0.id), "level": .string($0.level.rawValue), "text": .string($0.text), "launch": text($0.launch)])
         }
         if !notices.isEmpty { out["notices"] = .array(notices) }
+        // What End Sessions lists, and what it asks of all of them, and of the first.
+        let ends = EndSessionsView.items(host)
+        if !ends.isEmpty {
+            // How titles are sorted is up to the phone.
+            let each = ends.sorted { EndSessionsView.key($0.target).dropFirst(2) < EndSessionsView.key($1.target).dropFirst(2) }
+            out["ends"] = .array(each.map {
+                let ends: JSONValue = switch $0.target {
+                case .launch(let id): .object(["launch": .string(id)])
+                case .session(let id): .object(["s": .string(id)])
+                }
+                return object([
+                    "sends": ends, "title": .string($0.title), "detail": .string($0.detail), "asks": flag($0.asks),
+                    "stays": flag($0.staysAtMac), "queued": flag($0.queued), "scheduled": flag($0.scheduled),
+                ])
+            })
+            out["ends_say"] = .string(EndSessionsView.endMessage(ends, in: host))
+            out["ends_first_says"] = .string(EndSessionsView.endMessage([each[0]], in: host))
+        }
         for id in host.sessions.keys.sorted() {
             for (key, value) in session(host.sessions[id]!) { out[id + " " + key] = value }
         }

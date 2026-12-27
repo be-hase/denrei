@@ -1298,8 +1298,7 @@ impl Session {
 
     // What the app shows
 
-    /// `launched`: the launch that started it, if this device knows it.
-    pub fn view(&mut self, launched: Option<&str>, may: May) -> View {
+    pub fn view(&mut self, may: May) -> View {
         let commands = self.commands.offered(Case {
             agent: self.summary.agent().to_owned(),
             goes_on: !may.copy && !may.archived,
@@ -1344,7 +1343,6 @@ impl Session {
             last_line: self.last_line.clone(),
             last_seq: self.last_seq,
             last_activity: self.last_activity,
-            launched: launched.map(str::to_owned),
             copy: self.copy.shown.clone(),
             side: self.side.exchanges(),
             side_offered: self.side.offered,
@@ -1359,7 +1357,7 @@ macro_rules! view {
     ($(#[$doc:meta])* struct View { $($field:ident: $type:ty,)* }) => {
         $(#[$doc])*
         #[derive(Default)]
-        pub(crate) struct View { $($field: $type,)* }
+        pub(crate) struct View { $(pub $field: $type,)* }
 
         impl View {
             /// The fields that differ from what they were, as JSON.
@@ -1405,7 +1403,6 @@ view! {
         last_line: Option<String>,
         last_seq: i64,
         last_activity: i64,
-        launched: Option<String>,
         copy: CopyShown,
         side: Vec<Arc<crate::side::Exchange>>,
         side_offered: bool,
@@ -1440,7 +1437,7 @@ pub(crate) fn file_name(path: &str) -> &str {
 
 /// The directory `cwd` stands for. Claude Code makes a worktree in the repository, under a made-up
 /// name: the same place in the repository then. Codex's is named after the repository already.
-fn home(cwd: &str) -> String {
+pub(crate) fn home(cwd: &str) -> String {
     match cwd.split_once(CLAUDE_WORKTREES) {
         None => cwd.to_owned(),
         Some((repository, worktree)) => {

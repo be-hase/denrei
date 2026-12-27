@@ -103,10 +103,6 @@ class SessionModel(summary: SessionSummary, val host: HostConnection) {
     val side = SideChat(::did)
     val copy = CopyInProgress { what, fields -> did(what, *fields) }
 
-    /** The launch that started it, if this device knows it. */
-    var launchedBy by mutableStateOf<String?>(null)
-        private set
-
     /** The approval's card as the user has it, kept while the lock or a turn of the device closes it. */
     var card: Any? = null
 
@@ -385,7 +381,7 @@ class SessionModel(summary: SessionSummary, val host: HostConnection) {
             "may" -> may = May.of(value as JsonObject)
             "runs" -> runs = LaunchSettings.of(value as JsonObject)
             "replying" -> replying = value.text
-            "title" -> title = (value as JsonObject).let { if (it.isOn("long")) cut(it.str("text").orEmpty()) else it.str("text").orEmpty() }
+            "title" -> title = title(value as? JsonObject)
             "directory" -> directory = value.text.orEmpty()
             "activity" -> activity = Activity.of(value)
             "activity_since" -> activitySince = value.number
@@ -408,7 +404,6 @@ class SessionModel(summary: SessionSummary, val host: HostConnection) {
             "last_line" -> lastLine = value.text
             "last_seq" -> lastSeq = value.number ?: 0
             "last_activity" -> lastActivity = value.number ?: 0
-            "launched" -> launchedBy = value.text
             "copy" -> copy.set(value as JsonObject)
             "commands" -> commands = objects().map(SlashCommand::of)
             "commands_known" -> commandsKnown = value.isTrue
@@ -436,6 +431,9 @@ class SessionModel(summary: SessionSummary, val host: HostConnection) {
     companion object {
         internal const val CLAUDE_WORKTREES = "/.claude/worktrees/"
         internal const val CODEX_WORKTREES = "/.codex/worktrees/"
+
+        /** What a session is called, as the core says. */
+        internal fun title(o: JsonObject?): String = o?.str("text").orEmpty().let { if (o?.isOn("long") == true) cut(it) else it }
 
         /** An instruction's line as a title. By characters as they are seen: an emoji isn't cut in two. */
         private fun cut(line: String): String {

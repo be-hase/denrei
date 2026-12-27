@@ -98,6 +98,10 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
     var resumes by mutableStateOf(setOf<String>())
         private set
 
+    /** What End Sessions lists: the sessions whose agents still run, and the launches still starting. */
+    var ends by mutableStateOf<List<EndItem>>(emptyList())
+        private set
+
     /** New Session, while it is open, or was when the lock closed it. */
     var form: LaunchForm? = null
         internal set
@@ -162,6 +166,7 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
             if (open && session.summary.closed) closed(session)
         }
         said?.obj("form")?.let { form?.take(it) }
+        said?.list("ends")?.let { ends = it.filterIsInstance<JsonObject>().map(EndItem::of) }
         launching.letGo()
         return said?.get("answer")
     }
@@ -494,9 +499,6 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
     val launches: Map<String, Launch> get() = launching.launches
     val stopFailures: Set<String> get() = launching.stopFailures
 
-    /** The launch that started [session], if this device knows it. */
-    fun launchOf(session: String): Launch? = sessions[session]?.launchedBy?.let(launches::get)
-
     /** Whether [request] fits in one channel message. */
     fun fits(request: LaunchRequest) =
         Op.launchStart(request).message(UuidV7.make(), UuidV7.make(), System.currentTimeMillis()).toByteArray().size <= MAX_MESSAGE
@@ -551,11 +553,7 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
      * End for a launched session, as it is now: it names the launch the session runs in, so one that
      * arrives after the conversation was resumed ends nothing of the new launch.
      */
-    fun endCommand(session: SessionModel): Op {
-        val launch = session.summary.launchId
-            ?: launches.values.find { it.session == session.id && (it.active || it.id in stopFailures) }?.id
-        return Op.sessionEnd(session.id, launch)
-    }
+    fun endCommand(session: SessionModel): Op = Op.sessionEnd(session.id, session.may.launch)
 
     /**
      * Goes on in a copy of [session]'s conversation, which another Codex has open, with what the

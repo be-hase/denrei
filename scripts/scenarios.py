@@ -225,7 +225,8 @@ class Random:
             for key, values in (("model", ("large", "claude-opus-5-5", "opus")), ("effort", ("low", "high")), ("mode", ("manual", "plan", "auto"))):
                 if self.maybe(0.3):
                     of[key] = self.pick(*values)
-        out = {"id": s, "agent": agent, "cwd": self.pick("/src/shop", "/src/shop/.claude/worktrees/odd-name", "/Users/me/.codex/worktrees/k3/shop"),
+        out = {"id": s, "agent": agent, "cwd": self.pick("/src/shop", "/src/shop/.claude/worktrees/odd-name", "/src/shop/.claude/worktrees/thin-name", "/Users/me/.codex/worktrees/k3/shop",
+                                                         "/Users/me/shop"),
                "surface": self.pick("launched", "launched", "launched", "terminal"), "rc": self.maybe(0.95), "status": "active",
                "turn": self.pick("idle", "running", "running", "awaiting_approval", "stopping"), "queue": self.pick(0, 0, 1, 2), "launch": launch}
         for key, value, chance in (("title", self.pick("shop", "Fix the cart"), 0.3), ("label", "Mine", 0.1), ("aside", True, 0.05),
@@ -240,7 +241,7 @@ class Random:
         if self.asks:
             # The last channel is gone by then, with the answers still to come on it.
             self.do("disconnect")
-        listed = [s for s in ("claude:a", "codex:b") if self.maybe(0.9)] or ["claude:a"]
+        listed = [s for s, chance in (("claude:a", 0.9), ("codex:b", 0.9), ("claude:c", 0.3)) if self.maybe(chance)] or ["claude:a"]
         message = {"t": "welcome", "host": {"name": "Desk", "side_chat": True, "prompt_cancel": self.maybe()},
                    "sessions": [self.summary(s) for s in listed]}
         if self.maybe(0.15) and self.seq:
@@ -255,7 +256,7 @@ class Random:
     def launch(self):
         n = self.pick("a", "b", "1", "2")
         state = self.pick("starting", "bound", "failed", "ended")
-        out = {"launch": f"l-{n}", "agent": "claude", "path": "/src/shop", "state": state}
+        out = {"launch": f"l-{n}", "agent": "claude", "path": self.pick("/src/shop", "/Users/me/shop"), "state": state}
         if state in ("bound", "ended"):
             out["session"] = self.pick("claude:a", "codex:b", "claude:c")
         if state == "failed":

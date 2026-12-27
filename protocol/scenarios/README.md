@@ -56,7 +56,7 @@ An id the app makes gets the name in `as`, and is written `{{name}}` in later st
 
 ## What is expected
 
-Each entry has only what changed since the one before. A key is a fact of the Mac's (`list.running`), or of a session's (`claude:a title`); null means that it is gone. Of a list, `keep` says how many of its first entries stayed, and `then` has the rest. What is off, empty or absent isn't said. Nor is the input of an approval that the app couldn't read exactly: it can't be allowed there, and what is left of it is up to the parser.
+Each entry has only what changed since the one before. A key is a fact of the Mac's (`list.running`), or of a session's (`claude:a title`); null means that it is gone. `ends` is what End Sessions lists, by what End sends for each: how the titles are sorted is up to the phone. Of a list, `keep` says how many of its first entries stayed, and `then` has the rest. What is off, empty or absent isn't said. Nor is the input of an approval that the app couldn't read exactly: it can't be allowed there, and what is left of it is up to the parser.
 
 What the iPhone's app does is what is expected, so `scripts/scenarios.py record` writes these files. Run it after a scenario was added or changed, or after a change of what the apps do on purpose, and read the diff before it is committed: each line of it is something a user sees differently.
 

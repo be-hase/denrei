@@ -49,11 +49,12 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.hsbrysk.denrei.model.Agent
 import dev.hsbrysk.denrei.model.AtMac
 import dev.hsbrysk.denrei.model.Attempts
+import dev.hsbrysk.denrei.model.EndItem
 import dev.hsbrysk.denrei.model.HostConnection
 import dev.hsbrysk.denrei.model.Launch
 import dev.hsbrysk.denrei.model.LaunchForm
@@ -74,13 +75,14 @@ import dev.hsbrysk.denrei.model.Trouble
 import dev.hsbrysk.denrei.model.appending
 import dev.hsbrysk.denrei.model.atMac
 import dev.hsbrysk.denrei.model.atMacLabel
+import dev.hsbrysk.denrei.model.byTitle
+import dev.hsbrysk.denrei.model.endMessage
 import dev.hsbrysk.denrei.model.fileName
 import dev.hsbrysk.denrei.model.main
 import dev.hsbrysk.denrei.model.resumeRequest
 import dev.hsbrysk.denrei.model.resumeSettings
 import dev.hsbrysk.denrei.model.userText
 import dev.hsbrysk.denrei.tr
-import java.text.Collator
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -721,90 +723,12 @@ fun LaunchScreen(host: HostConnection, id: String, screens: Screens) {
 
 // Ending several
 
-/** What can be ended: by its launch, or by session for one whose launch this device doesn't know. */
-data class EndItem(
-    val key: String,
-    val op: Op,
-    val title: String,
-    val agent: String,
-    val path: String,
-    val staysAtMac: Boolean,
-    val queued: Boolean,
-    val scheduled: Boolean,
-    /** Something is lost by ending it, or it is still starting. */
-    val asks: Boolean,
-    val detail: String = "",
-)
-
-fun endItems(host: HostConnection): List<EndItem> {
-    val found = mutableListOf<Pair<EndItem, String?>>()
-    fun add(key: String, op: Op, session: SessionModel?, agent: String, path: String, note: String?) {
-        val s = session?.summary
-        val scheduled = s?.background?.any { it.kind == "schedule" } == true && !session.may.openAtMac
-        val title = session?.title ?: fileName(path)
-        val asks = session?.may?.endAsks ?: true
-        found += EndItem(key, op, title, agent, path, session?.may?.staysAtMac == true, (s?.queue ?: 0) > 0, scheduled, asks) to note
-    }
-    for (launch in host.launches.values.filter { it.active }) {
-        val session = launch.session?.let { host.sessions[it] }
-        // Its session is another launch's by this time, or has ended.
-        if (session != null && ((session.summary.launchId ?: launch.id) != launch.id || !session.may.end)) continue
-        val note = if (launch.state == Launch.STARTING) "starting" else if (session?.may?.openAtMac == true) "mac" else null
-        add("l:${launch.id}", Op.sessionEnd(launch = launch.id), session, launch.agent, session?.summary?.cwd ?: launch.path, note)
-    }
-    for (session in host.sessions.values.filter { it.may.end }) {
-        val launch = session.summary.launchId ?: host.launchOf(session.id)?.id
-        if (launch != null && found.any { it.first.key == "l:$launch" }) continue
-        val note = if (session.may.stopFailed) "failed" else if (session.may.openAtMac) "mac" else null
-        add("s:${session.id}", host.endCommand(session), session, session.summary.agent, session.summary.cwd, note)
-    }
-    val whats = whats(found.map { it.first })
-    val order = Collator.getInstance(dev.hsbrysk.denrei.Strings.locale)
-    return found.map { (item, note) ->
-        val what = whats.getValue(item.key)
-        item.copy(
-            detail = when (note) {
-                "starting" -> tr("%@ · starting", what)
-                "failed" -> tr("%@ · couldn't be stopped", what)
-                "mac" -> what + " · " + tr("Open at the Mac")
-                else -> what
-            },
-        )
-    }.sortedWith(compareBy<EndItem, String>(order) { it.title }.thenBy { it.detail })
-}
-
-/**
- * The agent and the directory of each, by its key. Sessions of one name in worktrees of one
- * repository are told apart by the worktrees' own names.
- */
-private fun whats(items: List<EndItem>): Map<String, String> {
-    val places = places(items.map { SessionModel.home(it.path).first }.toSet())
-    return items.associate { item ->
-        val (path, worktree) = SessionModel.home(item.path)
-        val twin = items.any {
-            it.key != item.key && it.title == item.title && it.agent == item.agent &&
-                it.path != item.path && SessionModel.home(it.path).first == path
-        }
-        val name = SessionModel.worktreeName(item.path).takeIf { twin }
-        item.key to listOfNotNull(Agent.name(item.agent), places[path], tr("Worktree").takeIf { worktree }, name).joinToString(" · ")
-    }
-}
-
-/** Each path by its directory's name, with as many of those above it as tell it from the others. */
-private fun places(paths: Set<String>): Map<String, String> {
-    val parts = paths.associateWith { path -> path.split('/').filter { it.isNotEmpty() } }
-    return parts.mapValues { (path, mine) ->
-        val count = (1..mine.size).find { n -> parts.none { (other, its) -> other != path && its.takeLast(n) == mine.takeLast(n) } }
-        if (count == null || count == mine.size) shortPath(path) else mine.takeLast(count).joinToString("/")
-    }
-}
-
 /** The path with the Mac's home directory as `~`. */
 fun shortPath(path: String): String = path.replaceFirst(Regex("^/Users/[^/]+(?=/|$)"), "~")
 
 @Composable
 fun EndSessionsSheet(host: HostConnection, onDismiss: () -> Unit) {
-    val items = endItems(host)
+    val items = host.ends.byTitle()
     val selected = remember { mutableStateListOf<String>() }
     val errors = remember { mutableStateListOf<String>() }
     var confirming by remember { mutableStateOf(false) }
@@ -812,6 +736,11 @@ fun EndSessionsSheet(host: HostConnection, onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val chosen = items.filter { it.key in selected }
+    LaunchedEffect(items) {
+        // A row gone (ended elsewhere) leaves the selection.
+        selected.retainAll(items.map { it.key })
+        if (selected.isEmpty()) confirming = false
+    }
 
     fun end(all: List<EndItem>) {
         ending = true
@@ -869,25 +798,6 @@ fun EndSessionsSheet(host: HostConnection, onDismiss: () -> Unit) {
         }
     }
     if (confirming) {
-        Confirm(tr("End %lld sessions?", chosen.size), endMessage(chosen, host), tr("End"), onDismiss = { confirming = false }) { end(chosen) }
+        Confirm(tr("End %lld sessions?", chosen.size), endMessage(chosen), tr("End"), onDismiss = { confirming = false }) { end(chosen) }
     }
-}
-
-private fun endMessage(items: List<EndItem>, host: HostConnection): String {
-    val lines = if (items.isNotEmpty() && items.all { it.staysAtMac }) {
-        mutableListOf(tr("These sessions end here, and their conversations stay open at the Mac."))
-    } else {
-        listOfNotNull(
-            tr("Their agents stop on the Mac, and work under way is interrupted."),
-            if (items.any { host.cannotResume(it.agent) }) {
-                tr("The conversations stay, and you can continue them at the Mac.")
-            } else {
-                tr("The conversations stay, and you can resume them at any time.")
-            },
-            if (items.any { it.staysAtMac }) tr("The ones open at the Mac stay open there.") else null,
-        ).toMutableList()
-    }
-    if (items.any { it.scheduled }) lines += tr("What is scheduled in them won't run while they're ended.")
-    if (items.any { it.queued }) lines += tr("Instructions still waiting are discarded.")
-    return lines.joinToString("\n")
 }

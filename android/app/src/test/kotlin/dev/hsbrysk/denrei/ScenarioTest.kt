@@ -13,6 +13,7 @@ import dev.hsbrysk.denrei.model.LaunchRequest
 import dev.hsbrysk.denrei.model.LaunchSettings
 import dev.hsbrysk.denrei.model.MacText
 import dev.hsbrysk.denrei.model.Op
+import dev.hsbrysk.denrei.model.Pick
 import dev.hsbrysk.denrei.model.Preferences
 import dev.hsbrysk.denrei.model.PromptAttempt
 import dev.hsbrysk.denrei.model.PromptCommand
@@ -20,7 +21,6 @@ import dev.hsbrysk.denrei.model.Section
 import dev.hsbrysk.denrei.model.ServerMessage
 import dev.hsbrysk.denrei.model.SessionModel
 import dev.hsbrysk.denrei.model.SessionTask
-import dev.hsbrysk.denrei.model.Pick
 import dev.hsbrysk.denrei.model.SettingsDraft
 import dev.hsbrysk.denrei.model.SideChat
 import dev.hsbrysk.denrei.model.SlashCommand
@@ -32,12 +32,14 @@ import dev.hsbrysk.denrei.model.Trouble
 import dev.hsbrysk.denrei.model.atMac
 import dev.hsbrysk.denrei.model.atMacLabel
 import dev.hsbrysk.denrei.model.elsewhere
+import dev.hsbrysk.denrei.model.endMessage
 import dev.hsbrysk.denrei.model.fileName
 import dev.hsbrysk.denrei.model.int
 import dev.hsbrysk.denrei.model.isOn
 import dev.hsbrysk.denrei.model.list
 import dev.hsbrysk.denrei.model.long
 import dev.hsbrysk.denrei.model.main
+import dev.hsbrysk.denrei.model.modelLabel
 import dev.hsbrysk.denrei.model.obj
 import dev.hsbrysk.denrei.model.parseObject
 import dev.hsbrysk.denrei.model.resumeSettings
@@ -45,7 +47,6 @@ import dev.hsbrysk.denrei.model.str
 import dev.hsbrysk.denrei.model.strings
 import dev.hsbrysk.denrei.model.text
 import dev.hsbrysk.denrei.model.userText
-import dev.hsbrysk.denrei.model.modelLabel
 import java.io.File
 import kotlin.math.abs
 import kotlinx.coroutines.CoroutineStart
@@ -57,6 +58,7 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -441,6 +443,7 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
     /** What is done in New Session. When its past conversations load is up to its screen, and so a step here. */
     private fun take(step: String, o: JsonObject) {
         if (step == "form_open") {
+            if (form != null) return
             listing = null
             form = host.newSession(preferences)
             return
@@ -621,6 +624,22 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
         }
         items(host.launching.notices.map { of("id" to it.id, "level" to it.level, "text" to it.text, "launch" to it.launch) })
             ?.let { out["notices"] = it }
+        // What End Sessions lists, and what it asks of all of them, and of the first.
+        val ends = host.ends
+        // How titles are sorted is up to the phone.
+        val each = ends.sortedBy { buildJsonObject(it.op.fields).toString().substringAfter(':') }
+        items(
+            each.map {
+                of(
+                    "sends" to buildJsonObject(it.op.fields), "title" to it.title, "detail" to it.detail, "asks" to it.asks, "stays" to it.ending.isOn("stays_at_mac"),
+                    "queued" to it.ending.isOn("queued"), "scheduled" to it.ending.isOn("scheduled"),
+                )
+            },
+        )?.let { out["ends"] = it }
+        if (ends.isNotEmpty()) {
+            out["ends_say"] = JsonPrimitive(endMessage(ends))
+            out["ends_first_says"] = JsonPrimitive(endMessage(each.take(1)))
+        }
         for ((id, session) in host.sessions.toSortedMap()) session(session).forEach { (key, value) -> out["$id $key"] = value }
         return out
     }

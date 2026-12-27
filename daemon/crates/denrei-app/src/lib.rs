@@ -11,6 +11,7 @@
 //! What depends on nothing but what is asked needs no [`Host`]: [`ask`].
 
 mod commands;
+mod ends;
 mod event;
 mod form;
 mod images;
@@ -30,6 +31,7 @@ use std::collections::{BTreeMap, HashMap};
 use serde::{Deserialize, Serialize};
 use serde_json::{Error, Value};
 
+use ends::End;
 use event::{AsSent, Body, Event, PromptCommand, Summary};
 use form::{Form, FormCall, FormChanges, Going};
 use images::{ImageChanges, Images, Uploaded};
@@ -193,8 +195,8 @@ enum Do {
 
 /// What changed in one session.
 #[derive(Serialize)]
-struct Changed<'a> {
-    s: &'a str,
+struct Changed {
+    s: String,
     /// The fields of its [`View`] that are others now.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     set: BTreeMap<&'static str, Value>,
@@ -211,7 +213,10 @@ struct Answer<'a> {
     launches: Option<LaunchChanges>,
     #[serde(skip_serializing_if = "Option::is_none")]
     form: Option<FormChanges>,
-    changes: Vec<Changed<'a>>,
+    /// What End Sessions lists, when it is another than before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ends: Option<&'a [End]>,
+    changes: Vec<Changed>,
 }
 
 struct Shown {
@@ -240,6 +245,8 @@ pub struct Host {
     replaying: bool,
     /// The titles of past conversations, by the id of the session each would be.
     titles: HashMap<String, String>,
+    /// What End Sessions lists, as the app has it.
+    ends: Vec<End>,
 }
 
 /// A question whose answer depends on nothing but what is in it.
@@ -254,6 +261,8 @@ enum Question {
     History(Object),
     /// What a list says of a conversation something at the Mac has.
     AtMac(Object),
+    /// What ending several sessions does.
+    EndsSay(ends::Chosen),
 }
 
 /// Answers one [`Question`]. Fails for one it can't read.
@@ -263,6 +272,7 @@ pub fn ask(question: &[u8]) -> Result<Vec<u8>, Error> {
         Question::Settings(ask) => serde_json::to_vec(&settings::ask(*ask)?),
         Question::History(data) => serde_json::to_vec(&past::Page::of(&data)),
         Question::AtMac(mac) => serde_json::to_vec(&past::label(Some(&mac))),
+        Question::EndsSay(chosen) => serde_json::to_vec(&ends::says(&chosen)),
     }
 }
 
@@ -305,11 +315,20 @@ impl Host {
             .iter_mut()
             .filter(|(_, shown)| shown.touched)
             .map(|(s, shown)| shown.changed(s, known, mac))
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut ends = None;
+        if launches.is_some() || !changes.is_empty() {
+            let now = ends::ends(self);
+            if now != self.ends {
+                self.ends = now;
+                ends = Some(&*self.ends);
+            }
+        }
         serde_json::to_vec(&Answer {
             answer,
             launches,
             form,
+            ends,
             changes,
         })
     }
@@ -569,19 +588,14 @@ impl Host {
 }
 
 impl Shown {
-    fn changed<'a>(
-        &mut self,
-        s: &'a str,
-        launches: &Launches,
-        mac: &Mac,
-    ) -> Result<Changed<'a>, Error> {
+    fn changed(&mut self, s: &str, launches: &Launches, mac: &Mac) -> Result<Changed, Error> {
         self.touched = false;
         let may = may::may(s, &self.session, launches, mac);
-        let view = self.session.view(launches.of(s), may);
+        let view = self.session.view(may);
         let set = view.since(&self.view)?;
         self.view = view;
         Ok(Changed {
-            s,
+            s: s.to_owned(),
             set,
             rows: self.session.rows.take_changes(),
             images: std::mem::take(&mut self.session.images).into_changes(),

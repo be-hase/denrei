@@ -37,7 +37,7 @@ struct Unchosen {
 
 impl Mac {
     /// It said what it takes for `agent`, and doesn't resume its conversations.
-    fn cannot_resume(&self, agent: &str) -> bool {
+    pub fn cannot_resume(&self, agent: &str) -> bool {
         self.catalogs.contains_key(agent) && !self.resumes(agent)
     }
 
@@ -118,7 +118,7 @@ pub(crate) struct May {
     /// The id of the agent's conversation, which `resume` takes.
     conversation: Option<String>,
     /// Something at the Mac has it: the Mac queues instructions meanwhile.
-    open_at_mac: bool,
+    pub open_at_mac: bool,
     /// Another Codex at the Mac has its thread: this device can go on in a copy.
     pub copy: bool,
     /// Its Codex thread is archived: nothing goes on in it until it is taken out.
@@ -127,13 +127,15 @@ pub(crate) struct May {
     maybe_open_at_mac: bool,
 
     /// It is launched and still runs.
-    end: bool,
+    pub end: bool,
+    /// The launch that ends then. None when this device doesn't know it: the session is ended.
+    pub launch: Option<String>,
     /// What its launch started couldn't be stopped, and no stop since was told.
-    stop_failed: bool,
+    pub stop_failed: bool,
     /// Ending it stops nothing at the Mac: something else there has the conversation.
-    stays_at_mac: bool,
+    pub stays_at_mac: bool,
     /// Ending it stops or loses something, or it goes on at the Mac: it asks first.
-    end_asks: bool,
+    pub end_asks: bool,
     /// What that says, each on a line.
     end_says: Vec<Text>,
     /// It is attached at the Mac (denrei for Mac 0.1.4 and older): a device disconnects it instead.
@@ -314,6 +316,10 @@ pub(crate) fn may(id: &str, session: &Session, launches: &Launches, mac: &Mac) -
         archived: s.archived() && live,
         maybe_open_at_mac,
         end,
+        launch: s
+            .launch_id()
+            .or_else(|| launches.to_end(id))
+            .map(str::to_owned),
         stop_failed,
         stays_at_mac,
         end_asks: s.queue() > 0

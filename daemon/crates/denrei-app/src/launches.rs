@@ -381,6 +381,15 @@ pub(crate) enum HostDo {
     ChangeSeen {},
 }
 
+/// A launch that starts or runs.
+pub(crate) struct Running<'a> {
+    pub id: &'a str,
+    pub agent: &'a str,
+    pub path: &'a str,
+    pub session: Option<&'a str>,
+    pub starting: bool,
+}
+
 /// What changed of the launches.
 #[derive(Serialize)]
 pub(crate) struct LaunchChanges {
@@ -494,6 +503,29 @@ impl Launches {
             (l.active(), ended, &l.id)
         });
         latest.map(|l| l.id.as_str())
+    }
+
+    /// ...if it can still be ended.
+    pub fn to_end(&self, id: &str) -> Option<&str> {
+        let of = self
+            .all
+            .values()
+            .filter(|l| l.session.as_deref() == Some(id));
+        let ends = of.filter(|l| l.active() || self.stop_failed(&l.id));
+        ends.max_by_key(|l| (l.active(), &l.id))
+            .map(|l| l.id.as_str())
+    }
+
+    /// Those that start or run.
+    pub fn running(&self) -> impl Iterator<Item = Running<'_>> {
+        let running = self.all.values().filter(|l| l.active());
+        running.map(|l| Running {
+            id: &l.id,
+            agent: &l.agent,
+            path: &l.path,
+            session: l.session.as_deref(),
+            starting: l.state == STARTING,
+        })
     }
 
     pub fn stop_failed(&self, id: &str) -> bool {

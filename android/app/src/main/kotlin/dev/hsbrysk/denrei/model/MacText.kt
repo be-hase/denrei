@@ -2,6 +2,7 @@ package dev.hsbrysk.denrei.model
 
 import dev.hsbrysk.denrei.core.SessionCore
 import dev.hsbrysk.denrei.tr
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -29,5 +30,8 @@ data class MacText(val english: String, val detail: JsonObject? = null) {
 }
 
 /** A text the core gives: as it is, or one of the app's own by its key, with what fills it. */
-fun JsonElement?.said(): String =
-    if (this is JsonObject) tr(str("key").orEmpty(), *list("with").orEmpty().map<_, Any> { it.number ?: it.said() }.toTypedArray()) else text.orEmpty()
+fun JsonElement?.said(): String = when (this) {
+    is JsonObject -> tr(str("key").orEmpty(), *list("with").orEmpty().map<_, Any> { it.number ?: it.said() }.toTypedArray())
+    is JsonArray -> joinToString(" · ") { it.said() }
+    else -> text.orEmpty()
+}

@@ -18,6 +18,8 @@ data class May(
 
     /** It is launched and still runs. */
     val end: Boolean = false,
+    /** The launch that ends then. Null when this device doesn't know it: the session is ended. */
+    val launch: String? = null,
     /** What its launch started couldn't be stopped, and no stop since was told. */
     val stopFailed: Boolean = false,
     /** Ending it stops nothing at the Mac: something else there has the conversation. */
@@ -70,6 +72,7 @@ data class May(
                 archived = o.isOn("archived"),
                 maybeOpenAtMac = o.isOn("maybe_open_at_mac"),
                 end = o.isOn("end"),
+                launch = o.str("launch"),
                 stopFailed = o.isOn("stop_failed"),
                 staysAtMac = o.isOn("stays_at_mac"),
                 endAsks = o.isOn("end_asks"),

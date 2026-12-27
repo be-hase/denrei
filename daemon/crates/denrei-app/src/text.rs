@@ -16,6 +16,8 @@ pub enum Text {
     Plain(String),
     /// A text of the apps' own. `%@` in its key stands for a text, `%lld` for a number.
     Known(&'static str, Vec<Hole>),
+    /// Several, with a dot between each two.
+    Joined(Vec<Text>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,11 +66,12 @@ impl From<i32> for Hole {
     }
 }
 
-/// A plain text as itself, one of the apps' own as `{"key", "with"}`.
+/// A plain text as itself, one of the apps' own as `{"key", "with"}`, several as an array.
 impl Serialize for Text {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         match self {
             Text::Plain(text) => s.serialize_str(text),
+            Text::Joined(texts) => texts.serialize(s),
             Text::Known(key, holes) => {
                 let mut map = s.serialize_map(None)?;
                 map.serialize_entry("key", key)?;
@@ -95,6 +98,13 @@ impl fmt::Display for Text {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (key, holes) = match self {
             Text::Plain(text) => return f.write_str(text),
+            Text::Joined(texts) => {
+                for (i, text) in texts.iter().enumerate() {
+                    f.write_str(if i == 0 { "" } else { " · " })?;
+                    text.fmt(f)?;
+                }
+                return Ok(());
+            }
             Text::Known(key, holes) => (key, holes),
         };
         let mut holes = holes.iter();

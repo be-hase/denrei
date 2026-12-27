@@ -152,7 +152,7 @@ fun SessionsScreen(host: HostConnection, screens: Screens) {
             Box {
                 IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, tr("More")) }
                 DropdownMenu(menu, { menu = false }) {
-                    if (endItems(host).isNotEmpty()) {
+                    if (host.ends.isNotEmpty()) {
                         MenuItem(tr("End Sessions…"), Icons.Default.Cancel) {
                             menu = false
                             endingSeveral = true
