@@ -93,6 +93,10 @@ class SessionModel(summary: SessionSummary, val host: HostConnection) {
         private set
     private val rows = mutableStateListOf<TimelineItem>()
     val items: List<TimelineItem> get() = rows
+    private var laid by mutableStateOf(listOf<Laid>())
+
+    /** How [items] are laid out. */
+    val entries: List<TimelineEntry> by derivedStateOf { Laid.entries(laid, rows.toList()) }
 
     /** The latest final reply that came live: read aloud when that is on. */
     var latestReply by mutableStateOf<Pair<String, String>?>(null)
@@ -350,6 +354,11 @@ class SessionModel(summary: SessionSummary, val host: HostConnection) {
             }
         }
 
+    /** [ids]: the tool calls whose details show, and the folds that are open. The calls don't fold away from under the reader. */
+    fun opens(ids: Set<String>) {
+        did("opens", "ids" to ids.toList())
+    }
+
     /** What the Mac answered to new settings: said here only when no notice of the Mac's says it. */
     fun settingsAnswered(message: MacText?) {
         if (message != null && message.code !in setOf("claude_settings_taken", "claude_settings_later", "next_turn")) {
@@ -363,6 +372,15 @@ class SessionModel(summary: SessionSummary, val host: HostConnection) {
     internal fun take(change: JsonObject) {
         change.obj("set")?.forEach { (field, value) -> set(field, value) }
         change.objects("rows").forEach(::row)
+        change.objects("layout").takeIf { it.isNotEmpty() }?.let { splices ->
+            val now = laid.toMutableList()
+            for (splice in splices) {
+                val at = splice.int("at") ?: 0
+                now.subList(at, at + (splice.int("gone") ?: 0)).clear()
+                now.addAll(at, splice.list("then").orEmpty().map(Laid::of))
+            }
+            laid = now
+        }
         change.obj("images")?.let { said ->
             images.clear(ImageDraft.Uploaded(emptyList(), said.strings("clear").toSet()))
             if (said.isOn("forget")) images.forgetUploads()

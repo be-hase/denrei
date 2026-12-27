@@ -23,6 +23,7 @@ A step with `do` is something the user, or the app for them, does in session `s`
 | `commands`, `commands_failed`, `settings_answered`, `conversation_title` | Answers of the Mac to what the app asked (`commands` with `on`: it is too old to list them) |
 | `side_…` | The side chat: its sheet shown (`on`) or not, a question asked `as` a name, and so on |
 | `settings_open`, `settings_pick`, `settings_close` | The model and effort of `s`: opened, `model`, `effort` or `mode` picked, and closed |
+| `opens` | What is open in the timeline of `s`: `ids` of tool calls and folds |
 | `launch_taken`, `failure_seen`, `dismiss` | The Mac took a launch (`on`: one sent again), its failure was seen, a notice dismissed |
 
 Some steps ask the Mac something, as the app does. What came of it is `answer` and the name in `as`: what the app has then, `done`, or what the user is told when it `failed`.

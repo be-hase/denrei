@@ -244,32 +244,20 @@ sealed interface Activity {
     }
 }
 
-/**
- * Tool calls folded into one line. [run]: finished ones next to each other, rather than a turn's.
- * Their line isn't the one the turn gets at its end, which starts closed.
- */
-data class Fold(val items: List<TimelineItem>, val run: Boolean = false) {
-    val id = if (run) runId(items.first()) else "fold-" + items.first().id
-    private val calls = items.mapNotNull { it.kind as? TimelineItem.Tool }
-    val tools = calls.size
-    val denied = calls.count { it.denied }
-    val failed = calls.count { !it.denied && it.ok == false }
-    val files = calls.filter { it.diff != null }.map { it.about }.toSet().size
-    val added = calls.sumOf { it.changed?.first ?: 0 }
-    val removed = calls.sumOf { it.changed?.second ?: 0 }
+/** Tool calls folded into one line, as the core says it. [items] has their rows, and [entries] what shows when it is open. */
+data class Fold(
+    val id: String,
+    val items: List<TimelineItem>,
+    val entries: List<TimelineEntry>,
+    val tools: Int,
+    val files: Int,
+    val added: Int,
+    val removed: Int,
+    val failed: Int,
+    val denied: Int,
+)
 
-    companion object {
-        /** The id of the fold of calls next to each other that starts with [first]. */
-        fun runId(first: TimelineItem) = "run-" + first.id
-    }
-}
-
-/**
- * How a session's timeline is laid out (docs/spec/07-ios-app.md#session): tool calls next to each
- * other share one box, the same notice said again shows once with a count, and the tool calls of a
- * turn that ended with a reply fold into one line, and so do those next to each other in a turn that runs,
- * but for the one that runs now.
- */
+/** How a session's timeline is laid out (docs/spec/07-ios-app.md#session). */
 sealed interface TimelineEntry {
     val id: String
 
@@ -290,63 +278,7 @@ sealed interface TimelineEntry {
     }
 
     companion object {
-        /** Fewer tool calls aren't folded. */
-        private const val FOLD_FROM = 3
-
-        /**
-         * [running]: the last turn hasn't ended, so the text between its tool calls stays in view.
-         * [open]: the tool calls whose details show, which don't fold away from under the reader
-         * while the turn runs; and the folds that are open, where they show anyway.
-         */
-        fun layout(items: List<TimelineItem>, running: Boolean, open: Set<String> = emptySet()): List<TimelineEntry> {
-            // A turn starts at each instruction.
-            val starts = items.indices.filter { it == 0 || items[it].kind is TimelineItem.User }
-            return starts.flatMapIndexed { n, from ->
-                val turn = items.subList(from, starts.getOrElse(n + 1) { items.size })
-                val span = if (running && n == starts.lastIndex) null else foldable(turn)
-                if (span == null) {
-                    group(turn).flatMap { foldRun(it, open) }
-                } else {
-                    group(turn.subList(0, span.first)) +
-                        Folded(Fold(turn.subList(span.first, span.last + 1).toList())) +
-                        group(turn.subList(span.last + 1, turn.size))
-                }
-            }
-        }
-
-        /**
-         * Tool calls next to each other, with the finished ones in one line when there are enough.
-         * From the first that still runs or is open, they stay as rows.
-         */
-        private fun foldRun(entry: TimelineEntry, open: Set<String>): List<TimelineEntry> {
-            if (entry !is Tools) return listOf(entry)
-            val shown = Fold.runId(entry.items.first()) in open
-            val done = entry.items.takeWhile { !(it.kind as TimelineItem.Tool).running && (shown || it.id !in open) }
-            if (done.size < FOLD_FROM) return listOf(entry)
-            val rest = entry.items.drop(done.size)
-            return listOf(Folded(Fold(done, true))) + if (rest.isEmpty()) emptyList() else listOf(Tools(rest))
-        }
-
-        /**
-         * From a turn's first tool call to its last, when nothing between has to stay in view. One
-         * with no final reply after them, as when it was stopped, stays as it was while it ran.
-         */
-        private fun foldable(turn: List<TimelineItem>): IntRange? {
-            if (turn.count { it.kind is TimelineItem.Tool } < FOLD_FROM) return null
-            val span = turn.indexOfFirst { it.kind is TimelineItem.Tool }..turn.indexOfLast { it.kind is TimelineItem.Tool }
-            if (turn.drop(span.last).none { (it.kind as? TimelineItem.Assistant)?.final == true }) return null
-            return span.takeIf {
-                it.all { i ->
-                    when (val kind = turn[i].kind) {
-                        is TimelineItem.Tool -> true
-                        is TimelineItem.Assistant -> !kind.final
-                        is TimelineItem.Notice -> kind.level == Level.INFO
-                        else -> false
-                    }
-                }
-            }
-        }
-
+        /** The entries for a subagent's log, where nothing folds. */
         fun group(items: List<TimelineItem>): List<TimelineEntry> {
             val out = mutableListOf<TimelineEntry>()
             for (item in items) {
@@ -361,6 +293,40 @@ sealed interface TimelineEntry {
                 }
             }
             return out
+        }
+    }
+}
+
+/** An entry as the core says it: how many of the rows it takes, one entry after the other, and what they show. */
+class Laid private constructor(private val what: String, private val rows: Int, private val fold: JsonObject?, private val holds: List<Laid>) {
+    private fun over(items: List<TimelineItem>): TimelineEntry = when (what) {
+        "notice" -> TimelineEntry.Notice(items.first(), rows)
+        "tools" -> TimelineEntry.Tools(items)
+        "fold" -> TimelineEntry.Folded(
+            Fold(
+                fold?.str("id").orEmpty(), items, entries(holds, items), count("tools"), count("files"), count("added"), count("removed"),
+                count("failed"), count("denied"),
+            ),
+        )
+        else -> TimelineEntry.Item(items.first())
+    }
+
+    private fun count(what: String) = fold?.int(what) ?: 0
+
+    companion object {
+        fun of(said: JsonElement): Laid {
+            val (what, value) = (said as? JsonObject)?.entries?.firstOrNull() ?: return Laid("row", 1, null, emptyList())
+            val fold = value as? JsonObject ?: return Laid(what, value.number?.toInt() ?: 1, null, emptyList())
+            val holds = fold.list("holds").orEmpty().map(::of)
+            return Laid(what, holds.sumOf { it.rows }, fold, holds)
+        }
+
+        /** What [laid] shows of [items]. */
+        fun entries(laid: List<Laid>, items: List<TimelineItem>): List<TimelineEntry> {
+            var at = 0
+            return laid.map { entry ->
+                entry.over(items.subList(at, at + entry.rows)).also { at += entry.rows }
+            }
         }
     }
 }

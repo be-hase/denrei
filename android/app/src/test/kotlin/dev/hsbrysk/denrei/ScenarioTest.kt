@@ -379,6 +379,7 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
             }
             "settings_pick" -> settings = settings?.let { it.first to picked(o, it.second) }
             "settings_close" -> settings = null
+            "opens" -> session().opens(o.strings("ids").toSet())
             "side_send" -> host.ask(need("text"), session())
             "side_stop" -> session().let { session ->
                 ask(need("as")) {
@@ -778,7 +779,7 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
             "side_draft" to m.side.draft.ifEmpty { null },
             "side_clearing" to m.side.clearing?.let(::said),
             "rows" to items(m.items.map { row(it, m) }),
-            "layout" to texts(TimelineEntry.layout(m.items, m.turnRuns).map(::entry)),
+            "layout" to texts(m.entries.map(::entry)),
         ).let { JsonObject(it + (tasks[m.id]?.let { t -> background(t, m) } ?: emptyMap())) }
     }
 

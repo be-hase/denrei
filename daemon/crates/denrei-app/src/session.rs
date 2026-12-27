@@ -1448,7 +1448,7 @@ pub(crate) fn home(cwd: &str) -> String {
 }
 
 /// What a call is about: the Mac's summary, without the tool's name it starts with.
-fn about<'a>(name: &str, summary: &'a str) -> &'a str {
+pub(crate) fn about<'a>(name: &str, summary: &'a str) -> &'a str {
     let Some(rest) = summary.strip_prefix(name) else {
         return summary;
     };

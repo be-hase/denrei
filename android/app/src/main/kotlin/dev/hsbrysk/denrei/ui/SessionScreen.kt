@@ -54,6 +54,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -481,9 +482,9 @@ private fun Timeline(ui: SessionUi, composer: ComposerState, tools: OpenTools, m
     val (host, session) = ui.host to ui.session
     val cwd = session.summary.cwd
     var folds by rememberSaveable { mutableStateOf(listOf<String>()) }
-    val entries by remember(session) {
-        derivedStateOf { TimelineEntry.layout(session.items, session.turnRuns, tools.rows + folds).distinctBy { it.id }.asReversed() }
-    }
+    // Not as the screen is composed: what changes then is lost if that is given up.
+    LaunchedEffect(session) { snapshotFlow { tools.rows + folds }.collect(session::opens) }
+    val entries by remember(session) { derivedStateOf { session.entries.distinctBy { it.id }.asReversed() } }
     // Only the latest instruction says it was delivered.
     val latest by remember(session) {
         derivedStateOf { if (session.pending.isEmpty()) session.items.lastOrNull { (it.kind as? TimelineItem.User)?.fromDevice == true }?.id else null }

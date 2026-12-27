@@ -78,6 +78,8 @@ final class ScenarioRun {
     private var form: NewSessionForm?
     private var opened: String?
     private var resume: ResumeForm?
+    /// The tool calls whose details show, and the folds that are open, by their session.
+    private var open: [String: Set<String>] = [:]
     private var looks: [Task<Void, Never>] = []
     /// The list its screen last loaded.
     private var listing: (form: NewSessionForm, generation: Int)?
@@ -367,6 +369,9 @@ final class ScenarioRun {
                                              modes: host.permissionModes[model.summary.agent]))
         case "settings_pick": if settings != nil { pick(Fields(o: o), in: &settings!.draft) }
         case "settings_close": settings = nil
+        case "opens":
+            guard case .array(let ids)? = o["ids"] else { throw Failed(description: "no ids in \(o)") }
+            open[try session().id] = Set(ids.compactMap { if case .string(let id) = $0 { id } else { nil } })
         case "side_send":
             let model = try session(), text = try need("text")
             asks = true
@@ -843,7 +848,7 @@ final class ScenarioRun {
         o["side_draft"] = m.side.draft.isEmpty ? nil : .string(m.side.draft)
         o["side_clearing"] = text(m.side.clearing.map(said))
         o["rows"] = list(m.items.map { row($0, m) })
-        o["layout"] = list(TimelineEntry.layout(m.items, running: m.turnRuns).map(entry))
+        o["layout"] = list(TimelineEntry.layout(m.items, running: m.turnRuns, open: open[m.id] ?? []).map(entry))
         return o.compactMapValues { $0 }
     }
 

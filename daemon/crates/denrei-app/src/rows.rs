@@ -1,7 +1,7 @@
 //! The rows of a session's timeline. What a row shows goes to the app once, as the row is made;
 //! what is kept here is what the rules need of it.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use serde::Serialize;
@@ -9,6 +9,8 @@ use serde_json::Value;
 
 use crate::event::{PromptCommand, Raw};
 use crate::json::Object;
+use crate::layout::{Edit, Layout, Splice, Touched};
+use crate::session::about;
 use crate::text::Text;
 
 /// The timeline keeps the latest rows; older ones are on the Mac.
@@ -168,15 +170,15 @@ pub(crate) enum Change {
 }
 
 /// What is kept of a row.
-struct Kept {
-    id: String,
+pub(crate) struct Kept {
+    pub id: String,
     at: i64,
     command_id: Option<String>,
     fate: Fate,
-    kind: KeptKind,
+    pub kind: KeptKind,
 }
 
-enum KeptKind {
+pub(crate) enum KeptKind {
     User,
     Assistant {
         last: bool,
@@ -188,11 +190,28 @@ enum KeptKind {
         name: Text,
         ok: Option<bool>,
         untold: bool,
+        denied: bool,
+        /// When it has a diff.
+        edit: Option<Edit>,
     },
     Notice {
         text: Text,
+        level: String,
     },
     Output,
+}
+
+impl KeptKind {
+    pub fn runs(&self) -> bool {
+        matches!(
+            self,
+            Self::Tool {
+                ok: None,
+                untold: false,
+                ..
+            }
+        )
+    }
 }
 
 fn hash(text: &str) -> u64 {
@@ -205,11 +224,25 @@ fn hash(text: &str) -> u64 {
 pub(crate) struct Rows {
     kept: VecDeque<Kept>,
     changes: Vec<Change>,
+    touched: Touched,
+    layout: Layout,
 }
 
 impl Rows {
     pub fn take_changes(&mut self) -> Vec<Change> {
         std::mem::take(&mut self.changes)
+    }
+
+    /// What of the layout is another, with the rows as they are now. `running`: the last turn
+    /// hasn't ended.
+    pub fn lay(&mut self, running: bool) -> Vec<Splice> {
+        let touched = std::mem::take(&mut self.touched);
+        self.layout.lay(&self.kept, touched, running)
+    }
+
+    /// The tool calls whose details show, and the folds that are open.
+    pub fn opens(&mut self, open: HashSet<String>) {
+        self.layout.opens(open);
     }
 
     /// Nothing was said yet, as far as these tell.
@@ -243,19 +276,32 @@ impl Rows {
                     name: t.name.clone(),
                     ok: t.end.ok,
                     untold: t.end.untold,
+                    denied: t.end.denied,
+                    edit: t.diff.as_deref().map(|diff| {
+                        let about = match &t.name {
+                            Text::Plain(name) => about(name, &t.summary),
+                            _ => &t.summary,
+                        };
+                        Edit::new(about, diff)
+                    }),
                 },
-                Kind::Notice { text, .. } => KeptKind::Notice { text: text.clone() },
+                Kind::Notice { text, level, .. } => KeptKind::Notice {
+                    text: text.clone(),
+                    level: level.clone(),
+                },
                 Kind::Output { .. } => KeptKind::Output,
             },
         }
     }
 
     pub fn add(&mut self, row: Row) {
+        self.touched.at(self.kept.len());
         self.kept.push_back(Self::keep(&row));
         self.changes.push(Change::Add(row));
         if self.kept.len() > MOST {
             let over = self.kept.len() - MOST;
             self.kept.drain(..over);
+            self.touched.drop(over);
             self.changes.push(Change::Drop(over));
         }
     }
@@ -263,6 +309,7 @@ impl Rows {
     pub fn clear(&mut self) {
         let all = self.kept.len();
         self.kept.clear();
+        self.touched.drop(all);
         self.changes.push(Change::Drop(all));
     }
 
@@ -271,6 +318,7 @@ impl Rows {
         for i in (0..self.kept.len()).rev() {
             if goes(&self.kept[i].id) {
                 self.kept.remove(i);
+                self.touched.at(i);
                 self.changes.push(Change::Remove(i));
             }
         }
@@ -316,6 +364,7 @@ impl Rows {
     pub fn set(&mut self, i: usize, kind: Kind) {
         let row = Row::new(self.kept[i].id.clone(), self.kept[i].at, kind);
         self.kept[i] = Self::keep(&row);
+        self.touched.at(i);
         self.changes.push(Change::Set(i, row));
     }
 
@@ -336,9 +385,13 @@ impl Rows {
     }
 
     pub fn end_tool(&mut self, i: usize, end: ToolEnd) {
-        if let KeptKind::Tool { ok, untold, .. } = &mut self.kept[i].kind {
-            (*ok, *untold) = (end.ok, end.untold);
+        if let KeptKind::Tool {
+            ok, untold, denied, ..
+        } = &mut self.kept[i].kind
+        {
+            (*ok, *untold, *denied) = (end.ok, end.untold, end.denied);
         }
+        self.touched.at(i);
         self.changes.push(Change::Tool(i, end));
     }
 
@@ -351,12 +404,13 @@ impl Rows {
     /// The last row is a notice that says `text`: takes it away.
     pub fn unsay(&mut self, said: &Text) {
         if let Some(Kept {
-            kind: KeptKind::Notice { text },
+            kind: KeptKind::Notice { text, .. },
             ..
         }) = self.kept.back()
             && text == said
         {
             self.kept.pop_back();
+            self.touched.at(self.kept.len());
             self.changes.push(Change::Remove(self.kept.len()));
         }
     }

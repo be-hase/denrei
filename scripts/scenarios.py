@@ -344,6 +344,11 @@ class Random:
     def done(self, here):
         s = self.r.choice(here)
         mine = [a for a, its in self.sent.items() if its == s]
+        if self.maybe(0.08):
+            # Rows have the ids of their events.
+            last = self.seq.get(s, 0)
+            near = [str(n) for n in range(max(1, last - 25), last + 1)]
+            self.do("opens", s=s, ids=[self.pick("", "", "run-", "run-", "fold-") + n for n in self.r.sample(near, min(len(near), self.r.randint(0, 8)))])
         what = self.r.choices(["write", "send", "answer", "cancel", "again", "command", "command_end", "side", "side_end", "title", "launch", "commands"],
                               [7, 10, 8, 5, 4, 3, 3, 4, 3, 1, 1, 2])[0]
         if what == "write":

@@ -1,7 +1,7 @@
 //! The scenarios both apps play (`protocol/scenarios`), played here as an app would: it keeps what
 //! [`Host::call`] says changed, and what it has then is what is expected of a session. Those that
-//! ask the Mac something are left to the apps, and so is what they make of it themselves (how
-//! rows fold, what a menu offers).
+//! ask the Mac something are left to the apps, and so is what they make of it themselves (what a
+//! menu offers).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -13,7 +13,7 @@ use serde_json::{Map, Value, json};
 type Object = Map<String, Value>;
 
 /// The facts of a session that are the core's, by their names in a scenario.
-const FACTS: [&str; 44] = [
+const FACTS: [&str; 45] = [
     "title",
     "directory",
     "status",
@@ -39,6 +39,7 @@ const FACTS: [&str; 44] = [
     "side_unread",
     "side_clearing",
     "rows",
+    "layout",
     "open_at_mac",
     "archived",
     "endable",
@@ -137,13 +138,15 @@ fn unnamed(expected: &Value) -> Value {
             .map(|(key, value)| (key.clone(), unnamed(value)))
             .collect(),
         Value::String(text) => {
-            let start = text.find("{{").filter(|i| {
-                let name = &text[i + 2..];
+            let mut said = text.clone();
+            while let Some(start) = said.find("{{").filter(|i| {
+                let name = &said[i + 2..];
                 name.starts_with(|c: char| c.is_ascii_digit())
-            });
-            start
-                .map_or(text.clone(), |i| text[..i].to_owned() + "made")
-                .into()
+            }) {
+                let end = start + said[start..].find("}}").unwrap() + 2;
+                said.replace_range(start..end, "made");
+            }
+            said.into()
         }
         other => other.clone(),
     }
@@ -167,19 +170,24 @@ fn plain(value: Value) -> Value {
     }
 }
 
-/// An id made here that no step names.
+/// The text without the ids made here that no step names, if it has any.
 fn made(text: &str) -> Option<String> {
-    let at = text.len().checked_sub(36)?;
-    let id = text.get(at..)?;
+    let mut said = text.to_owned();
+    while let Some(at) = (0..said.len()).find(|&at| said.get(at..at + 36).is_some_and(is_id)) {
+        said.replace_range(at..at + 36, "made");
+    }
+    (said != text).then_some(said)
+}
+
+fn is_id(text: &str) -> bool {
     let dashes = [8, 13, 18, 23];
-    let is = id.char_indices().all(|(i, c)| {
+    text.char_indices().all(|(i, c)| {
         if dashes.contains(&i) {
             c == '-'
         } else {
             c.is_ascii_hexdigit()
         }
-    });
-    is.then(|| text[..at].to_owned() + "made")
+    })
 }
 
 fn now() -> i64 {
@@ -191,6 +199,7 @@ fn now() -> i64 {
 struct Shown {
     fields: Object,
     rows: Vec<Object>,
+    layout: Vec<Value>,
 }
 
 /// The least of an app.
@@ -224,6 +233,11 @@ impl App {
             }
             for change in change["rows"].as_array().into_iter().flatten() {
                 shown.change(change.as_object().unwrap());
+            }
+            for splice in change["layout"].as_array().into_iter().flatten() {
+                let [at, gone] = ["at", "gone"].map(|key| splice[key].as_u64().unwrap() as usize);
+                let then = splice["then"].as_array().unwrap().iter().cloned();
+                shown.layout.splice(at..at + gone, then);
             }
         }
         answer["answer"].take()
@@ -351,6 +365,7 @@ impl App {
                     json!({"text": english(&text), "level": "info"}),
                 )
             }
+            "opens" => self.act(s, "opens", json!({"ids": step["ids"]})),
             "side_shown" => self.act(s, "side_shown", json!({"on": on})),
             "side_unread" => self.act(s, "side_unread", json!({})),
             "side_ask" => {
@@ -566,6 +581,7 @@ impl App {
             "seq" => field("last_seq").as_i64().unwrap_or(0).into(),
             "side" => objects("side").iter().map(exchange).collect(),
             "rows" => shown.rows.iter().map(row).collect(),
+            "layout" => shown.laid_out(),
             _ => field(fact),
         };
         let mut said = value.to_string();
@@ -580,6 +596,44 @@ impl App {
 }
 
 impl Shown {
+    fn laid_out(&self) -> Value {
+        let mut ids = self.rows.iter().map(|row| row["id"].as_str().unwrap());
+        let taken = |entry: &Value| match entry {
+            Value::String(_) => 1,
+            entry => entry["notice"]
+                .as_u64()
+                .or(entry["tools"].as_u64())
+                .unwrap(),
+        };
+        let entries = self.layout.iter().map(|entry| {
+            let fold = &entry["fold"];
+            let holds = fold["holds"].as_array();
+            let rows = holds.map_or_else(|| taken(entry), |holds| holds.iter().map(taken).sum());
+            let ids: Vec<_> = ids.by_ref().take(rows as usize).collect();
+            let said = if holds.is_some() {
+                format!(
+                    "fold {}: {}, {} tools, {} files +{} -{}, {} failed, {} denied",
+                    fold["id"].as_str().unwrap(),
+                    ids.join(","),
+                    fold["tools"],
+                    fold["files"],
+                    fold["added"],
+                    fold["removed"],
+                    fold["failed"],
+                    fold["denied"]
+                )
+            } else if entry["notice"].is_u64() {
+                format!("notice {} x{rows}", ids[0])
+            } else if entry["tools"].is_u64() {
+                format!("tools {}", ids.join(","))
+            } else {
+                format!("row {}", ids[0])
+            };
+            Value::from(said)
+        });
+        entries.collect()
+    }
+
     fn change(&mut self, change: &Object) {
         let (what, value) = change.iter().next().unwrap();
         let at = || value[0].as_u64().unwrap() as usize;

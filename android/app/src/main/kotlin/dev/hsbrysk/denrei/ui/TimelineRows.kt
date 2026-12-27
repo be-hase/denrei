@@ -359,7 +359,7 @@ fun FoldedTools(fold: Fold, cwd: String, host: HostConnection, open: Boolean, on
             }
         }
         if (open) {
-            for (entry in remember(fold) { TimelineEntry.group(fold.items) }) {
+            for (entry in fold.entries) {
                 when (entry) {
                     is TimelineEntry.Tools -> ToolGroup(entry.items, cwd, host)
                     is TimelineEntry.Notice -> NoticeRow(entry.item.kind as TimelineItem.Notice, entry.times)

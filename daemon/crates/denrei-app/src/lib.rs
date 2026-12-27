@@ -4,9 +4,9 @@
 //!
 //! An app has a [`Host`] for each paired Mac. It hands over what the Mac says and what the user
 //! does, as JSON ([`Host::call`]), and gets back what changed, to be shown: the fields of a session
-//! that are others now, the changes of its rows, the launches, and what the app is to keep for the
-//! next [`Host`] of the same Mac. A text comes as its key in the apps' string catalogs ([`Text`]),
-//! for the app to translate.
+//! that are others now, the changes of its rows and of how they are laid out, the launches, and
+//! what the app is to keep for the next [`Host`] of the same Mac. A text comes as its key in the
+//! apps' string catalogs ([`Text`]), for the app to translate.
 //!
 //! What depends on nothing but what is asked needs no [`Host`]: [`ask`].
 
@@ -17,6 +17,7 @@ mod form;
 mod images;
 mod json;
 mod launches;
+mod layout;
 mod may;
 mod past;
 mod resume;
@@ -27,7 +28,7 @@ mod settings;
 mod side;
 mod text;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Error, Value};
@@ -38,6 +39,7 @@ use form::{Form, FormCall, FormChanges, Going};
 use images::{ImageChanges, Images, Uploaded};
 use json::{Object, Read};
 use launches::{CopySent, HostDo, LaunchChanges, Launches, Request};
+use layout::Splice;
 use may::Mac;
 use resume::{Resume, ResumeCall, ResumeChanges};
 use rows::Change;
@@ -133,6 +135,10 @@ enum Do {
         text: String,
         level: String,
     },
+    /// The tool calls whose details show in the timeline, and the folds that are open there.
+    Opens {
+        ids: HashSet<String>,
+    },
     /// The Mac's slash commands are wanted. `old`: only if there are none, or they are old.
     LoadCommands {
         old: bool,
@@ -206,6 +212,9 @@ struct Changed {
     set: BTreeMap<&'static str, Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     rows: Vec<Change>,
+    /// How the rows are laid out by then.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    layout: Vec<Splice>,
     #[serde(skip_serializing_if = "ImageChanges::is_empty")]
     images: ImageChanges,
 }
@@ -560,6 +569,7 @@ impl Host {
             Do::RunningNotice { name, id } => session.running_notice(&name, &id, now),
             Do::Notice { text, level } => session.local_notice(text, &level, now),
             Do::Listed { .. } | Do::CopyTaken { .. } => {}
+            Do::Opens { ids } => session.rows.opens(ids),
             Do::LoadCommands { old } => return Ok(session.commands.load(old, now).into()),
             Do::CommandsListed { data } => session.commands.listed(&data, now),
             Do::CommandsUnsupported {} => {
@@ -604,10 +614,12 @@ impl Shown {
         let view = self.session.view(may);
         let set = view.since(&self.view)?;
         self.view = view;
+        let running = self.session.turn_runs();
         Ok(Changed {
             s: s.to_owned(),
             set,
             rows: self.session.rows.take_changes(),
+            layout: self.session.rows.lay(running),
             images: std::mem::take(&mut self.session.images).into_changes(),
         })
     }
