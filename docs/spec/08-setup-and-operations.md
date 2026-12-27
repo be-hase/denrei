@@ -420,7 +420,7 @@ The device must be connected (by cable, or on the same network after the first c
 The package DenreiKit links the app's Rust library, `denrei-ios`, as the binary target `DenreiRtc`. It has the internet path (`denrei-rtc`) and what an app makes of the Mac's messages (`denrei-app`) in one, since two Rust static libraries in an app clash. It is an xcframework with a slice for iOS devices, one for the simulator and one for macOS (arm64), which `swift test` and `denrei-swift-dev` use.
 
 - **When to build it.** Before `swift build`, `swift test`, `xcodegen` or `xcodebuild`, and again after `denrei-rtc`, `denrei-app` or `denrei-ios` changes.
-- **Size.** The library is built for size with full LTO, and adds about 2.6 MB to the app's executable as installed: about 1.8 MB for the internet path and 0.8 MB for the app's core, which the extensions don't link (stripped, as an archive build does; a plain `xcodebuild build` keeps the symbols, which about doubles the difference).
+- **Size.** The library is built for size with full LTO, but for the app's core and `serde_json`, which every message of a Mac goes through and which are built for speed. It adds about 2.9 MB to the app's executable as installed: about 1.8 MB for the internet path and 1.1 MB for the app's core, which the extensions don't link (stripped, as an archive build does; a plain `xcodebuild build` keeps the symbols, which about doubles the difference).
 - **Another build.** `DENREI_RTC_XCFRAMEWORK` points DenreiKit at another xcframework, relative to `ios/DenreiKit` (the end-to-end test build below uses it).
 
 ### Build and install the Android app
