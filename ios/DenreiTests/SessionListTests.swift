@@ -214,6 +214,21 @@ struct SessionListTests {
         guard case .sessionEnd(.session("claude:6f1e")) = host.endCommand(session: "claude:6f1e") else { Issue.record("not by session"); return }
     }
 
+    @Test func sessionsToEndInWorktreesAreToldApart() {
+        let item = { (id: String, title: String, path: String) in
+            EndSessionsView.Item(target: .session(id), title: title, agent: .claude, path: path)
+        }
+        let whats = EndSessionsView.whats([
+            item("a", "Fix", "/w/app/.claude/worktrees/calm-red-fox"), item("b", "Fix", "/w/app/.claude/worktrees/shy-blue-owl"),
+            item("c", "Other", "/w/app/.claude/worktrees/old-green-elk"), item("d", "Site", "/w/site"),
+        ])
+        let worktree = "Claude Code · app · " + String(localized: "Worktree")
+        #expect(whats == [
+            .session("a"): worktree + " · calm-red-fox", .session("b"): worktree + " · shy-blue-owl",
+            .session("c"): worktree, .session("d"): "Claude Code · site",
+        ])
+    }
+
     @Test func sessionsToEndAreToldApartByTheirDirectories() throws {
         #expect(EndSessionsView.places(["/Users/me/work/api", "/Users/me/oss/api", "/Users/me/src/shop"]) == [
             "/Users/me/work/api": "work/api", "/Users/me/oss/api": "oss/api", "/Users/me/src/shop": "shop",

@@ -555,7 +555,8 @@ fun ResumeSheet(host: HostConnection, session: SessionModel, launched: (String) 
             if (!host.online) Footnote(tr("Launches are sent only while connected to the Mac."))
             Group {
                 Fact(tr("Agent"), Agent.name(s.agent))
-                Fact(tr("Directory"), shortPath(s.cwd))
+                val (path, worktree) = SessionModel.home(s.cwd)
+                Fact(tr("Directory"), listOfNotNull(shortPath(path), tr("Worktree").takeIf { worktree }).joinToString(" · "))
                 if (session.title != session.directory) Fact(tr("Name"), session.title)
             }
             Footnote(tr("The conversation goes on from where it ended."))
@@ -753,10 +754,10 @@ fun endItems(host: HostConnection): List<EndItem> {
         val note = if (session.stopFailed(host)) "failed" else if (session.openAtMac) "mac" else null
         add("s:${session.id}", host.endCommand(session), session, session.summary.agent, session.summary.cwd, note)
     }
-    val places = places(found.map { it.first.path }.toSet())
+    val whats = whats(found.map { it.first })
     val order = Collator.getInstance(dev.hsbrysk.denrei.Strings.locale)
     return found.map { (item, note) ->
-        val what = Agent.name(item.agent) + " · " + places[item.path]
+        val what = whats.getValue(item.key)
         item.copy(
             detail = when (note) {
                 "starting" -> tr("%@ · starting", what)
@@ -766,6 +767,23 @@ fun endItems(host: HostConnection): List<EndItem> {
             },
         )
     }.sortedWith(compareBy<EndItem, String>(order) { it.title }.thenBy { it.detail })
+}
+
+/**
+ * The agent and the directory of each, by its key. Sessions of one name in worktrees of one
+ * repository are told apart by the worktrees' own names.
+ */
+private fun whats(items: List<EndItem>): Map<String, String> {
+    val places = places(items.map { SessionModel.home(it.path).first }.toSet())
+    return items.associate { item ->
+        val (path, worktree) = SessionModel.home(item.path)
+        val twin = items.any {
+            it.key != item.key && it.title == item.title && it.agent == item.agent &&
+                it.path != item.path && SessionModel.home(it.path).first == path
+        }
+        val name = SessionModel.worktreeName(item.path).takeIf { twin }
+        item.key to listOfNotNull(Agent.name(item.agent), places[path], tr("Worktree").takeIf { worktree }, name).joinToString(" · ")
+    }
 }
 
 /** Each path by its directory's name, with as many of those above it as tell it from the others. */

@@ -859,6 +859,10 @@ class SessionModel(summary: SessionSummary, val host: HostConnection? = null) {
             val below = cwd.substringAfter(CLAUDE_WORKTREES).dropWhile { it != '/' }
             return cwd.substringBefore(CLAUDE_WORKTREES) + below to true
         }
+
+        /** The name Claude Code made up for the worktree [cwd] is in. */
+        fun worktreeName(cwd: String): String? =
+            if (CLAUDE_WORKTREES in cwd) cwd.substringAfter(CLAUDE_WORKTREES).substringBefore('/') else null
         private val stopNotices = setOf("claude_not_resumed", "claude_resume_stopped", "claude_settings_stopped")
 
         private fun <T> MutableMap<String, T>.keep(order: ArrayDeque<String>, key: String, value: T) {

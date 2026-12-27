@@ -1031,10 +1031,10 @@ struct EndSessionsView: View {
                      asks: s.endAsks(in: host)),
                 s.stopFailed(in: host) ? .stopFailed : s.openAtMac ? .openAtMac : nil))
         }
-        let places = places(items.map(\.item.path))
+        let whats = whats(items.map(\.item))
         return items.map { item, note in
             var item = item
-            let what = item.agent.displayName + " · " + (places[item.path] ?? item.path)
+            let what = whats[item.target] ?? item.path
             item.detail = switch note {
             case nil: what
             case .starting: String(localized: "\(what) · starting")
@@ -1050,6 +1050,23 @@ struct EndSessionsView: View {
     }
 
     private enum Note { case starting, stopFailed, openAtMac }
+
+    /// The agent and the directory of each. Sessions of one name in worktrees of one repository are
+    /// told apart by the worktrees' own names.
+    static func whats(_ items: [Item]) -> [Item.Target: String] {
+        let places = places(items.map { SessionModel.home(of: $0.path).path })
+        return items.reduce(into: [:]) { whats, item in
+            let home = SessionModel.home(of: item.path)
+            var parts = [item.agent.displayName, places[home.path] ?? home.path]
+            if home.worktree { parts.append(String(localized: "Worktree")) }
+            let twin = items.contains {
+                $0.target != item.target && $0.title == item.title && $0.agent == item.agent
+                    && $0.path != item.path && SessionModel.home(of: $0.path).path == home.path
+            }
+            if twin, let name = SessionModel.worktreeName(of: item.path) { parts.append(name) }
+            whats[item.target] = parts.joined(separator: " · ")
+        }
+    }
 
     /// How each of `paths` is named in the list: its directory's name, with as many of the
     /// directories above it as tell it from the others.

@@ -32,8 +32,9 @@ struct ResumeSheet: View {
                     LabeledContent("Agent", value: s.agent.displayName)
                     LabeledContent("Directory") {
                         VStack(alignment: .trailing, spacing: 2) {
-                            Text(URL(fileURLWithPath: s.cwd).lastPathComponent)
-                            Text(SessionHeader.short(s.cwd)).font(.caption).foregroundStyle(.secondary)
+                            let home = SessionModel.home(of: s.cwd)
+                            Text(verbatim: session.directory + (home.worktree ? " · " + String(localized: "Worktree") : ""))
+                            Text(SessionHeader.short(home.path)).font(.caption).foregroundStyle(.secondary)
                                 .lineLimit(1).truncationMode(.head)
                         }
                     }

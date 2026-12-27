@@ -716,6 +716,11 @@ final class SessionModel: Identifiable {
         return (String(cwd[..<made.lowerBound] + below), true)
     }
 
+    /// The name Claude Code made up for the worktree `cwd` is in.
+    static func worktreeName(of cwd: String) -> String? {
+        cwd.range(of: "/.claude/worktrees/").map { String(cwd[$0.upperBound...].prefix { $0 != "/" }) }
+    }
+
     /// The first line of an instruction, as a name: at most 80 characters of it.
     private static func name(of prompt: String, command: PromptCommand?, agent: Agent) -> String? {
         let text = command.map { (agent == .codex ? "$" : "/") + $0.name + ($0.args.isEmpty ? "" : " " + $0.args) } ?? prompt
