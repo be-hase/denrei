@@ -417,6 +417,9 @@ fn any_connection(o: &Object) -> Text {
         "code_spent" => not_paired(tr(
             "this pairing code was already sent to the Mac; start pairing again on the Mac and scan the new code",
         )),
+        "code_closed" => not_paired(tr(
+            "the pairing code has been used or has expired; show a new one",
+        )),
         "pairing_interrupted" => not_paired(tr(
             "pairing was interrupted; start pairing again on the Mac and scan the new code",
         )),
@@ -494,7 +497,11 @@ fn abort(o: &Object) -> Option<Text> {
 
 /// A reason in the app's language, or as it came.
 fn reason(why: &str) -> Text {
-    mac_reason(why).unwrap_or_else(|| why.into())
+    match why {
+        // `denrei-device`'s own (its `paths.rs`).
+        "local network access is off for this app" => tr("local network access is off for Denrei"),
+        _ => mac_reason(why).unwrap_or_else(|| why.into()),
+    }
 }
 
 /// ...if it is one of those denrei on the Mac gives.

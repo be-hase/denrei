@@ -66,12 +66,12 @@ impl Unpairing {
         let inner = self.0.clone();
         let mut running = self.0.running.lock().unwrap();
         let task = tokio::spawn(async move {
-            let id = host.id.clone();
+            let (id, enrollment) = (host.id.clone(), host.enrollment);
             let how = inner.until_told(host, link).await;
             inner
                 .core
                 .log(format!("unpairing {}: {how}", &id[..6.min(id.len())]));
-            let v = json!({"how": how});
+            let v = json!({"how": how, "enrollment": enrollment});
             inner.core.platform.event(0, &id, "untold", &v.to_string());
         });
         if let Some(before) = running.insert(id, task.abort_handle()) {

@@ -42,6 +42,18 @@ pub struct PairedHost {
     /// The user turned off reaching this Mac through a hub.
     #[serde(default)]
     pub hub_link_off: bool,
+    /// The Mac takes notification addresses, as its last `welcome` said; `None` before one did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify: Option<bool>,
+    /// The Mac, a hub, passes on the notifications of other Macs.
+    #[serde(default)]
+    pub hub_notify: bool,
+    /// The notifications the user wants of this Mac, by the app's names for them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notify_on: Vec<String>,
+    /// Those the Mac was last told of, in this enrollment: it goes by these until told anew.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notify_told: Vec<String>,
 }
 
 /// What a `welcome`, a `host` or a `paired` says of the Mac.
@@ -65,6 +77,10 @@ pub(crate) struct Details {
     pub internet: Option<bool>,
     #[serde(default)]
     pub hub: Option<bool>,
+    #[serde(default)]
+    pub notify: Option<bool>,
+    #[serde(default)]
+    pub hub_notify: Option<bool>,
     #[serde(default)]
     pub addrs: Vec<String>,
 }
@@ -147,14 +163,18 @@ impl PairedHost {
         let before = self.clone();
         self.learn_discovery(d);
         self.learn_grant(d.grant.as_ref(), device);
-        if d.enrollment.is_some() {
+        if d.enrollment.is_some() && d.enrollment != self.enrollment {
             self.enrollment = d.enrollment;
+            // The Mac knows nothing of what it was told in another one.
+            self.notify_told.clear();
         }
         if let Some(name) = &d.name {
             self.name.clone_from(name);
         }
         self.local_only = d.internet == Some(false);
         self.hub = d.hub == Some(true);
+        self.notify = Some(d.notify == Some(true));
+        self.hub_notify = d.hub_notify == Some(true);
         self.addresses = d
             .addrs
             .iter()
@@ -178,7 +198,9 @@ impl PairedHost {
         if new.addresses.is_empty() {
             new.addresses.clone_from(&self.addresses);
         }
+        // The user's own choices outlast a new pairing.
         new.hub_link_off = self.hub_link_off;
+        new.notify_on.clone_from(&self.notify_on);
         new
     }
 
@@ -253,6 +275,10 @@ mod tests {
             local_only: false,
             hub: false,
             hub_link_off: false,
+            notify: None,
+            hub_notify: false,
+            notify_on: Vec::new(),
+            notify_told: Vec::new(),
         }
     }
 
@@ -285,5 +311,34 @@ mod tests {
         assert_eq!(h.discovery_key, Some(b64(&[1; 32])));
         assert!(h.learn_discovery(&d(2, 6)));
         assert_eq!(h.tags().len(), 2);
+    }
+
+    #[test]
+    fn what_a_mac_was_told_of_notifications_is_its_enrollments() {
+        let device = *p256::ecdsa::SigningKey::random(&mut rand_core::OsRng).verifying_key();
+        let mut h = host("t", &[]);
+        h.enrollment = Some(1);
+        h.notify_on = vec!["done".into()];
+        h.notify_told = vec!["done".into()];
+        let said = |json: &str| serde_json::from_str::<Details>(json).unwrap();
+        assert!(h.learn(&said(r#"{"enrollment":1,"notify":true}"#), &device));
+        assert_eq!((h.notify, h.hub_notify), (Some(true), false));
+        assert_eq!(h.notify_told, ["done"]);
+        assert!(!h.learn(&said(r#"{"enrollment":1,"notify":true}"#), &device));
+        assert!(h.learn(&said(r#"{"enrollment":2,"hub_notify":true}"#), &device));
+        assert_eq!((h.notify, h.hub_notify), (Some(false), true));
+        assert!(h.notify_told.is_empty());
+        h.notify_told = vec!["done".into()];
+        let again = h.paired_again(host("t", &[]));
+        assert_eq!(again.notify_on, ["done"]);
+        assert!(again.notify_told.is_empty());
+    }
+
+    /// As either app stores it: what is absent reads as its default.
+    #[test]
+    fn a_record_with_only_what_it_needs() {
+        let h: PairedHost =
+            serde_json::from_str(r#"{"id":"t","key":"","name":"t","box_key":""}"#).unwrap();
+        assert_eq!(h, host("t", &[]));
     }
 }

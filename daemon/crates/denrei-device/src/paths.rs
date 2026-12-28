@@ -19,6 +19,11 @@ pub(crate) const BROWSE: Duration = Duration::from_secs(10);
 /// How long the local path has before the internet path starts too.
 pub(crate) const INTERNET_AFTER: Duration = Duration::from_secs(1);
 const FALLBACK_AFTER: Duration = Duration::from_secs(2);
+/// How much longer a browse goes on while the platform gives the app no access to the local
+/// network, as it does while it asks the user for that.
+const PERMISSION: Duration = Duration::from_secs(60);
+/// Why nothing was found then.
+pub(crate) const NO_ACCESS: &str = "local network access is off for this app";
 /// A browse that is held open is looked at again this often.
 const LOOK: Duration = Duration::from_millis(250);
 
@@ -29,7 +34,15 @@ pub struct Service {
     pub addrs: Vec<SocketAddr>,
 }
 
-pub(crate) type Services = watch::Receiver<Arc<Vec<Service>>>;
+/// The local network as the platform sees it now.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Around {
+    pub services: Vec<Service>,
+    /// The app has no access to the local network, or not yet.
+    pub denied: bool,
+}
+
+pub(crate) type Services = watch::Receiver<Arc<Around>>;
 
 /// What the local search tells the race.
 pub(crate) enum Sign {
@@ -45,7 +58,9 @@ pub(crate) struct Search {
 
 impl Search {
     /// Tries what answers to one of `tags`, and `fallback` (the last address) ahead of what
-    /// hasn't been tried 2 s in, one at a time, until one works or the browse ends.
+    /// hasn't been tried 2 s in, one at a time, until one works or the browse ends. Without
+    /// access to the local network the browse waits for it, and starts over once it is there;
+    /// so does a `fallback` that failed meanwhile.
     pub async fn first<T, F, Fut>(
         &self,
         mut services: Services,
@@ -58,15 +73,29 @@ impl Search {
         Fut: Future<Output = Result<T, Fail>>,
     {
         let start = Instant::now();
+        let mut ends = start + BROWSE;
         let mut tried: HashSet<(String, Vec<SocketAddr>)> = HashSet::new();
-        let mut last = Fail::NotFound;
+        let mut last = None;
+        let mut denied = false;
+        let (mut again, mut retried) = (None, false);
         loop {
-            let over =
-                start.elapsed() >= BROWSE && !self.held.load(Ordering::Relaxed) || tags.is_empty();
+            let around = services.borrow_and_update().clone();
+            if around.denied && !denied {
+                ends = ends.max(start + BROWSE + PERMISSION);
+            } else if denied && !around.denied {
+                ends = Instant::now() + BROWSE;
+            }
+            denied = around.denied;
+            let over = Instant::now() >= ends && !self.held.load(Ordering::Relaxed)
+                || tags.is_empty() && !denied;
+            if again.is_some() && (over || !denied) {
+                fallback = again.take();
+                retried = true;
+            }
             let next = if fallback.is_some() && (over || start.elapsed() >= FALLBACK_AFTER) {
                 fallback.take().map(|a| (false, vec![a]))
             } else {
-                let seen = services.borrow_and_update().clone();
+                let seen = &around.services;
                 // One that went away and came back is tried again.
                 tried.retain(|(n, a)| seen.iter().any(|s| s.name == *n && s.addrs == *a));
                 seen.iter()
@@ -78,17 +107,23 @@ impl Search {
             };
             let Some((announced, addrs)) = next else {
                 if over {
-                    return Err(last);
+                    return Err(last.unwrap_or(if denied {
+                        Fail::network(NO_ACCESS)
+                    } else {
+                        Fail::NotFound
+                    }));
                 }
                 let mut wake = Instant::now() + LOOK;
-                if start.elapsed() < BROWSE {
-                    wake = start + BROWSE;
+                if wake < ends {
+                    wake = ends;
                     if fallback.is_some() {
                         wake = start + FALLBACK_AFTER;
                     }
                 }
                 tokio::select! {
-                    r = services.changed() => if r.is_err() { return Err(last) },
+                    r = services.changed() => if r.is_err() {
+                        return Err(last.unwrap_or(Fail::NotFound));
+                    },
                     () = sleep_until(wake) => {}
                 }
                 continue;
@@ -96,12 +131,16 @@ impl Search {
             if announced {
                 let _ = self.signs.send(Sign::Found);
             }
+            let address = addrs[0];
             match attempt(addrs).await {
                 Ok(t) => return Ok(t),
                 Err(e) if e.settles() => return Err(e),
                 Err(e) => {
                     let _ = self.signs.send(Sign::Failed);
-                    last = e;
+                    last = Some(e);
+                    if !announced && !retried && (denied || services.borrow().denied) {
+                        again = Some(address);
+                    }
                 }
             }
         }
@@ -123,9 +162,9 @@ pub(crate) async fn appears(services: &mut Services, tags: &[String], within: Du
             .any(|s| tags.iter().any(|t| t.eq_ignore_ascii_case(&s.name)))
     };
     let end = Instant::now() + within;
-    let mut there = has(&services.borrow_and_update());
+    let mut there = has(&services.borrow_and_update().services);
     while let Ok(Ok(())) = timeout_at(end, services.changed()).await {
-        let now = has(&services.borrow_and_update());
+        let now = has(&services.borrow_and_update().services);
         if now && !there {
             return;
         }
@@ -233,10 +272,13 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn the_internet_path_waits_for_a_local_candidate() {
-        let (tx, rx) = watch::channel(Arc::new(vec![Service {
-            name: "TAG".into(),
-            addrs: vec!["127.0.0.1:9".parse().unwrap()],
-        }]));
+        let (tx, rx) = watch::channel(Arc::new(Around {
+            services: vec![Service {
+                name: "TAG".into(),
+                addrs: vec!["127.0.0.1:9".parse().unwrap()],
+            }],
+            denied: false,
+        }));
         let run = |slow: u64, works: bool| {
             let rx = rx.clone();
             race(
@@ -292,5 +334,76 @@ mod tests {
             .first(rx, &["t".into()], None, |_| async { Ok(()) })
             .await;
         assert_eq!(r, Err(Fail::NotFound));
+    }
+
+    /// Runs a search with the last address `at`, and gives the network access after
+    /// `granted`, if ever. What became of it, after how long, and the tries.
+    async fn waiting_for_access(granted: Option<Duration>) -> (Result<(), Fail>, Duration, usize) {
+        let (tx, rx) = watch::channel(Arc::new(Around {
+            denied: true,
+            ..Around::default()
+        }));
+        let start = Instant::now();
+        let tries = std::sync::atomic::AtomicUsize::new(0);
+        let search = alone();
+        let tags = ["t".to_owned()];
+        let at = "10.0.0.2:5".parse().unwrap();
+        let access = tx.clone();
+        let run = search.first(rx, &tags, Some(at), |_| async {
+            tries.fetch_add(1, Ordering::Relaxed);
+            if access.borrow().denied {
+                Err(Fail::Disconnected)
+            } else {
+                Ok(())
+            }
+        });
+        let grant = async {
+            if let Some(after) = granted {
+                sleep(after).await;
+                tx.send_replace(Arc::default());
+            }
+            std::future::pending::<()>().await;
+        };
+        let r = tokio::select! {
+            r = run => r,
+            () = grant => unreachable!(),
+        };
+        (r, start.elapsed(), tries.load(Ordering::Relaxed))
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_search_waits_for_access_to_the_local_network() {
+        // The last address is tried again as soon as the user allows it.
+        let after = Duration::from_secs(40);
+        assert_eq!(waiting_for_access(Some(after)).await, (Ok(()), after, 2));
+        // Never allowed: once more at the end.
+        let (r, took, tries) = waiting_for_access(None).await;
+        assert_eq!((r, tries), (Err(Fail::Disconnected), 2));
+        assert_eq!(took, BROWSE + PERMISSION);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_a_search_without_access_says() {
+        let (tx, rx) = watch::channel(Arc::new(Around {
+            denied: true,
+            ..Around::default()
+        }));
+        let start = Instant::now();
+        let look = |rx| async move {
+            let r: Result<(), _> = alone()
+                .first(rx, &["t".into()], None, |_| async { Ok(()) })
+                .await;
+            r
+        };
+        assert_eq!(look(rx.clone()).await, Err(Fail::network(NO_ACCESS)));
+        assert_eq!(start.elapsed(), BROWSE + PERMISSION);
+        // Allowed: the services have the usual time to show up from then on.
+        let start = Instant::now();
+        let (r, ()) = tokio::join!(look(rx), async {
+            sleep(Duration::from_secs(30)).await;
+            tx.send_replace(Arc::default());
+        });
+        assert_eq!(r, Err(Fail::NotFound));
+        assert_eq!(start.elapsed(), Duration::from_secs(30) + BROWSE);
     }
 }

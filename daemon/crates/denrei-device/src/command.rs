@@ -1,4 +1,4 @@
-//! The device driven by JSON commands: what the app calls over JNI, and the end-to-end test
+//! The device driven by JSON commands: what the app calls, and the end-to-end test
 //! on stdin. The answer is JSON too, `null` for most.
 
 use serde::Deserialize;
@@ -30,9 +30,12 @@ enum Command {
     Network {
         interfaces: Option<Vec<String>>,
         no_local: bool,
+        moved: Option<bool>,
     },
     Services {
         services: Vec<Service>,
+        #[serde(default)]
+        denied: bool,
     },
     /// The number of the latest link: events say theirs.
     LastLink,
@@ -45,6 +48,12 @@ enum Command {
     HubLink {
         host: String,
         on: bool,
+    },
+    /// Answers whether it was stored. What isn't given stays as it is.
+    Notify {
+        host: String,
+        on: Option<Vec<String>>,
+        told: Option<Vec<String>>,
     },
     /// The hub each Mac that has one is reached through, or would be if the user hadn't turned
     /// that off: ids by id.
@@ -89,12 +98,16 @@ impl Device {
             Command::Network {
                 interfaces,
                 no_local,
-            } => self.network(interfaces, no_local),
-            Command::Services { services } => self.services(services),
+                moved,
+            } => self.network(interfaces, no_local, moved),
+            Command::Services { services, denied } => self.services(services, denied),
             Command::LastLink => return Ok(self.last_link().into()),
             Command::Hosts => return serde_json::to_value(self.hosts()),
             Command::Add { record } => return serde_json::to_value(self.add(record)),
             Command::HubLink { host, on } => return Ok(self.set_hub_link(&host, on).into()),
+            Command::Notify { host, on, told } => {
+                return Ok(self.set_notify(&host, on, told).into());
+            }
             Command::Hubs => {
                 let hosts = self.hosts();
                 let hubs = hosts.iter().filter_map(|h| {

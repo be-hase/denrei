@@ -4,20 +4,15 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use denrei_app::Host;
-use denrei_proto::AppInfo;
-use denrei_proto::ProtoError;
-use denrei_proto::ids::{Signer, parse_pub, unb64};
 use jni::objects::{JByteArray, JClass, JObject, JValue};
 use jni::refs::Global;
 use jni::signature::MethodSignature;
 use jni::strings::JNIStr;
 use jni::sys::jlong;
 use jni::{Env, EnvUnowned, JavaVM, jni_sig, jni_str};
-use p256::SecretKey;
-use p256::ecdsa::{Signature, VerifyingKey};
-use serde::Deserialize;
+use p256::ecdsa::Signature;
 
-use crate::{Device, HttpAnswer, Keys, PairedHost, Platform, Setup};
+use crate::{Device, HttpAnswer, PairedHost, Platform, Sign};
 
 /// Thrown to the app as a `RuntimeException`.
 #[derive(Debug)]
@@ -83,15 +78,6 @@ fn bytes(env: &mut Env<'_>, v: jni::JValueOwned<'_>) -> jni::errors::Result<Opti
 
 impl Platform for App {
     fn post(&self, url: &str, body: &[u8]) -> Result<HttpAnswer, String> {
-        #[derive(Deserialize)]
-        struct Answer {
-            #[serde(default)]
-            status: u16,
-            retry_after: Option<u64>,
-            #[serde(default)]
-            body: String,
-            error: Option<String>,
-        }
         let answer = self
             .call(
                 jni_str!("post"),
@@ -101,15 +87,7 @@ impl Platform for App {
             )
             .map_err(|e| e.to_string())?
             .unwrap_or_default();
-        let a: Answer = serde_json::from_slice(&answer).map_err(|e| e.to_string())?;
-        match a.error {
-            Some(e) => Err(e),
-            None => Ok(HttpAnswer {
-                status: a.status,
-                retry_after: a.retry_after,
-                body: a.body.into_bytes(),
-            }),
-        }
+        HttpAnswer::read(&answer)
     }
 
     fn store(&self, host: &PairedHost) -> bool {
@@ -143,66 +121,23 @@ impl Platform for App {
     }
 }
 
-struct KeystoreKey {
-    app: Arc<App>,
-    public: VerifyingKey,
-}
-
-impl Signer for KeystoreKey {
-    fn public(&self) -> VerifyingKey {
-        self.public
-    }
-
-    fn sign_message(&self, msg: &[u8]) -> Result<[u8; 64], ProtoError> {
+impl Sign for App {
+    fn sign(&self, message: &[u8]) -> Option<Signature> {
         // The Keystore answers with a DER signature.
-        self.app
-            .call(jni_str!("sign"), &jni_sig!("([B)[B"), &[msg], bytes)
+        self.call(jni_str!("sign"), &jni_sig!("([B)[B"), &[message], bytes)
             .ok()
             .flatten()
             .and_then(|der| Signature::from_der(&der).ok())
-            .map(|s| s.to_bytes().into())
-            .ok_or(ProtoError::Signer)
     }
 }
 
-#[derive(Deserialize)]
-struct Start {
-    version: String,
-    build: Option<u64>,
-    gateway: Option<String>,
-    /// `denrei-rtc`'s configuration.
-    rtc: serde_json::Value,
-    /// The signing key's public half, and the box key, base64url.
-    sign_key: String,
-    box_secret: String,
-    hosts: Vec<PairedHost>,
-}
-
 fn create(env: &mut Env<'_>, app: &JObject<'_>, setup: &JByteArray<'_>) -> Result<jlong, Failure> {
-    let start: Start = serde_json::from_slice(&env.convert_byte_array(setup)?).map_err(failure)?;
+    let setup = env.convert_byte_array(setup)?;
     let app = Arc::new(App {
         vm: env.get_java_vm()?,
         object: env.new_global_ref(app)?,
     });
-    let box_secret = unb64(&start.box_secret).map_err(failure)?;
-    let keys = Keys {
-        signer: Arc::new(KeystoreKey {
-            app: app.clone(),
-            public: unb64(&start.sign_key)
-                .and_then(|k| parse_pub(&k))
-                .map_err(failure)?,
-        }),
-        box_secret: SecretKey::from_slice(&box_secret).map_err(failure)?,
-    };
-    let setup = Setup {
-        app: AppInfo {
-            version: start.version,
-            build: start.build,
-        },
-        gateway: start.gateway,
-        rtc: denrei_rtc::Config::from_json(start.rtc.to_string().as_bytes()).map_err(failure)?,
-    };
-    let device = Device::new(setup, keys, app, start.hosts).map_err(failure)?;
+    let device = Device::open(&setup, app).map_err(failure)?;
     Ok(Box::into_raw(Box::new(device)) as jlong)
 }
 

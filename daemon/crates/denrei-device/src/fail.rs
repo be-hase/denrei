@@ -11,6 +11,8 @@ pub enum Fail {
     /// No candidate for the Mac showed up on the local network in time.
     NotFound,
     NotConnected,
+    /// Taken back by the app before it went out.
+    Cancelled,
     /// The Mac closed the connection.
     Disconnected,
     Timeout {
@@ -39,6 +41,8 @@ pub enum Fail {
     },
     /// The pairing link was used up by an attempt that failed.
     CodeSpent,
+    /// The Mac takes the pairing link no more: it was used, or its time is over.
+    CodeClosed,
     /// Pairing was given up while the two sides were connecting.
     PairingInterrupted,
     /// Not a pairing link this version can use.

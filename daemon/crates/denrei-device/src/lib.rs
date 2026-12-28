@@ -1,6 +1,7 @@
 //! The device side of denrei: pairing with a Mac, finding it, and keeping the channel to it
 //! (docs/spec/04-transport.md, docs/spec/05-protocol.md, docs/spec/06-security.md). The Android
-//! app uses it over JNI; the app has the sessions, the screens and what is stored.
+//! app uses it over JNI, and the iPhone's through the C ABI of `denrei-ios`; the app has the
+//! sessions, the screens and what is stored.
 //!
 //! Each paired Mac has a [`link::Link`], one task that owns its channel. The app says which
 //! Macs it wants and hands over commands as JSON; the Mac's messages come back as they are,
@@ -18,6 +19,7 @@ mod paths;
 mod pipe;
 mod relay;
 mod session;
+mod start;
 mod unpair;
 
 use std::collections::HashMap;
@@ -39,12 +41,14 @@ pub use pair::{PairName, check_link};
 pub use paths::Service;
 pub use pipe::Path;
 pub use relay::{HttpAnswer, check_gateway};
+pub use start::Sign;
 
 /// What the device needs of the app around it. Called from the core's threads.
 pub trait Platform: Send + Sync + 'static {
     /// `POST`s JSON over HTTPS, within 20 s, without following redirects. Blocks.
     fn post(&self, url: &str, body: &[u8]) -> Result<HttpAnswer, String>;
-    /// Stores a Mac whose details changed. False if it couldn't be.
+    /// Stores a Mac whose details changed. False if it couldn't be. The device waits for it with
+    /// its Macs locked: it must not call the device.
     fn store(&self, host: &PairedHost) -> bool;
     /// Something happened: `kind`, about the Mac `host`, as JSON. In order for one Mac. `link`
     /// is the number of the connection's link that says it, 0 for what none says: one no higher
@@ -87,7 +91,7 @@ pub(crate) struct Core {
     pub app: AppInfo,
     pub platform: Arc<dyn Platform>,
     pub internet: Option<internet::Internet>,
-    pub services: watch::Sender<Arc<Vec<Service>>>,
+    pub services: watch::Sender<Arc<paths::Around>>,
     pub network: RwLock<Network>,
     /// The paired Macs, in the app's order.
     pub hosts: RwLock<Vec<PairedHost>>,
@@ -125,7 +129,8 @@ impl Core {
 /// The device: its Macs and the connections to them.
 pub struct Device {
     core: Arc<Core>,
-    rt: tokio::runtime::Runtime,
+    /// There until the device goes.
+    rt: Option<tokio::runtime::Runtime>,
     links: Mutex<HashMap<String, mpsc::UnboundedSender<link::Cmd>>>,
     /// How many links there have been: the number of the latest.
     numbered: AtomicU64,
@@ -169,12 +174,16 @@ impl Device {
         Ok(Self {
             unpairing: unpair::Unpairing::new(core.clone()),
             core,
-            rt,
+            rt: Some(rt),
             links: Mutex::default(),
             numbered: AtomicU64::new(0),
             pairing: Mutex::default(),
             tickets: pair::Tickets::default(),
         })
+    }
+
+    fn rt(&self) -> &tokio::runtime::Runtime {
+        self.rt.as_ref().expect("until dropped")
     }
 
     fn cmd(&self, host: &str, cmd: link::Cmd) -> bool {
@@ -185,7 +194,7 @@ impl Device {
         let tx = links.entry(host.to_owned()).or_insert_with(|| {
             let (tx, rx) = mpsc::unbounded_channel();
             let number = self.numbered.fetch_add(1, Ordering::Relaxed) + 1;
-            self.rt
+            self.rt()
                 .spawn(link::Link::new(self.core.clone(), number, host.to_owned(), rx).run());
             tx
         });
@@ -219,16 +228,19 @@ impl Device {
         }
     }
 
-    /// Takes back a message that waits for room on the channel.
+    /// Takes back a message that waits for room on the channel: `not_sent` says so, unless it
+    /// went before.
     pub fn cancel(&self, host: &str, id: String) {
         self.cmd(host, link::Cmd::Cancel { id });
     }
 
     /// The network changed. `interfaces`: the names in use, the first one first, when they are
-    /// not what they were; `no_local`: all of them are cellular.
-    pub fn network(&self, interfaces: Option<Vec<String>>, no_local: bool) {
+    /// not what they were; `no_local`: all of them are cellular. Connections under way start
+    /// over with new interfaces, unless `moved` says that those were there before the
+    /// connections were.
+    pub fn network(&self, interfaces: Option<Vec<String>>, no_local: bool, moved: Option<bool>) {
         self.core.network.write().unwrap().no_local = no_local;
-        let changed = interfaces.is_some();
+        let changed = moved.unwrap_or(interfaces.is_some());
         if let (Some(names), Some(i)) = (interfaces, &self.core.internet) {
             i.set_interfaces(names);
         }
@@ -238,9 +250,15 @@ impl Device {
         self.unpairing.poke();
     }
 
-    /// The `_denrei._tcp` services seen on the network now.
-    pub fn services(&self, services: Vec<Service>) {
-        self.core.services.send_replace(Arc::new(services));
+    /// The `_denrei._tcp` services seen on the network now. `denied`: the platform gives the
+    /// app no access to the local network, or not yet, as while it asks the user.
+    pub fn services(&self, services: Vec<Service>, denied: bool) {
+        let around = Arc::new(paths::Around { services, denied });
+        self.core.services.send_if_modified(|now| {
+            let new = *now != around;
+            *now = around;
+            new
+        });
     }
 
     pub fn hosts(&self) -> Vec<PairedHost> {
@@ -277,6 +295,26 @@ impl Device {
             .update(host, |h| std::mem::replace(&mut h.hub_link_off, !on) == on)
     }
 
+    /// Keeps which notifications the user wants of a Mac (`on`), or which ones it took that
+    /// they are (`told`). False if it can't be stored.
+    pub fn set_notify(
+        &self,
+        host: &str,
+        on: Option<Vec<String>>,
+        told: Option<Vec<String>>,
+    ) -> bool {
+        self.core.update(host, |h| {
+            let before = (h.notify_on.clone(), h.notify_told.clone());
+            if let Some(on) = on {
+                h.notify_on = on;
+            }
+            if let Some(told) = told {
+                h.notify_told = told;
+            }
+            before != (h.notify_on.clone(), h.notify_told.clone())
+        })
+    }
+
     /// Takes the Mac off the list; the app has stored the list without it. With `tell`, the
     /// Mac is told (docs/spec/06-security.md#unpairing): on the channel if one is up, and
     /// otherwise as [`Self::unpair`] does. An event `untold` says when it needn't be any more.
@@ -290,7 +328,7 @@ impl Device {
         };
         let link = self.links.lock().unwrap().remove(host);
         if tell {
-            let _in = self.rt.enter();
+            let _in = self.rt().enter();
             self.unpairing.tell(record, link);
         } else if let Some(tx) = link {
             let _ = tx.send(link::Cmd::Unwant { keep: false });
@@ -299,7 +337,7 @@ impl Device {
 
     /// Goes on telling a Mac forgotten earlier.
     pub fn unpair(&self, host: PairedHost) {
-        let _in = self.rt.enter();
+        let _in = self.rt().enter();
         self.unpairing.tell(host, None);
     }
 
@@ -315,13 +353,14 @@ impl Device {
 
     /// Pairs with the Mac of `link`, in place of any pairing under way. Events with no host,
     /// with the number returned as `pairing`: `pair.progress`, `pair.words`, then `pair.done`
-    /// or `pair.failed`. One given up says nothing more.
+    /// or `pair.failed`. One given up while it connects says `pair.given_up`, and one given up
+    /// later nothing more; both failures say whether the link is `spent`.
     pub fn pair(&self, link: &str, name: PairName) -> u64 {
         let mut current = self.pairing.lock().unwrap();
         current.0 += 1;
         let id = current.0;
         let before = current.1.take();
-        let _in = self.rt.enter();
+        let _in = self.rt().enter();
         let pairing = pair::Pairing {
             id,
             core: self.core.clone(),
@@ -345,8 +384,19 @@ impl Device {
     }
 
     /// Waits for the tasks to end: for tests.
-    pub fn shutdown(self) {
-        self.rt.shutdown_timeout(Duration::from_secs(2));
+    pub fn shutdown(mut self) {
+        if let Some(rt) = self.rt.take() {
+            rt.shutdown_timeout(Duration::from_secs(2));
+        }
+    }
+}
+
+impl Drop for Device {
+    fn drop(&mut self) {
+        // Waits for nothing: a request may still take its time.
+        if let Some(rt) = self.rt.take() {
+            rt.shutdown_background();
+        }
     }
 }
 

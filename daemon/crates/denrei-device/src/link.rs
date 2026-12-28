@@ -35,6 +35,8 @@ const OUTDATED_RETRY: Duration = Duration::from_secs(300);
 pub(crate) const UNPAIR_WAIT: Duration = Duration::from_secs(5);
 /// For a last record to be written before its transport closes.
 pub(crate) const LAST_WORD: Duration = Duration::from_millis(300);
+/// The same for all that waits to be written.
+const LAST_WORDS: Duration = Duration::from_secs(3);
 
 pub(crate) enum Cmd {
     /// Connect; one that waits to try again tries now.
@@ -278,6 +280,15 @@ impl Live {
                 return Ok(m);
             }
         }
+    }
+
+    /// What was just sealed gets a moment to be written, before its transport closes: the app
+    /// may be about to stop for long.
+    async fn written(&mut self) {
+        let end = Instant::now() + LAST_WORDS;
+        self.pipe.finish(end).await;
+        // Written isn't sent yet. A channel that said nothing lately has nothing to wait for.
+        sleep_until((self.pipe.wrote.last() + LAST_WORD).min(end)).await;
     }
 
     /// Sends one message on a channel nothing waits on.
@@ -830,6 +841,9 @@ impl Link {
         for (id, _) in std::mem::take(&mut live.out) {
             self.not_sent(&id, &Fail::NotConnected);
         }
+        if matches!(end, End::Stopped) {
+            live.written().await;
+        }
         if !over {
             *self.kept.lock().await = Some(*live.channel);
         }
@@ -950,7 +964,13 @@ impl Link {
                             live.out.push_back((id, json));
                         }
                     }
-                    Some(Cmd::Cancel { id }) => live.out.retain(|(i, _)| *i != id),
+                    Some(Cmd::Cancel { id }) => {
+                        let before = live.out.len();
+                        live.out.retain(|(i, _)| *i != id);
+                        if live.out.len() < before {
+                            self.not_sent(&id, &Fail::Cancelled);
+                        }
+                    }
                     Some(Cmd::Unpair { enrollment, done }) => {
                         if self.held == Some(enrollment) {
                             live.out.push_back((String::new(), br#"{"t":"unpaired"}"#.to_vec()));

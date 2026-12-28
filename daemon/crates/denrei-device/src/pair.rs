@@ -399,7 +399,8 @@ impl Pairing {
             r = self.reach(&link, &sent) => r,
             () = given_up(&mut answers) => {
                 self.core.log("pairing given up");
-                return;
+                let spent = self.spent(&link, sent.load(Ordering::Relaxed));
+                return self.event("pair.given_up", json!({"spent": spent}));
             }
         };
         drop(settling);
@@ -417,15 +418,16 @@ impl Pairing {
 
     fn failed(&self, link: &Link, why: &Fail, sent: bool) {
         self.core.log(format!("pairing failed: {why:?}"));
-        let spent = sent
-            || self
-                .tickets
-                .0
-                .lock()
-                .unwrap()
-                .spent
-                .contains_key(&link.ticket);
+        let spent = self.spent(link, sent);
         self.event("pair.failed", json!({"error": why, "spent": spent}));
+    }
+
+    /// Whether the link can't be used again.
+    fn spent(&self, link: &Link, sent: bool) -> bool {
+        sent || {
+            let tickets = self.tickets.0.lock().unwrap();
+            tickets.spent.contains_key(&link.ticket)
+        }
     }
 
     /// Connects on the first path whose handshake the Mac takes, up to its `pair.host`.
@@ -681,6 +683,10 @@ impl Pairing {
             local_only: false,
             hub: false,
             hub_link_off: false,
+            notify: None,
+            hub_notify: false,
+            notify_on: Vec::new(),
+            notify_told: Vec::new(),
         };
         paired.learn_grant(host.grant.as_ref(), &self.core.keys.signer.public());
         Ok(paired)

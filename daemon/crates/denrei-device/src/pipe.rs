@@ -33,7 +33,7 @@ pub enum Path {
     },
 }
 
-/// When something last came from the peer: a part of a frame counts.
+/// When something last happened on a pipe.
 #[derive(Clone)]
 pub(crate) struct Heard(Arc<Mutex<Instant>>);
 
@@ -57,8 +57,14 @@ pub(crate) struct Pipe {
     pub path: Path,
     /// Where the Mac was reached, on the local path.
     pub address: Option<SocketAddr>,
+    /// When something last came from the peer: a part of a frame counts.
     pub heard: Heard,
-    pub tasks: Vec<AbortHandle>,
+    /// When a frame was last written.
+    pub wrote: Heard,
+    /// What brings frames in.
+    pub reader: AbortHandle,
+    /// What takes frames out: it ends once `tx` is gone and all of them are written.
+    pub writer: AbortHandle,
     /// What lives as long as the pipe: the internet attempt.
     #[expect(dead_code, reason = "only its drop matters")]
     pub held: Option<Box<dyn Any + Send + Sync>>,
@@ -66,9 +72,8 @@ pub(crate) struct Pipe {
 
 impl Drop for Pipe {
     fn drop(&mut self) {
-        for t in &self.tasks {
-            t.abort();
-        }
+        self.reader.abort();
+        self.writer.abort();
     }
 }
 
@@ -79,6 +84,14 @@ impl Pipe {
 
     pub async fn recv(&mut self) -> Result<Vec<u8>, Fail> {
         self.rx.recv().await.unwrap_or(Err(Fail::Disconnected))
+    }
+
+    /// Nothing more goes out: waits, until `end`, for what does to be written.
+    pub async fn finish(&mut self, end: Instant) {
+        self.tx = mpsc::channel(1).0;
+        while !self.writer.is_finished() && Instant::now() < end {
+            sleep(Duration::from_millis(10)).await;
+        }
     }
 
     /// Connects to the first of a service's addresses that answers.
@@ -143,13 +156,15 @@ impl Pipe {
                 }
             }
         });
+        let wrote = Heard::new();
+        let writing = wrote.clone();
         let writer = tokio::spawn(async move {
             while let Some(payload) = out.recv().await {
                 let Ok(frame) = encode_frame(&payload) else {
                     return;
                 };
                 match timeout(WRITE, wr.write_all(&frame)).await {
-                    Ok(Ok(())) => {}
+                    Ok(Ok(())) => writing.now(),
                     _ => return,
                 }
             }
@@ -160,8 +175,53 @@ impl Pipe {
             path: Path::Local,
             address: Some(addr),
             heard,
-            tasks: vec![reader.abort_handle(), writer.abort_handle()],
+            wrote,
+            reader: reader.abort_handle(),
+            writer: writer.abort_handle(),
             held: None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn finishing_waits_for_the_frame_being_written() {
+        // Sockets that hold little, however fast it goes.
+        let small = || {
+            let s = tokio::net::TcpSocket::new_v4().unwrap();
+            s.set_send_buffer_size(16 * 1024).unwrap();
+            s.set_recv_buffer_size(16 * 1024).unwrap();
+            s
+        };
+        let listener = small();
+        listener.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let listener = listener.listen(1).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut pipe = Pipe::tcp(small().connect(addr).await.unwrap(), addr).unwrap();
+        let (mut peer, _) = listener.accept().await.unwrap();
+        pipe.send(vec![7; denrei_proto::local::MAX_FRAME])
+            .await
+            .unwrap();
+        // The writer has it, and the queue is empty.
+        peer.read_u8().await.unwrap();
+        assert_eq!(pipe.tx.capacity(), pipe.tx.max_capacity());
+        let soon = Instant::now() + Duration::from_millis(200);
+        pipe.finish(soon).await;
+        assert!(Instant::now() >= soon && !pipe.writer.is_finished());
+
+        let rest = tokio::spawn(async move {
+            let mut rest = Vec::new();
+            let _ = peer.read_to_end(&mut rest).await;
+        });
+        let late = Instant::now() + Duration::from_secs(20);
+        pipe.finish(late).await;
+        assert!(Instant::now() < late && pipe.writer.is_finished());
+        // Written only then, however long ago it was handed over.
+        assert!(pipe.wrote.last() >= soon);
+        drop(pipe);
+        rest.await.unwrap();
     }
 }

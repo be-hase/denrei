@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the Rust code of the iPhone's app, denrei-rtc and denrei-app in one static library
+# Builds the Rust code of the iPhone's app, denrei-rtc, denrei-app and denrei-device in one static library
 # (daemon/crates/denrei-ios), for iOS devices, the simulator and macOS (arm64), and wraps them in an
 # xcframework with their C headers (docs/adr/0012-webrtc-with-str0m.md,
 # docs/adr/0033-one-app-core-in-rust.md). DenreiKit links it as the binary target DenreiRtc
@@ -9,7 +9,7 @@
 #   scripts/build-rtc-xcframework.sh [output.xcframework]
 #
 # The default output is ios/build/DenreiRtc.xcframework, where DenreiKit looks for it; build it before
-# `swift build`, `swift test`, xcodegen or xcodebuild, and again after either crate changes. The
+# `swift build`, `swift test`, xcodegen or xcodebuild, and again after one of the crates changes. The
 # library is built with `cargo rustc --crate-type staticlib`, so it gets full LTO; it is
 # optimized for size and keeps panic = "unwind", because panics are caught at the ABI.
 # DENREI_RTC_OPT_LEVEL=s trades about 0.4 MB for speed. denrei-app and the JSON it reads and
@@ -66,12 +66,12 @@ done
 
 rm -rf "$work" "$out"
 mkdir -p "$work/include"
-cp "$root/daemon/crates/denrei-rtc/include/denrei_rtc.h" "$root/daemon/crates/denrei-ios/include/denrei_app.h" \
-  "$work/include/"
+cp "$root/daemon/crates/denrei-rtc/include/denrei_rtc.h" "$root"/daemon/crates/denrei-ios/include/*.h "$work/include/"
 cat > "$work/include/module.modulemap" <<'MAP'
 module DenreiRtc {
     header "denrei_rtc.h"
     header "denrei_app.h"
+    header "denrei_device.h"
     export *
 }
 MAP

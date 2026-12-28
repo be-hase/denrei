@@ -128,6 +128,8 @@ impl Attempt {
                 let _ = taking.consumed(id, 1);
             }
         });
+        let wrote = Heard::new();
+        let writing = wrote.clone();
         let writer = tokio::spawn(async move {
             let mut sent = 0;
             while let Some(frame) = out.recv().await {
@@ -142,6 +144,11 @@ impl Attempt {
                     }
                 }
                 sent += 1;
+                writing.now();
+            }
+            if *written.borrow() < sent {
+                let _ = written.wait_for(|w| *w >= sent).await;
+                writing.now();
             }
         });
         Pipe {
@@ -150,7 +157,9 @@ impl Attempt {
             path: Path::Internet { pair },
             address: None,
             heard,
-            tasks: vec![reader.abort_handle(), writer.abort_handle()],
+            wrote,
+            reader: reader.abort_handle(),
+            writer: writer.abort_handle(),
             held: Some(Box::new(self)),
         }
     }
@@ -502,7 +511,7 @@ fn rejected(code: &str, via_hub: bool) -> Fail {
         ("revoked", true) => Fail::HubRemoved,
         ("revoked", false) => Fail::Unpaired { enrollment: None },
         ("unreachable", _) => Fail::HubUnreachable,
-        _ => Fail::CodeSpent,
+        _ => Fail::CodeClosed,
     }
 }
 

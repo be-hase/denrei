@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end check of the device core the Android app runs on (daemon/crates/denrei-device).
+"""End-to-end check of the device core the apps run on (daemon/crates/denrei-device).
 
 A daemon and `device`, a terminal client on that crate, on one machine. Pairs over the local
 path and the words match; connects; breaks the connection while events of a session (a fake
@@ -146,6 +146,11 @@ def pair(daemon, device, name, proxy=None):
     return host
 
 
+def link_query(host):
+    return urllib.parse.urlencode({"v": 2, "host": host["id"], "hk": host["key"], "bk": host["box_key"],
+                                   "t": base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip("=")})
+
+
 def discovery(host, addr):
     day = str(int(time.time()) // 86400).encode()
     return [{"name": tag(unb64(host["discovery_key"]), b"denrei-local/1", day), "addrs": [addr]}]
@@ -211,6 +216,18 @@ def local(work, daemon, feed):
     assert result["id"] == "1" and not result["ok"], result
     print("the kept channel went on after a pause, and a command got its result")
 
+    # What was sent right before the app leaves arrives, though nothing waits for its result.
+    device.do("send", host=host["id"], id="2",
+              json=json.dumps({"t": "cmd", "id": "2", "command_id": "e2e-left", "sent_at": int(time.time() * 1000),
+                               "op": "nonsense"}))
+    device.do("disconnect", host=host["id"], keep=True)
+    device.until("sent", lambda d: d["id"] == "2")
+    device.state("offline", kept=True)
+    device.do("connect", host=host["id"])
+    result = device.until("msg", lambda m: m["t"] == "result")
+    assert result["id"] == "2", result
+    print("what was sent right before a pause went out, and its result came after it")
+
     # Forgotten while the Mac is away.
     device.do("disconnect", host=host["id"], keep=False)
     device.state("offline", kept=False)
@@ -220,7 +237,7 @@ def local(work, daemon, feed):
     daemon.restart()
     proxy.target = daemon.addr
     device.do("network", interfaces=None, no_local=False)
-    assert device.until("untold", seconds=60) == {"how": "told"}
+    assert device.until("untold", seconds=60) == {"how": "told", "enrollment": host["enrollment"]}
     assert "e2e-core" not in daemon.run(["devices"]).stdout
     print("a Mac forgotten while it was away was told once it was back")
 
@@ -231,6 +248,14 @@ def local(work, daemon, feed):
     assert daemon.run(["devices", "revoke", "e2e-core"]).returncode == 0
     device.until("removed", seconds=60)
     print("a revoked device was told on the next connection")
+
+    # Given up before it went out, the link is good for another try.
+    device.do("services", services=[])
+    device.do("pair", link="denrei://pair?" + link_query(host), name="e2e-core", model="e2e")
+    number = device.until("answer", lambda a: isinstance(a, int))
+    device.do("answer_pairing", pairing=number, matches=False)
+    assert device.until("pair.given_up") == {"pairing": number, "spent": False}
+    print("a pairing given up before it went out left its link good")
 
     # A cancel after the request ends it at the Mac.
     mac = spawn([DENREI, "pair"], daemon.env)
@@ -284,7 +309,7 @@ def internet(work, daemon, gateway, feed):
 
     device.do("disconnect", host=host["id"], keep=False)
     device.do("remove", host=host["id"], tell=True)
-    assert device.until("untold", seconds=60) == {"how": "told"}
+    assert device.until("untold", seconds=60)["how"] == "told"
     print("a Mac forgotten was told through the relay")
     device.quit()
 
