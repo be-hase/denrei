@@ -186,11 +186,7 @@ pub async fn run(
     }
     // Notifications go to the gateway, or, from a Mac set to the local network only, through
     // the hubs its devices name.
-    let to_gateway = relay.as_ref().and(gateway.as_deref()).and_then(|url| {
-        notify::gateway(url)
-            .inspect_err(|e| tracing::error!(error = %format!("{e:#}"), "no notifications"))
-            .ok()
-    });
+    let to_gateway = relay.as_ref().and(gateway.as_deref()).map(notify::gateway);
     let way = match &to_gateway {
         Some(g) => Some(notify::Way::Gateway(g.clone())),
         None => (!transport.internet).then(notify::Way::hubs),

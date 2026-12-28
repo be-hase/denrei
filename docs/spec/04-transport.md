@@ -817,7 +817,7 @@ An address is a device's permission for one Mac to notify it. The device makes o
 
 ### Notification requests
 
-The Mac sends `POST /v1/notify` with a JSON body of at most 12 KiB, `{"address": <signed>, "request": <signed>}`. The request is `Sign(host, "denrei-notify-request/1" || body)`:
+The Mac sends `POST /v1/notify` over HTTPS, checked against the root certificates the Mac trusts, on a connection of its own, through no proxy and following no redirect, with a JSON body of at most 12 KiB, `{"address": <signed>, "request": <signed>}`. The request is `Sign(host, "denrei-notify-request/1" || body)`:
 
 | Field | Value |
 | --- | --- |

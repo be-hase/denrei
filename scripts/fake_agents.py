@@ -9,6 +9,7 @@ and out). What a turn does is said by its instruction:
 - `shot: <path>` calls an MCP tool whose result holds the image at `path`;
 - `feed: ...` runs until the script ends it, reading a file for each line of `Feed`;
 - `slow: ...` runs until it is interrupted or the file `finish` appears in the fakes' state;
+- `fail: <text>` ends its turn by an error that says `text`;
 - `/compact` compacts;
 - anything else is answered with `done: <instruction>`.
 
@@ -279,6 +280,9 @@ def owned(a):
                 say({"type": "system", "subtype": "task_started", "task_id": "b1", "session_id": sid,
                      "tool_use_id": "toolu_serve", "task_type": "local_bash", "is_backgrounded": True})
                 reply("serving")
+            elif text.startswith("fail: "):
+                say({"type": "result", "subtype": "success", "is_error": True,
+                     "result": text.split(": ", 1)[1], "session_id": sid})
             elif text.startswith("slow: "):
                 finish = os.path.join(STATE, "finish")
                 while True:

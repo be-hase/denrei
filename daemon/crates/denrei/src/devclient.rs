@@ -107,6 +107,9 @@ commands:
   /help, /quit
 as a paired device (--device):
   /open <sealed>      open something the host sealed to this device, such as a relay reply
+  /notify <gateway key> [answer] [done]
+                      take notifications of these kinds, or none
+  /opened <message>   open what a notification says
   /drop               close the connection without a word, as a broken one; the channel is kept
   /resume             resume the channel on a new connection, without a handshake";
 
@@ -1226,6 +1229,12 @@ fn device_input(st: &State, word: &str, rest: &str) -> Option<Op> {
             println!("opened {}", String::from_utf8_lossy(&plain));
             None
         }),
+        ("/notify", [gateway, on @ ..]) => id.notify_set(gateway, on).map(|op| Some(Op::Cmd(op))),
+        ("/opened", [message]) => id.open_notification(message).map(|c| {
+            let c = serde_json::to_string(&c).unwrap_or_default();
+            println!("notification {c}");
+            None
+        }),
         _ => {
             println!("usage: see /help");
             return None;
@@ -1625,7 +1634,7 @@ fn parse_input(st: &mut State, input: &str) -> Option<Op> {
                 label: rest.to_owned(),
             })
         }),
-        "/open" => device_input(st, word, rest),
+        "/open" | "/notify" | "/opened" => device_input(st, word, rest),
         w if w.starts_with('/') && !w.starts_with("//") => {
             println!("unknown command {w}; /help for commands (start with // to send a slash)");
             None

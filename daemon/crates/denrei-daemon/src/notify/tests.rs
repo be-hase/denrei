@@ -163,6 +163,57 @@ fn the_gateways_statuses_say_what_to_do() {
     assert_eq!(wait, Some(Duration::from_secs(60)));
 }
 
+/// The gateway's address, with one connection that gets `answer`: what was asked comes back.
+async fn answers_once(answer: &'static str) -> (String, tokio::task::JoinHandle<String>) {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", l.local_addr().unwrap());
+    let asked = tokio::spawn(async move {
+        let (mut s, _) = l.accept().await.unwrap();
+        let mut got = Vec::new();
+        while !got.ends_with(b"{}") {
+            assert!(s.read_buf(&mut got).await.unwrap() > 0);
+        }
+        s.write_all(answer.as_bytes()).await.unwrap();
+        String::from_utf8(got).unwrap()
+    });
+    (url, asked)
+}
+
+#[tokio::test]
+async fn the_gateway_is_asked_once_and_no_redirect_is_followed() {
+    let (url, asked) = answers_once(
+        "HTTP/1.1 503 Service Unavailable\r\nretry-after: 60\r\ncontent-length: 0\r\n\r\n",
+    )
+    .await;
+    let answer = gateway(&url).notify(b"{}".to_vec()).await;
+    assert_eq!(answer, Answer::of_status(503, Some(60)));
+    let asked = asked.await.unwrap().to_ascii_lowercase();
+    assert!(asked.starts_with("post /v1/notify http/1.1\r\n"), "{asked}");
+    assert!(asked.contains("\r\ncontent-type: application/json\r\n"));
+    assert!(asked.contains("\r\nuser-agent: denrei\r\n"));
+
+    let (url, asked) = answers_once(
+        "HTTP/1.1 307 Temporary Redirect\r\nlocation: http://127.0.0.1:9/\r\ncontent-length: 0\r\n\r\n",
+    )
+    .await;
+    let answer = gateway(&url).notify(b"{}".to_vec()).await;
+    assert_eq!(answer.outcome, Outcome::Refused);
+    asked.await.unwrap();
+
+    // Nobody listens.
+    let answer = gateway("http://127.0.0.1:1").notify(b"{}".to_vec()).await;
+    assert_eq!(answer.outcome, Outcome::Later);
+}
+
+#[test]
+fn tls_has_its_provider_and_the_macs_roots() {
+    let config = tls().unwrap();
+    let ureq::tls::RootCerts::Specific(roots) = config.root_certs() else {
+        panic!("not the Mac's");
+    };
+    assert!(!roots.is_empty());
+}
+
 /// A gateway that gives `answers` in order, then takes everything.
 #[derive(Default)]
 pub(crate) struct FakeGateway {

@@ -24,7 +24,7 @@ use denrei_proto::signed::Signed;
 use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until, timeout};
 
@@ -191,9 +191,86 @@ pub trait Gateway: Send + Sync {
     fn notify(&self, body: Vec<u8>) -> Asked;
 }
 
-/// The gateway at `url`.
-pub fn gateway(_url: &str) -> anyhow::Result<Arc<dyn Gateway>> {
-    anyhow::bail!("not built yet")
+/// The gateway at `url` (`relay::check_url`).
+pub fn gateway(url: &str) -> Arc<dyn Gateway> {
+    Arc::new(Http {
+        url: format!("{url}/v1/notify"),
+    })
+}
+
+struct Http {
+    url: String,
+}
+
+impl Gateway for Http {
+    fn notify(&self, body: Vec<u8>) -> Asked {
+        let url = self.url.clone();
+        // On a thread of its own: the runtime would wait for one of its blocking tasks as the
+        // daemon stops.
+        let (tx, answer) = oneshot::channel();
+        let ask = move || {
+            let _ = tx.send(post(&url, &body));
+        };
+        let asking = std::thread::Builder::new().name("notify".into()).spawn(ask);
+        Box::pin(async move {
+            if let Err(e) = asking {
+                tracing::warn!(error = %e, "no thread for a notification");
+            }
+            match answer.await {
+                Ok(Ok(answer)) => answer,
+                Ok(Err(e)) => {
+                    tracing::info!(error = %format!("{e:#}"), "the gateway can't be asked");
+                    Answer::of(Outcome::Later)
+                }
+                Err(_) => Answer::of(Outcome::Later),
+            }
+        })
+    }
+}
+
+/// Posts `body`. Each request has a connection of its own: there are few of them. Like the
+/// relay's socket, it goes through no proxy, and it follows no redirect.
+fn post(url: &str, body: &[u8]) -> anyhow::Result<Answer> {
+    let https = url.starts_with("https:");
+    let mut config = ureq::Agent::config_builder()
+        .https_only(https)
+        .proxy(None)
+        .max_redirects(0)
+        .max_redirects_will_error(false)
+        .http_status_as_error(false)
+        .max_idle_connections(0)
+        .user_agent("denrei")
+        .timeout_global(Some(GATEWAY_WITHIN));
+    if https {
+        config = config.tls_config(tls()?);
+    }
+    let agent: ureq::Agent = config.build().into();
+    let answer = agent
+        .post(url)
+        .header("content-type", "application/json")
+        .send(body)?;
+    let wait = answer.headers().get("retry-after");
+    let wait = wait.and_then(|v| v.to_str().ok()?.parse().ok());
+    Ok(Answer::of_status(answer.status().as_u16(), wait))
+}
+
+/// TLS as the relay's socket has it: ring, the one provider rustls is built with, and the roots
+/// the Mac trusts.
+#[allow(deprecated)] // ring has no post-quantum key exchange.
+fn tls() -> anyhow::Result<ureq::tls::TlsConfig> {
+    use ureq::tls::{Certificate, RootCerts, TlsConfig, TlsProvider};
+    let found = rustls_native_certs::load_native_certs();
+    if found.certs.is_empty() {
+        anyhow::bail!("no root certificates: {:?}", found.errors);
+    }
+    let roots = found.certs.iter();
+    let roots = roots.map(|c| Certificate::from_der(c).to_owned());
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    Ok(TlsConfig::builder()
+        .provider(TlsProvider::Rustls)
+        .root_certs(RootCerts::from(roots))
+        .unversioned_rustls_crypto_provider(provider)
+        .build())
 }
 
 /// How requests leave this Mac.

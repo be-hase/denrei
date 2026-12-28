@@ -14,7 +14,12 @@ use denrei_proto::handshake::{
 };
 use denrei_proto::ids::{b64, id_of, parse_pub, pub_bytes, unb64};
 use denrei_proto::local::{encode_frame, take_frame};
-use denrei_proto::{ClientMessage, ProtoError, fingerprint, sealed::box_public};
+use denrei_proto::notify::{
+    ADDRESS_LIFETIME, AddressBody, CTX_ADDRESS, Content, Environment, Service, open_content,
+    seal_token,
+};
+use denrei_proto::signed::Signed;
+use denrei_proto::{ClientMessage, CommandOp, ProtoError, fingerprint, sealed::box_public};
 use p256::SecretKey;
 use p256::ecdsa::SigningKey;
 use rand_core::OsRng;
@@ -77,6 +82,42 @@ impl Identity {
             &host_key,
             &self.box_secret()?.to_bytes(),
             &unb64(sealed)?,
+        )?)
+    }
+
+    /// `notify.set` for the kinds `on`, with an address whose made-up token is sealed to the
+    /// gateway's key. The app has a key only for notifications; this device uses its box key.
+    pub(crate) fn notify_set(&self, gateway: &str, on: &[&str]) -> anyhow::Result<CommandOp> {
+        let sign = self.sign_key()?;
+        let key = b64(&box_public(&self.box_secret()?));
+        let address = AddressBody {
+            v: 1,
+            device: b64(&pub_bytes(sign.verifying_key())),
+            host: self.host_key.clone(),
+            enrollment: self.enrollment.context("the Mac gave no enrollment")?,
+            service: Service::Apns,
+            app: "app.example".into(),
+            env: Environment::Development,
+            token: seal_token(&unb64(gateway)?, sign.verifying_key(), &[7; 32], &mut OsRng)?,
+            hubs: vec![],
+            expires: denrei_daemon::util::now_secs() + ADDRESS_LIFETIME,
+        };
+        Ok(CommandOp::NotifySet {
+            on: on.iter().map(|&g| g.into()).collect(),
+            address: Some(Signed::seal(&sign, CTX_ADDRESS, &address)?),
+            key: Some(key),
+            hubs: vec![],
+        })
+    }
+
+    /// Opens what a notification from the host says.
+    pub(crate) fn open_notification(&self, message: &str) -> anyhow::Result<Content> {
+        Ok(open_content(
+            &denrei_proto::ids::decode_id(&self.host_id)?,
+            &id_of(self.sign_key()?.verifying_key()),
+            &parse_pub(&unb64(&self.host_key)?)?,
+            &self.box_secret()?.to_bytes(),
+            message,
         )?)
     }
 
