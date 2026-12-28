@@ -31,6 +31,8 @@ enum Demo: String {
     case commands
     /// Replies that name a page and an image on the Mac.
     case files
+    /// The same, with three images.
+    case images
     /// Side chats: one answered while its sheet was closed (shop), one being written (the Codex
     /// notes), one that failed (docs); none yet in the others.
     case side
@@ -137,7 +139,9 @@ enum Demo: String {
         case .commands:
             studio.demo(commandsMessages())
         case .files:
-            studio.demo(filesMessages())
+            studio.demo(filesMessages(images: ["chart.png"]))
+        case .images:
+            studio.demo(filesMessages(images: ["chart.png", "by-week.png", "by-product.png"]))
         case .side:
             studio.demo(sideMessages())
         case .tasks:
@@ -1036,7 +1040,7 @@ enum Demo: String {
             ended.formUnion(task.map { [$0] } ?? tasks(session).filter { $0["can_stop"] != nil && $0["by"] == nil }.compactMap { $0["id"] as? String })
             data = [:]
         case .fileGet(_, _, let path, _, _):
-            let file = path.hasSuffix(".html") ? Data(page.utf8) : picture()
+            let file = path.hasSuffix(".html") ? Data(page.utf8) : picture(path.hasSuffix("by-week.png") ? .systemIndigo : path.hasSuffix("by-product.png") ? .systemPink : .systemTeal)
             data = ["mime": path.hasSuffix(".html") ? "text/html" : "image/jpeg", "bytes": file.count, "version": "1",
                     "offset": 0, "data": file.base64EncodedString()]
         case .scheduleCancel(_, let task):
@@ -1120,7 +1124,7 @@ enum Demo: String {
 
     /// A picture drawn here: a phone's screen with a button cut off.
     /// A session whose replies name a page, then an image.
-    private static func filesMessages() -> [Data] {
+    private static func filesMessages(images: [String]) -> [Data] {
         let s = "claude:sales"
         func event(_ seq: Int, _ kind: String, minutes: Double, _ fields: [String: Any]) -> Data {
             json(fields.merging(["t": "event", "s": s, "seq": seq, "at": now - Int64(minutes * 60_000), "kind": kind]) { a, _ in a })
@@ -1140,8 +1144,7 @@ enum Demo: String {
                     "11月の売上レポートを`reports/november.html`に、グラフの画像を`reports/chart.png`に作りました。\n\n- 売上は**482万円**で、前の月より12%増えました\n- いちばん伸びたのは定期購入です"),
                 "files": [
                     ["path": "/Users/me/src/sales/reports/november.html", "mime": "text/html", "bytes": 6120],
-                    ["path": "/Users/me/src/sales/reports/chart.png", "mime": "image/png", "bytes": 240_000],
-                ],
+                ] + images.map { ["path": "/Users/me/src/sales/reports/\($0)", "mime": "image/png", "bytes": 240_000] },
             ]),
         ]
     }
@@ -1164,10 +1167,10 @@ enum Demo: String {
             """
     }
 
-    private static func picture() -> Data {
+    private static func picture(_ color: UIColor = .systemTeal) -> Data {
         let size = CGSize(width: 240, height: 320)
         return UIGraphicsImageRenderer(size: size).jpegData(withCompressionQuality: 0.8) { context in
-            UIColor.systemTeal.setFill()
+            color.setFill()
             context.fill(CGRect(origin: .zero, size: size))
             UIColor.white.setFill()
             UIBezierPath(roundedRect: CGRect(x: 24, y: 40, width: 192, height: 120), cornerRadius: 14).fill()

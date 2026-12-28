@@ -6,6 +6,7 @@ import WebKit
 struct FileCards: View {
     let reply: ReplyFiles
     @State private var viewing: Viewing?
+    @Namespace private var cards
     @Environment(\.displayScale) private var scale
 
     private struct Viewing: Identifiable {
@@ -33,12 +34,16 @@ struct FileCards: View {
                 }
                 .buttonStyle(.plain)
                 .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color(.separator), lineWidth: 1 / scale))
+                .matchedTransitionSource(id: file.path, in: cards)
                 .accessibilityElement(children: .combine)
             }
         }
         .fullScreenCover(item: $viewing) { viewing in
             switch viewing.file.kind {
-            case .image: ImageViewer { try await $0.file(viewing.file.path, of: reply).data }
+            case .image:
+                ImageViewer(images: reply.files.filter { $0.kind == .image }.map { file in
+                    ViewedImage(id: file.path, name: file.name) { try await $0.file(file.path, of: reply).data }
+                }, first: viewing.file.path, sources: cards)
             default: PageViewer(file: viewing.file, reply: reply)
             }
         }

@@ -293,6 +293,7 @@ struct CameraPicker: UIViewControllerRepresentable {
 struct AttachmentThumbnails: View {
     let attachments: [Attachment]
     @State private var viewing: Attachment?
+    @Namespace private var thumbnails
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -302,13 +303,18 @@ struct AttachmentThumbnails: View {
                         AttachmentThumbnail(attachment: attachment)
                     }
                     .buttonStyle(.plain)
+                    .matchedTransitionSource(id: attachment.id, in: thumbnails)
                     .accessibilityLabel("Image, \(attachment.width) by \(attachment.height)")
                 }
             }
         }
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         .fullScreenCover(item: $viewing) { attachment in
-            ImageViewer(preview: attachment.thumb.flatMap(UIImage.init(data:))) { try await $0.image(attachment.id) }
+            ImageViewer(images: attachments.map { one in
+                ViewedImage(
+                    id: one.id, name: String(localized: "Image, \(one.width) by \(one.height)"), preview: one.thumb
+                ) { try await $0.image(one.id) }
+            }, first: attachment.id, sources: thumbnails)
         }
     }
 }
@@ -332,60 +338,113 @@ private struct AttachmentThumbnail: View {
     }
 }
 
-/// One image, full size and zoomable, as `fetch` gets it (from the cache, or the Mac).
-struct ImageViewer: View {
+/// An image to open, as `fetch` gets it (from the cache, or the Mac).
+struct ViewedImage: Identifiable {
+    let id: String
+    let name: String
     /// Shown until the full image is here.
-    var preview: UIImage?
+    var preview: Data?
     let fetch: (HostConnection) async throws -> Data
-    @Environment(HostConnection.self) private var host
+}
+
+/// Images on the whole screen, one at a time: a swipe to the side goes to the next, one down closes.
+struct ImageViewer: View {
+    let images: [ViewedImage]
+    /// Where each image was opened from, by its id: the one shown goes back there.
+    let sources: Namespace.ID
     @Environment(AppLock.self) private var lock
     @Environment(\.dismiss) private var dismiss
-    @State private var image: UIImage?
-    @State private var error: String?
+    @State private var shown: String
+
+    init(images: [ViewedImage], first: String, sources: Namespace.ID) {
+        self.images = images
+        self.sources = sources
+        _shown = State(initialValue: first)
+    }
+
+    private var index: Int { images.firstIndex { $0.id == shown } ?? 0 }
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                Color.black.ignoresSafeArea()
-                if let image {
-                    ZoomableImage(image: image).ignoresSafeArea()
-                } else if let error {
-                    ContentUnavailableView("Couldn't open the image", systemImage: "photo", description: Text(error))
-                } else {
-                    if let preview {
-                        Image(uiImage: preview).resizable().scaledToFit().blur(radius: 4)
-                    }
-                    ProgressView().tint(.white)
+            TabView(selection: $shown) {
+                ForEach(Array(images.enumerated()), id: \.element.id) { at, image in
+                    ImagePage(image: image, current: at == index, near: abs(at - index) <= 1)
+                        .ignoresSafeArea()
+                        .tag(image.id)
                 }
             }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+            .ignoresSafeArea()
+            .background(Color.black.ignoresSafeArea())
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(role: .close) { dismiss() }
                 }
+                if images.count > 1 {
+                    ToolbarItem(placement: .principal) {
+                        Text(verbatim: "\(index + 1) / \(images.count)")
+                            .font(.subheadline.weight(.medium)).monospacedDigit()
+                            .padding(.horizontal, 12).padding(.vertical, 6)
+                            .glassEffect()
+                    }
+                }
             }
             .toolbarBackground(.hidden, for: .navigationBar)
         }
-        .task { await load() }
+        // The system's own: it brings the swipe down that closes.
+        .navigationTransition(.zoom(sourceID: shown, in: sources))
         .onChange(of: lock.locked) { _, locked in
             if locked { dismiss() }
         }
     }
+}
+
+/// One image, full size and zoomable.
+private struct ImagePage: View {
+    let image: ViewedImage
+    let current: Bool
+    /// Whether it is the one shown or next to it: only these are held in memory.
+    let near: Bool
+    @Environment(HostConnection.self) private var host
+    @State private var full: UIImage?
+    @State private var error: String?
+
+    var body: some View {
+        ZStack {
+            Color.black
+            if let full {
+                ZoomableImage(image: full, name: image.name, current: current)
+            } else if let error {
+                ContentUnavailableView("Couldn't open the image", systemImage: "photo", description: Text(error))
+            } else {
+                if let preview = image.preview.flatMap(UIImage.init(data:)) {
+                    Image(uiImage: preview).resizable().scaledToFit().blur(radius: 4)
+                }
+                ProgressView().tint(.white)
+            }
+        }
+        .task(id: near) {
+            if near { await load() } else { full = nil }
+        }
+    }
 
     private func load() async {
+        guard full == nil else { return }
+        error = nil
         do {
-            let data = try await fetch(host)
-            guard let full = await Self.decoded(data) else {
-                error = String(localized: "This image can't be read.")
-                return
-            }
-            image = full
+            let data = try await image.fetch(host)
+            let decoded = await Self.decoded(data)
+            guard !Task.isCancelled else { return }
+            full = decoded
+            if decoded == nil { error = String(localized: "This image can't be read.") }
         } catch {
+            guard !Task.isCancelled else { return }
             self.error = error.words(for: .image).text
         }
     }
 }
 
-extension ImageViewer {
+extension ImagePage {
     /// The image, no larger than a screen can use: one of the Mac's own may be of any size.
     private nonisolated static func decoded(_ data: Data) async -> UIImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
@@ -402,16 +461,23 @@ extension ImageViewer {
 /// Pinch and double tap to zoom.
 private struct ZoomableImage: UIViewRepresentable {
     let image: UIImage
+    let name: String
+    /// Whether it is the one shown: swiped away, it goes back to its whole size.
+    let current: Bool
 
     func makeUIView(context: Context) -> UIScrollView {
         let scroll = UIScrollView()
         scroll.delegate = context.coordinator
         scroll.minimumZoomScale = 1
         scroll.maximumZoomScale = 6
+        scroll.contentInsetAdjustmentBehavior = .never
         scroll.showsVerticalScrollIndicator = false
         scroll.showsHorizontalScrollIndicator = false
         let view = UIImageView(image: image)
         view.contentMode = .scaleAspectFit
+        view.isAccessibilityElement = true
+        view.accessibilityTraits = .image
+        view.accessibilityLabel = name
         view.translatesAutoresizingMaskIntoConstraints = false
         scroll.addSubview(view)
         NSLayoutConstraint.activate([
@@ -429,7 +495,9 @@ private struct ZoomableImage: UIViewRepresentable {
         return scroll
     }
 
-    func updateUIView(_ scroll: UIScrollView, context: Context) {}
+    func updateUIView(_ scroll: UIScrollView, context: Context) {
+        if !current { scroll.setZoomScale(1, animated: false) }
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 

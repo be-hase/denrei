@@ -161,6 +161,38 @@ final class Screens: XCTestCase {
         try check(app, "40c-image")
     }
 
+    /// The images a reply names: a swipe to the side goes to the next, one down closes.
+    @MainActor func test41ImageSwipes() throws {
+        let app = launch("images")
+        open(app, "sales")
+        let card = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'chart.png'")).firstMatch
+        XCTAssert(card.waitForExistence(timeout: 5))
+        card.tap()
+        XCTAssert(app.staticTexts["1 / 3"].waitForExistence(timeout: 5))
+        sleep(1)
+        try check(app, "41-image-first")
+        app.swipeLeft()
+        XCTAssert(app.staticTexts["2 / 3"].waitForExistence(timeout: 3))
+        sleep(1)
+        try check(app, "41b-image-second")
+        // Zoomed in, a swipe moves the image.
+        let middle = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        app.images["by-week.png"].firstMatch.doubleTap()
+        sleep(1)
+        middle.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.4)))
+        sleep(1)
+        XCTAssert(app.staticTexts["2 / 3"].exists)
+        try check(app, "41c-image-zoomed")
+        app.images["by-week.png"].firstMatch.doubleTap()
+        sleep(1)
+        app.swipeRight()
+        XCTAssert(app.staticTexts["1 / 3"].waitForExistence(timeout: 3))
+        sleep(1)
+        app.swipeDown()
+        XCTAssert(app.staticTexts["1 / 3"].waitForNonExistence(timeout: 3))
+        XCTAssert(card.isHittable)
+    }
+
     @MainActor func test18eToTheEnd() throws {
         var app = launch("sessions")
         open(app, "shop")

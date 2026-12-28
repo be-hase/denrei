@@ -106,7 +106,8 @@ fun FileCards(reply: ReplyFiles, host: HostConnection) {
         if (file.page) {
             PageSheet(file, reply, host) { viewing = null }
         } else {
-            ImageViewer(file.path, file.name, null, { host.file(reply, file.path).data }) { viewing = null }
+            val images = reply.files.filter { !it.page }
+            ImageViewer(images.map { ViewedImage(it.path, it.name) { host.file(reply, it.path).data } }, images.indexOf(file)) { viewing = null }
         }
     }
 }

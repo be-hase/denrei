@@ -312,6 +312,7 @@ Besides the table, Settings covers these:
   - **Images no longer kept.** An instruction the Mac drops because an image is no longer kept (`prompt.state` `rejected` with `attachment_gone`) says so in the timeline, and its text goes back into the composer, or stays in its bubble ([Instructions not delivered](#session)).
 - At most two images are prepared at a time, off the main thread.
 - Images in the timeline (a device's instruction in `message.user.attachments`, the agent's in `tool.finished.image`) show the daemon's preview (`thumb`) at once, and the full image, fetched with `attach.get` when opened (and kept in the app's cache), in a zoomable viewer. The device that sent an image shows its own copy.
+  - **The viewer** takes the whole screen. A swipe down closes it, as **Close** does, and the image goes back to where it was opened from. A swipe to the side goes to the next image of the same row in the timeline, or of the same reply's files; with more than one, the viewer says which it is (`2 / 3`). While an image is zoomed in, a swipe moves it, and at its edge goes on to the next. Only the image shown and those next to it are held in memory.
   - **Cache.** The cache is in the app's Caches directory, one folder per Mac, and limited to 200 MiB in all. An image not shown or sent for 7 days goes, as do the copies of an upload given up and the images of a session once it closes (opened again, they are fetched from the Mac while it keeps them).
 
 ## Files a reply names
