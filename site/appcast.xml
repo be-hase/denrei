@@ -7,6 +7,22 @@
     <language>en</language>
     <sparkle:bundleIdentifier>io.github.be-hase.denrei.mac</sparkle:bundleIdentifier>
     <item>
+      <title>Denrei for Mac 0.2.11</title>
+      <pubDate>Mon, 28 Dec 2026 22:31:29 GMT</pubDate>
+      <sparkle:version>17</sparkle:version>
+      <sparkle:shortVersionString>0.2.11</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/be-hase/denrei/releases/tag/v0.2.11</sparkle:fullReleaseNotesLink>
+      <description sparkle:format="markdown"><![CDATA[
+## Changes
+
+- **Notifications.** Your device is told when work waits for you (an approval, a question, an error, or an instruction that wasn't delivered) and when it is finished, in the versions of the app that have **Notifications** in their settings. They go through Denrei's gateway and Apple's or Google's push service. What they say is encrypted, and only your device can read it. A Mac set to the local network only sends them through its hub.
+- **Pages and images.** The HTML pages and images on the Mac that a reply names can be opened from the phone, in the versions of the app that show them under the reply.
+- **Android.** The [Android app](https://github.com/be-hase/denrei/releases/tag/android-v0.1.0) works with this version.
+]]></description>
+      <enclosure url="https://github.com/be-hase/denrei/releases/download/v0.2.11/denrei-mac-0.2.11.zip" length="19676485" type="application/octet-stream" sparkle:edSignature="aJLugm425aLtgfRqz4woCaRC5z4CjZ5IozLDobEHSWObqRuhX1zImyeba8Rn4X7w13oimldKYpbDueTLyGVXDA=="/>
+    </item>
+    <item>
       <title>Denrei for Mac 0.2.10</title>
       <pubDate>Sat, 26 Dec 2026 14:15:02 GMT</pubDate>
       <sparkle:version>16</sparkle:version>
