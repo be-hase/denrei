@@ -139,14 +139,14 @@ class Notifications(private val core: Core, private val kept: Kept, private val 
         val on = wanted
         if (registering || (if (on) fresh else token == null)) return
         registering = true
+        // Taken back or not, once it is tried: it registers again when that is wanted.
+        if (!on) fresh = false
         system?.register(on) { worked ->
             registering = false
             failed = on && !worked && token == null
-            if (worked) {
-                fresh = on
-                if (!on) keep(null)
-            }
-            if (worked && on != wanted) register()
+            if (worked && on) fresh = true
+            if (worked && !on) keep(null)
+            if (on != wanted) register()
         }
     }
 
@@ -173,7 +173,6 @@ class Notifications(private val core: Core, private val kept: Kept, private val 
         val mac = hosts().find { it.id == host } ?: return
         val says = core.call("read_notification", "host" to host, "message" to message) as? JsonObject
         val session = says?.str("s")
-        if (session != null && inSight == host to session) return
         val event = says?.str("event")
         val seen = event != null && when (seen(event, replaces, says.long("t") ?: 0, now)) {
             Seen.NEW -> false
@@ -181,6 +180,8 @@ class Notifications(private val core: Core, private val kept: Kept, private val 
             // FCM delivers in no order: the newer one stays.
             Seen.OLD -> return
         }
+        // Counted as shown: the user sees it.
+        if (session != null && inSight == host to session) return
         val text = says?.str("reason")?.let(::words)
         val title = says?.str("title")?.takeIf { !preferences.appLock } ?: mac.name
         system?.show(
@@ -196,8 +197,8 @@ class Notifications(private val core: Core, private val kept: Kept, private val 
     /** Whether an event was shown before, or a later one of the same session was. It counts as shown from now on. */
     private fun seen(event: String, replaces: String, t: Long, now: Long): Seen {
         val all = kept.json(SEEN)?.objects("list").orEmpty().filter { now - (it.long("at") ?: 0) < OLDEST }
-        if (all.any { it.str("event") == event }) return Seen.AGAIN
         if (all.any { it.str("replaces") == replaces && (it.long("t") ?: 0) > t }) return Seen.OLD
+        if (all.any { it.str("event") == event }) return Seen.AGAIN
         val new = jsonOf("event" to event, "replaces" to replaces, "t" to t, "at" to now)
         kept[SEEN] = jsonOf("list" to (all + new).takeLast(MOST)).toString()
         return Seen.NEW

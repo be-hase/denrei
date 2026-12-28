@@ -116,6 +116,22 @@ class NotificationsTest {
     }
 
     @Test
+    fun `wanted again while it is taken back, it is registered again`() {
+        notifications
+        system.registers.last().second(true)
+        notifications.registered("fid")
+        val paired = hosts
+        hosts = emptyList()
+        notifications.changed()
+        hosts = paired
+        notifications.changed()
+        assertEquals(listOf(true, false), system.registers.map { it.first })
+        // It may have worked all the same.
+        system.registers.last().second(false)
+        assertEquals(listOf(true, false, true), system.registers.map { it.first })
+    }
+
+    @Test
     fun `without a connection to Google it says so, and tries again later`() {
         notifications
         system.registers.last().second(false)
@@ -163,6 +179,8 @@ class NotificationsTest {
         assertFalse(system.notices.values.single().silent)
         arrives("e0", 120)
         assertEquals("an older one comes late", "Stopped by an error", system.notices.values.single().text)
+        arrives()
+        assertEquals("and so does one told again", "Stopped by an error", system.notices.values.single().text)
         preferences.appLock = true
         arrives("e3", 160, "\"done\"")
         assertEquals("the lock keeps the title", "Desk", system.notices.values.single().title)
@@ -187,6 +205,8 @@ class NotificationsTest {
         arrives("e2", 150)
         assertTrue(system.notices.isEmpty())
         notifications.sees("h1", "claude:1", false)
+        arrives("e0", 120)
+        assertTrue("older than what the user saw", system.notices.isEmpty())
         arrives("e3", 160)
         assertEquals(1, system.notices.size)
         notifications.forgot("h1")
