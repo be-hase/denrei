@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Denrei: Claude CodeとCodexをiPhoneからリモートコントロール</title>
-<meta name="description" content="MacのClaude CodeとCodexに、iPhoneから指示を出すアプリ。iPhoneとMacが直接つながり、あいだに会話を預かるサーバーはありません。">
+<title>Denrei: Claude CodeとCodexをスマートフォンからリモートコントロール</title>
+<meta name="description" content="MacのClaude CodeとCodexに、スマートフォンから指示を出すアプリ。スマートフォンとMacが直接つながり、あいだに会話を預かるサーバーはありません。">
 <link rel="canonical" href="https://denrei.hsbrysk.dev/ja/">
 <link rel="alternate" hreflang="en" href="https://denrei.hsbrysk.dev/">
 <link rel="alternate" hreflang="ja" href="https://denrei.hsbrysk.dev/ja/">
@@ -51,9 +51,9 @@
     <div>
       <img class="hero-icon" src="../assets/icon.svg" alt="" width="72" height="72">
       <h1>Denrei</h1>
-      <p class="tagline"><span>Claude CodeとCodexを、</span><span>iPhoneから</span><span>リモートコントロール。</span></p>
-      <p class="lead">Macで動かしているClaude CodeやCodexに、外から指示を出すアプリです。許可待ちで止まっていないか、わざわざ席に戻って確かめなくて済みます。</p>
-      <p class="lead">iPhoneとMacは直接つながります。あいだに会話を預かるサーバーはありません。</p>
+      <p class="tagline"><span>Claude CodeとCodexを、</span><span>スマートフォンから</span><span>リモートコントロール。</span></p>
+      <p class="lead">Macで動かしているClaude CodeやCodexに、外から指示を出すアプリです。許可待ちで止まったときや、作業が終わったときには、通知が届きます。</p>
+      <p class="lead">スマートフォンとMacは直接つながります。あいだに会話を預かるサーバーはありません。</p>
       <p class="actions">
         <a class="button primary" href="#start">使い始める</a>
         <a class="button" href="#how">接続の仕組みを見る</a>
@@ -70,7 +70,7 @@
   </section>
 
   <div class="note">
-    <p><strong>iPhoneアプリは、まだApp Storeにありません。</strong>準備中です。それまでは<a href="https://github.com/be-hase/denrei/blob/main/docs/spec/08-setup-and-operations.md#building-it-yourself">自分でビルド</a>して使えます。Mac側のアプリは、GitHubとHomebrewで配っています。</p>
+    <p><strong>AndroidアプリとMac側のアプリは、<a href="https://github.com/be-hase/denrei/releases">GitHub</a>で配っています</strong>（MacはHomebrewでも）。iPhoneアプリは、App Storeに出す準備をしています。それまでは<a href="https://github.com/be-hase/denrei/blob/main/docs/spec/08-setup-and-operations.md#building-it-yourself">自分でビルド</a>して使えます。</p>
   </div>
 
   <section aria-labelledby="what">
@@ -212,7 +212,7 @@
           <p>まずDenreiのゲートウェイを通して、お互いのアドレスなど、接続に必要な情報を教え合います。そのあとはWebRTCで直接つながるので、会話はゲートウェイを通りません。</p>
           <ul>
             <li>会社のWi-Fiなど、直接つなげない組み合わせもあります。そのときはMacをiPhoneのインターネット共有につないでください。</li>
-            <li>ゲートウェイを通るのは、ほかにペアリングと登録解除の連絡だけです。</li>
+            <li>ゲートウェイを通るのは、ほかにペアリング、登録解除、通知の連絡だけです。</li>
           </ul>
         </div>
       </article>
@@ -264,6 +264,7 @@
           <li>Macがつながっている時間と、そのIPアドレス</li>
           <li>MacとiPhoneの公開鍵と、Macが出した送信の許可</li>
           <li>リクエストごとのIPアドレス、日時、大きさ</li>
+          <li>通知の宛先。AppleかGoogleの配信サービスに渡すために使います。</li>
         </ul>
         <p class="foot">ログは残しません。使いすぎを防ぐための回数とIDを、メモリに1、2分持つだけです。</p>
       </div>
@@ -272,9 +273,9 @@
         <ul role="list">
           <li>会話。そもそも通りません。</li>
           <li>通るものの中身。暗号化されていて開けません。</li>
+          <li>通知の内容。読めるのは受け取るデバイスだけです。</li>
           <li>名前やメールアドレス。聞いていません。</li>
         </ul>
-        <p class="foot">プッシュ通知も使っていません。</p>
       </div>
     </div>
     <p class="prose">くわしくは<a href="privacy/">プライバシーポリシー</a>に書きました。</p>
@@ -282,7 +283,7 @@
 
   <section aria-labelledby="start">
     <h2 id="start">インストールと使い方</h2>
-    <p class="section-lead">macOS 26、iOSまたはiPadOS 26以降で動きます。Macには、Claude Code（2.1.354以降）かCodex（0.179.0以降）を入れて、サインインしておいてください。</p>
+    <p class="section-lead">macOS 26以降のMacと、iOSまたはiPadOS 26以降のiPhone・iPad、Android 10以降のデバイスで動きます。Macには、Claude Code（2.1.354以降）かCodex（0.179.0以降）を入れて、サインインしておいてください。</p>
     <ol class="setup" role="list">
       <li>
         <h3>Denrei for Macをインストールする</h3>
@@ -291,8 +292,9 @@
         <p><a href="https://github.com/be-hase/denrei/releases">GitHub Releases</a>からダウンロードして、「アプリケーション」フォルダに入れてもかまいません。開くとメニューバーに入ります。ローカルネットワークへのアクセスを聞かれたら、許可してください。新しい版が出ると、アプリが知らせます。</p>
       </li>
       <li>
-        <h3>iPhoneとペアリングする <span class="badge">アプリは準備中</span></h3>
-        <p>iPhoneアプリはApp Storeに出す準備をしています。<a href="https://github.com/be-hase/denrei/blob/main/docs/spec/08-setup-and-operations.md#building-it-yourself">自分でビルドする場合</a>（英語）は、Apple Developer Programへの登録と、Cloudflareのアカウントが要ります。</p>
+        <h3>アプリを入れてペアリングする</h3>
+        <p><strong>Android：</strong><a href="https://github.com/be-hase/denrei/releases">GitHub Releases</a>からAPKをダウンロードして開きます。インストールの許可を求められたら、許可してください。新しい版は自動では入らないので、同じページから入れ直します。</p>
+        <p><strong>iPhone・iPad：</strong>App Storeに出す準備をしています。<a href="https://github.com/be-hase/denrei/blob/main/docs/spec/08-setup-and-operations.md#building-it-yourself">自分でビルドする場合</a>（英語）は、Apple Developer Programへの登録と、Cloudflareのアカウントが要ります。</p>
         <p>Macのメニューで<strong>「新しいデバイスをペアリング…」</strong>を選び、出てきたQRコードをアプリの<strong>「Macとペアリング」</strong>で読み取ります。両方の画面に同じ6つの単語が出たら、どちらも<strong>「単語が一致」</strong>を押して終わりです。iPhoneでもローカルネットワークへのアクセスを聞かれるので、許可してください。</p>
         <div class="pair-shots">
           <figure>

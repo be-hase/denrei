@@ -7,8 +7,9 @@ Website: [denrei.hsbrysk.dev](https://denrei.hsbrysk.dev/) ([privacy policy](htt
 > **Status: early release.**
 >
 > - **Released:** Denrei for Mac 0.2.10, signed with Developer ID and notarized: `brew install --cask be-hase/tap/denrei`, or the zip from [GitHub Releases](https://github.com/be-hase/denrei/releases). It updates itself. It runs Claude Code 2.1.354 or later and Codex 0.179.0 or later, and needs no plugin in either. The production gateway, with the relay described here, is deployed.
-> - **Coming:** the iPhone app on the App Store. Until then, build the iOS app yourself ([setup](docs/spec/08-setup-and-operations.md#building-it-yourself)). The Android app is built the same way ([android/README.md](android/README.md)), and has run only in an emulator.
-> - **Tested:** the end-to-end tests run on one machine, and the apps run on a real iPhone and Mac, over the local network and over the internet through the relay of a deployed gateway. Wider testing on more devices and networks is still to do ([roadmap](docs/spec/09-roadmap.md)).
+> - **Released for Android:** the app, for Android 10 or later, as an APK on [GitHub Releases](https://github.com/be-hase/denrei/releases). It isn't on Google Play and doesn't update itself.
+> - **Coming:** the iPhone app on the App Store. Until then, build the iOS app yourself ([setup](docs/spec/08-setup-and-operations.md#building-it-yourself)).
+> - **Tested:** the end-to-end tests run on one machine, and the apps run on a real iPhone, a Pixel 9 Pro Fold and a Mac, over the local network and over the internet through the relay of a deployed gateway. Wider testing on more devices and networks is still to do ([roadmap](docs/spec/09-roadmap.md)).
 
 ## What it does
 
@@ -22,6 +23,7 @@ From the native Denrei iPhone app, you start a Claude Code or Codex session in o
 - See the commands and subagents that run in the background, and stop them
 - See at a glance, in a widget, which sessions need you
 - Stop the current turn
+- Get a notification when work waits for you or is finished
 
 Back at your desk, `denrei resume` or the menu of Denrei for Mac opens the same conversation in a terminal. One that is open there can be read along on the phone; close it there, or tap **Continue Here** on the phone, and it goes on on the phone. While the Claude desktop app only shows it, you can use it from the phone as it is. Codex lets only one app at a time have a conversation: while the ChatGPT app has it, the phone can read it or go on in a copy, and **Try Again** in the ChatGPT app takes back one the phone has, once nothing runs in it. An archived Codex conversation can be unarchived from the phone. Nothing is installed in Claude Code or Codex.
 

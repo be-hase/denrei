@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Denrei: remote control for Claude Code and Codex from your iPhone</title>
-<meta name="description" content="Denrei lets you follow and steer the Claude Code and Codex sessions on your own Mac from your own iPhone. Direct, end-to-end encrypted, no account.">
+<title>Denrei: remote control for Claude Code and Codex from your phone</title>
+<meta name="description" content="Denrei lets you follow and steer the Claude Code and Codex sessions on your own Mac from your own phone. Direct, end-to-end encrypted, no account.">
 <link rel="canonical" href="https://denrei.hsbrysk.dev/">
 <link rel="alternate" hreflang="en" href="https://denrei.hsbrysk.dev/">
 <link rel="alternate" hreflang="ja" href="https://denrei.hsbrysk.dev/ja/">
@@ -51,8 +51,8 @@
     <div>
       <img class="hero-icon" src="assets/icon.svg" alt="" width="72" height="72">
       <h1>Denrei</h1>
-      <p class="tagline">Remote control for Claude Code and Codex, from your iPhone.</p>
-      <p class="lead">Follow and steer the sessions on your own Mac while you are away from your desk. The conversation stays between your own devices, encrypted end to end: no server carries it, and there is no account to create.</p>
+      <p class="tagline">Remote control for Claude Code and Codex, from your phone.</p>
+      <p class="lead">Follow and steer the sessions on your own Mac while you are away from your desk, and get a notification when work waits for you or is finished. The conversation stays between your own devices, encrypted end to end: no server carries it, and there is no account to create.</p>
       <p class="actions">
         <a class="button primary" href="#start">Get started</a>
         <a class="button" href="#how">How it works</a>
@@ -69,7 +69,7 @@
   </section>
 
   <div class="note">
-    <p><strong>Denrei is in early release.</strong> Denrei for Mac is out, on GitHub Releases and Homebrew. The iOS app is coming soon on the App Store; until then, you can <a href="https://github.com/be-hase/denrei/blob/main/docs/spec/08-setup-and-operations.md#building-it-yourself">build it yourself</a>.</p>
+    <p><strong>Denrei is in early release.</strong> Denrei for Mac and the Android app are out, on <a href="https://github.com/be-hase/denrei/releases">GitHub Releases</a>, and the Mac app on Homebrew too. The iOS app is coming soon on the App Store; until then, you can <a href="https://github.com/be-hase/denrei/blob/main/docs/spec/08-setup-and-operations.md#building-it-yourself">build it yourself</a>.</p>
   </div>
 
   <section aria-labelledby="what">
@@ -214,7 +214,7 @@
         </figure>
         <div>
           <h4><span class="num">2</span>Across the internet</h4>
-          <p>The Mac keeps a connection open to the Denrei gateway. The gateway relays only a few sealed requests, such as the ones that set a connection up or unpair a device. The iPhone and the Mac then connect directly, with a WebRTC data channel.</p>
+          <p>The Mac keeps a connection open to the Denrei gateway. The gateway relays only a few sealed requests, such as the ones that set a connection up, unpair a device or carry a notification. The iPhone and the Mac then connect directly, with a WebRTC data channel.</p>
           <ul>
             <li>The session's channel never goes through the gateway or any other server.</li>
             <li>When both networks block direct connections, it doesn't connect, and the app says so. Join the Mac to your iPhone's Personal Hotspot instead.</li>
@@ -261,7 +261,7 @@
     </div>
 
     <h3 class="sub" id="gateway">What the gateway sees</h3>
-    <p class="prose">The gateway is a small Cloudflare Worker. It forwards the sealed requests that set a connection up, or unpair a device, at once. What it relays is encrypted for the receiving side and opened only there.</p>
+    <p class="prose">The gateway is a small Cloudflare Worker. It forwards the sealed requests that set a connection up, unpair a device, or carry a notification, at once. What it relays is encrypted for the receiving side and opened only there.</p>
     <div class="sees">
       <div class="yes">
         <h4>It sees</h4>
@@ -269,6 +269,7 @@
           <li>When a Mac is connected to it, and from which IP address.</li>
           <li>The public signing keys of the Mac and the device, and the Mac's grant that lets the device send to it.</li>
           <li>The IP address, the time and the size of each request.</li>
+          <li>Where a notification goes, to hand it to Apple's or Google's push service.</li>
         </ul>
         <p class="foot">It keeps nothing of what it relays, and no request logs. In memory only, it holds rate-limit counters for about a minute and recent request ids for about two minutes.</p>
       </div>
@@ -277,9 +278,9 @@
         <ul role="list">
           <li>Your conversation: the session's channel doesn't pass through it.</li>
           <li>What is in the requests it relays: it can't open them.</li>
+          <li>What a notification says: only your device can read it.</li>
           <li>An account, a name or an email address: there are none.</li>
         </ul>
-        <p class="foot">Denrei sends no push notifications.</p>
       </div>
     </div>
     <p class="prose">The details are in the <a href="privacy/">Privacy Policy</a>.</p>
@@ -287,7 +288,7 @@
 
   <section aria-labelledby="start">
     <h2 id="start">Get started</h2>
-    <p class="section-lead">You need a Mac with macOS 26 or later, an iPhone or iPad with iOS or iPadOS 26 or later, and Claude Code (2.1.354 or later) or Codex (0.179.0 or later) on the Mac, installed and signed in.</p>
+    <p class="section-lead">You need a Mac with macOS 26 or later, an iPhone or iPad with iOS or iPadOS 26 or later or a device with Android 10 or later, and Claude Code (2.1.354 or later) or Codex (0.179.0 or later) on the Mac, installed and signed in.</p>
     <ol class="setup" role="list">
       <li>
         <h3>Install Denrei for Mac</h3>
@@ -296,8 +297,9 @@
         <p>or download it from <a href="https://github.com/be-hase/denrei/releases">GitHub Releases</a> and move it to Applications. Open it, and allow access to the local network when macOS asks. It stays in the menu bar.</p>
       </li>
       <li>
-        <h3>Pair your iPhone <span class="badge">App coming soon</span></h3>
-        <p>The Denrei app is coming soon on the App Store. Until then, you can <a href="https://github.com/be-hase/denrei/blob/main/docs/spec/08-setup-and-operations.md#building-it-yourself">build it yourself</a>, which needs an Apple Developer Program membership and a Cloudflare account.</p>
+        <h3>Install the app and pair it</h3>
+        <p><strong>Android:</strong> download the APK from <a href="https://github.com/be-hase/denrei/releases">GitHub Releases</a> and open it. Allow the installation if Android asks. It doesn't update itself: install new versions from the same page.</p>
+        <p><strong>iPhone and iPad:</strong> the app is coming soon on the App Store. Until then, you can <a href="https://github.com/be-hase/denrei/blob/main/docs/spec/08-setup-and-operations.md#building-it-yourself">build it yourself</a>, which needs an Apple Developer Program membership and a Cloudflare account.</p>
         <p>On the Mac, choose <strong>Pair a New Device…</strong> in the menu. In the app, choose <strong>Pair a Mac</strong> and scan the QR code. Compare the six words on the two screens: if they are the same, tap <strong>Words match</strong> on the iPhone and click <strong>Words Match</strong> on the Mac. You do this once for each device. On the same network, both the app and Denrei for Mac need access to the local network.</p>
         <div class="pair-shots">
           <figure>
