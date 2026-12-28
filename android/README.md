@@ -6,7 +6,7 @@ The Android app: Kotlin and Jetpack Compose, on the Rust cores [`denrei-device`]
 
 It needs:
 
-- JDK 17 (`mise install`)
+- JDK 21 (`mise install`)
 - The Android SDK with the platform and the NDK that [`app/build.gradle.kts`](app/build.gradle.kts) names (`compileSdk`, `ndkVersion`). Say where it is in `ANDROID_HOME`, or as `sdk.dir` in `local.properties`
 - The Rust targets: `rustup target add aarch64-linux-android x86_64-linux-android`
 

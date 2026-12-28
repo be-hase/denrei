@@ -131,6 +131,7 @@ JAVA_LIBRARIES = [
                    "com.google.errorprone", "com.google.guava", "com.google.j2objc"],
     },
     {"name": "ZXing", "groups": ["com.google.zxing"], "license": "Apache-2.0", "files": APACHE},
+    {"name": "Highlights", "groups": ["dev.snipme"], "license": "Apache-2.0", "files": APACHE},
     {"name": "JSpecify", "groups": ["org.jspecify"], "license": "Apache-2.0", "files": APACHE},
     {"name": "javax.inject", "groups": ["javax.inject"], "license": "Apache-2.0", "files": APACHE},
     {

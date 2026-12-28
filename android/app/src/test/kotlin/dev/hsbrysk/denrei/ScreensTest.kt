@@ -29,6 +29,7 @@ import dev.hsbrysk.denrei.model.obj
 import dev.hsbrysk.denrei.model.parseObject
 import dev.hsbrysk.denrei.model.str
 import dev.hsbrysk.denrei.model.text
+import dev.hsbrysk.denrei.ui.CodeColors
 import dev.hsbrysk.denrei.ui.DenreiTheme
 import dev.hsbrysk.denrei.ui.LocalShell
 import dev.hsbrysk.denrei.ui.Navigation
@@ -36,6 +37,7 @@ import dev.hsbrysk.denrei.ui.Shell
 import java.io.File
 import java.util.Locale
 import java.util.TimeZone
+import kotlinx.coroutines.Dispatchers
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -88,6 +90,7 @@ class ScreensTest {
     fun prepare() {
         val directory = System.getenv("DENREI_PICTURES")
         assumeTrue("no DENREI_PICTURES", directory != null)
+        CodeColors.on = Dispatchers.Unconfined
         out = File(directory!!)
         TimeZone.setDefault(TimeZone.getTimeZone("UTC"))
         useStrings(if (look[0] == "ja") Locale.JAPANESE else Locale.ENGLISH)

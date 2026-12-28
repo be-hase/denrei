@@ -29,6 +29,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -237,7 +238,7 @@ internal fun fileLine(link: String): String? {
 
 private const val FOLDED = 30
 
-/** Code, a tool's input or its output, folded when long. [colored]: by its language, for a diff. */
+/** Code, a tool's input or its output, folded when long. [colored]: by its language. */
 @Composable
 fun CodeBlock(language: String?, code: String, colored: Boolean = false) {
     val context = LocalContext.current
@@ -248,7 +249,19 @@ fun CodeBlock(language: String?, code: String, colored: Boolean = false) {
     val good = signals.good
     val bad = signals.bad
     val isDiff = colored && language?.lowercase() in setOf("diff", "patch")
-    val text = remember(shown, isDiff, good) { if (isDiff) diffColored(shown, good, bad) else AnnotatedString(shown.joinToString("\n")) }
+    val syntax = if (colored) CodeColors.language(language) else null
+    val palette = signals.code
+    // Its text shows at once, and gets its colours a moment later. The whole of it is coloured, as a
+    // comment or a string may end below the fold.
+    var colors by remember(syntax, palette) { mutableStateOf(syntax?.let { CodeColors.known(code, it, palette) }) }
+    LaunchedEffect(code, syntax, palette) { if (syntax != null) colors = CodeColors.color(code, syntax, palette) }
+    val text = remember(shown, isDiff, colors, good) {
+        if (isDiff) return@remember diffColored(shown, good, bad)
+        val plain = shown.joinToString("\n")
+        val before = colors?.takeIf { code.startsWith(it.text) } ?: return@remember AnnotatedString(plain)
+        // While a reply is being written, what was there keeps its colours.
+        if (before.length < plain.length) before + AnnotatedString(plain.substring(before.length)) else before.subSequence(0, plain.length)
+    }
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceContainer)) {
         Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Quiet(language ?: tr("Code"), Modifier.weight(1f))

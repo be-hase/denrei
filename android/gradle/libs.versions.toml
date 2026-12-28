@@ -14,6 +14,7 @@ serialization = "1.13.0"
 coroutines = "1.11.0"
 zxing = "3.6.0"
 commonmark = "0.33.0"
+highlights = "1.2.0"
 junit = "4.13.2"
 robolectric = "4.18.1"
 roborazzi = "1.84.0"
@@ -40,6 +41,7 @@ zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
 commonmark = { module = "org.commonmark:commonmark", version.ref = "commonmark" }
 commonmark-tables = { module = "org.commonmark:commonmark-ext-gfm-tables", version.ref = "commonmark" }
 commonmark-strikethrough = { module = "org.commonmark:commonmark-ext-gfm-strikethrough", version.ref = "commonmark" }
+highlights = { module = "dev.snipme:highlights-jvm", version.ref = "highlights" }
 junit = { module = "junit:junit", version.ref = "junit" }
 compose-ui-test = { module = "androidx.compose.ui:ui-test-junit4" }
 robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectric" }

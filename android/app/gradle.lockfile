@@ -142,6 +142,7 @@ com.google.guava:guava:33.3.1-android=releaseRuntimeClasspath
 com.google.guava:listenablefuture:9999.0-empty-to-avoid-conflict-with-guava=releaseRuntimeClasspath
 com.google.j2objc:j2objc-annotations:3.0.0=releaseRuntimeClasspath
 com.google.zxing:core:3.6.0=releaseRuntimeClasspath
+dev.snipme:highlights-jvm:1.2.0=releaseRuntimeClasspath
 jakarta.inject:jakarta.inject-api:2.0.1=releaseRuntimeClasspath
 javax.inject:javax.inject:1=releaseRuntimeClasspath
 org.checkerframework:checker-qual:3.43.0=releaseRuntimeClasspath

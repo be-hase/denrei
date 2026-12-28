@@ -74,6 +74,7 @@ dependencies {
     implementation(libs.commonmark)
     implementation(libs.commonmark.tables)
     implementation(libs.commonmark.strikethrough)
+    implementation(libs.highlights)
     testImplementation(libs.junit)
     testImplementation(libs.coroutines.test)
     // The screens are drawn on the Mac, without an emulator.

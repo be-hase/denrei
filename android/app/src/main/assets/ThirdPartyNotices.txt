@@ -180,6 +180,10 @@ ZXing (Apache-2.0)
   com.google.zxing:core 3.6.0
   LICENSE: license text [1]
 
+Highlights (Apache-2.0)
+  dev.snipme:highlights-jvm 1.2.0
+  LICENSE: license text [1]
+
 JSpecify (Apache-2.0)
   org.jspecify:jspecify 1.0.0
   LICENSE: license text [1]

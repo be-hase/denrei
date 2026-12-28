@@ -25,18 +25,27 @@ data class Signals(
     /** Behind an instruction. */
     val bubble: Color,
     val faint: Color,
+    val code: CodePalette,
 )
 
 private val lightSignals = Signals(
     good = Color(0xFF1B7A33), bad = Color(0xFFC02617), warning = Color(0xFF9A5200),
     addedLine = Color(0x2634C759), removedLine = Color(0x26FF3B30), hunkLine = Color(0x142B5BE8),
     bubble = Color(0x262B5BE8), faint = Color(0x0F000000),
+    code = CodePalette(
+        keyword = Color(0xFFAA0D91), string = Color(0xFFC41A16), number = Color(0xFF1C00CF), comment = Color(0xFF007400),
+        annotation = Color(0xFF643820),
+    ),
 )
 
 private val darkSignals = Signals(
     good = Color(0xFF4CD471), bad = Color(0xFFFF7A70), warning = Color(0xFFFFB454),
     addedLine = Color(0x3334C759), removedLine = Color(0x33FF453A), hunkLine = Color(0x1F8FB0FF),
     bubble = Color(0x522B5BE8), faint = Color(0x1AFFFFFF),
+    code = CodePalette(
+        keyword = Color(0xFFFC5FA3), string = Color(0xFFFC6A5D), number = Color(0xFF41A1C0), comment = Color(0xFF7F8C98),
+        annotation = Color(0xFFFC5FA3),
+    ),
 )
 
 private val LocalSignals = staticCompositionLocalOf { lightSignals }
