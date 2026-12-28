@@ -164,6 +164,7 @@ fun Screen(
     actions: @Composable RowScope.() -> Unit = {},
     close: Boolean = false,
     floating: @Composable () -> Unit = {},
+    bottom: @Composable () -> Unit = {},
     content: @Composable (PaddingValues) -> Unit,
 ) = Scaffold(
     topBar = {
@@ -183,6 +184,7 @@ fun Screen(
             actions = actions,
         )
     },
+    bottomBar = bottom,
     floatingActionButton = floating,
     content = content,
 )
@@ -195,6 +197,7 @@ fun FullSheet(
     /** False while something is under way that isn't to be closed by accident. */
     dismissable: Boolean = true,
     actions: @Composable RowScope.() -> Unit = {},
+    bottom: @Composable () -> Unit = {},
     content: @Composable (PaddingValues) -> Unit,
 ) = Dialog(
     { if (dismissable) onDismiss() },
@@ -213,7 +216,7 @@ fun FullSheet(
         }
     }
     Surface(Modifier.fillMaxSize()) {
-        Screen({ Text(title, maxLines = 1) }, onDismiss, actions, close = true, content = content)
+        Screen({ Text(title, maxLines = 1) }, onDismiss, actions, close = true, bottom = bottom, content = content)
     }
 }
 

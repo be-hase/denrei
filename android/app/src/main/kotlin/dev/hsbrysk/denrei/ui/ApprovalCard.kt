@@ -6,7 +6,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -177,25 +179,32 @@ private fun Card(
     if (agent == Agent.CODEX) Quiet(tr("Allow applies to this request only."))
     val can = actionable && !state.busy
     val bad = signals.bad
+    // In a row, what says no apart from what says yes. What doesn't fit goes under it.
+    val inset = PaddingValues(horizontal = 12.dp)
     FlowRow(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp, Alignment.End), Arrangement.spacedBy(4.dp)) {
         if (state.denying) {
-            OutlinedButton({ state.denying = false }, enabled = !state.busy) { Text(tr("Cancel")) }
+            OutlinedButton({ state.denying = false }, enabled = !state.busy, contentPadding = inset) { Text(tr("Cancel")) }
+            Spacer(Modifier.weight(1f))
             Button(
-                { send(Decision.DENY, state.reason.trim().ifEmpty { null }) }, enabled = can,
+                { send(Decision.DENY, state.reason.trim().ifEmpty { null }) }, enabled = can, contentPadding = inset,
                 colors = ButtonDefaults.buttonColors(containerColor = bad, contentColor = MaterialTheme.colorScheme.surface),
             ) { Text(tr("Deny")) }
         } else {
             if (Decision.DENY in approval.options) {
-                OutlinedButton({ state.denying = true }, enabled = can, colors = ButtonDefaults.outlinedButtonColors(contentColor = bad)) {
-                    Text(tr("Deny"))
-                }
+                OutlinedButton(
+                    { state.denying = true }, enabled = can, contentPadding = inset,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = bad),
+                ) { Text(tr("Deny")) }
+                Spacer(Modifier.weight(1f))
             }
             if (session) {
                 // Not next to a rule that can't be shown exactly.
-                OutlinedButton({ send(Decision.ALLOW_SESSION, null) }, enabled = can && approval.sessionExact) { Text(tr("Allow for this session")) }
+                OutlinedButton(
+                    { send(Decision.ALLOW_SESSION, null) }, enabled = can && approval.sessionExact, contentPadding = inset,
+                ) { Text(tr("Allow for this session")) }
             }
             if (Decision.ALLOW in approval.options) {
-                Button({ send(Decision.ALLOW, null) }, enabled = can && approval.exact) { Text(tr("Allow")) }
+                Button({ send(Decision.ALLOW, null) }, enabled = can && approval.exact, contentPadding = inset) { Text(tr("Allow")) }
             }
         }
     }

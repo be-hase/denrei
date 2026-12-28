@@ -144,7 +144,16 @@ class ScreensTest {
             tap("More")
             tap("End Sessions…")
         }
+        visit("end-sessions-chosen", null) {
+            tap("More")
+            tap("End Sessions…")
+            tap("Add a coupon field")
+        }
         visit("new-session", null) { tap("New Session") }
+        visit("new-session-picked", null) {
+            tap("New Session")
+            tap("shop")
+        }
         visit("new-session-settings", null) {
             tap("New Session")
             tap("Model and Permissions")
@@ -176,9 +185,12 @@ class ScreensTest {
         visit("running", "codex:notes")
         visit("approval", "claude:api")
         visit("ended", "claude:old")
-        visit("resume", "claude:old") {
-            tap("More")
-            tap("Resume")
+        for ((name, row) in listOf("resume" to null, "resume-model" to "AI Model", "resume-modes" to "Permission Mode")) {
+            visit(name, "claude:old") {
+                tap("More")
+                tap("Resume")
+                row?.let(::tap)
+            }
         }
         for ((name, state) in listOf("offline" to """{"state":"offline"}""", "connecting" to """{"state":"connecting"}""", "failed" to """{"state":"failed","error":{"code":"no_answer"}}""")) {
             visit("list-$name", null) { host.event("state", state) }

@@ -2,6 +2,7 @@ package dev.hsbrysk.denrei.ui
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -81,28 +82,30 @@ fun TasksSheet(host: HostConnection, session: SessionModel, onDismiss: () -> Uni
     }
 
     @Composable
-    fun Rows(list: List<SessionTask>) = Group {
-        list.forEachIndexed { n, task ->
-            if (n > 0) Line()
-            TaskRow(task, task.id in tasks.ending, if (tasks.unsupported) null else ({ opened = task.id }))
+    fun Section(title: String, list: List<SessionTask>) {
+        if (list.isEmpty()) return
+        SectionTitle(title)
+        Group {
+            list.forEachIndexed { n, task ->
+                if (n > 0) Line()
+                TaskRow(task, task.id in tasks.ending, if (tasks.unsupported) null else ({ opened = task.id }))
+            }
         }
     }
     FullSheet(tr("Background Tasks"), onDismiss) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
             val subagents = tasks.running.filter { it.kind == Kind.SUBAGENT }
             val commands = tasks.running - subagents.toSet()
-            for ((title, list) in listOf(
-                tr("Subagents") to subagents, tr("Commands") to commands,
-                tr("Scheduled") to tasks.scheduled, tr("Finished") to tasks.finished,
-            )) {
-                if (list.isEmpty()) continue
-                SectionTitle(title)
-                Rows(list)
-            }
+            Section(tr("Subagents"), subagents)
+            Section(tr("Commands"), commands)
             val stoppable = tasks.stoppable
             if (stoppable.size > 1) {
-                SmallButton(tr("Stop All"), host.online && tasks.ending.isEmpty(), signals.bad) { stopping = stoppable }
+                Box(Modifier.padding(horizontal = 8.dp)) {
+                    SmallButton(tr("Stop All"), host.online && tasks.ending.isEmpty(), signals.bad) { stopping = stoppable }
+                }
             }
+            Section(tr("Scheduled"), tasks.scheduled)
+            Section(tr("Finished"), tasks.finished)
             if (tasks.tasks.isEmpty()) {
                 Empty(Icons.Default.Layers, tr("Nothing in the Background"), tr("Commands and subagents that go on beside a turn show here."))
             }

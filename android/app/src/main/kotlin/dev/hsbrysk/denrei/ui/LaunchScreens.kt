@@ -1,7 +1,10 @@
 package dev.hsbrysk.denrei.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -9,6 +12,7 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -17,15 +21,20 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.StopCircle
+import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -33,6 +42,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -46,6 +56,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
@@ -146,49 +159,6 @@ fun NewSessionSheet(host: HostConnection, launched: (String) -> Unit, open: (Str
                     }
                 }
             }
-            item("prompt") {
-                SectionTitle(tr("First prompt"))
-                Column(Modifier.padding(horizontal = 16.dp)) {
-                    OutlinedTextField(
-                        form.prompt, { form.prompt = it }, Modifier.fillMaxWidth(), !form.locked,
-                        placeholder = { Text(tr("What should it do?")) }, minLines = 3, maxLines = 10,
-                    )
-                    ImageChips(form.images, form.locked)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        AddImages(form.images, !form.locked)
-                        Spacer(Modifier.weight(1f))
-                        DictationButton(!form.locked) { form.prompt = form.prompt.appending(it) }
-                    }
-                }
-            }
-            item("choices") {
-                Group {
-                    val picked = form.picked
-                    if (form.showsHistory) {
-                        ValueRow(tr("Conversation"), picked?.let(::nameOf) ?: tr("New Conversation"), !form.locked) { picking = true }
-                    }
-                    if (form.selected?.git == true && picked == null) {
-                        SwitchRow(tr("Worktree"), form.worktree, !form.locked, form::chooseWorktree)
-                    }
-                    ValueRow(
-                        if (form.draft.shown.hasModes) tr("Model and Permissions") else tr("Model and Effort"), form.draft.shown.summary,
-                        !form.locked,
-                    ) { settings = true }
-                }
-                val mac = form.picked?.mac
-                if (mac?.opens == true) {
-                    ReadNote(mac, form.hasWritten)
-                } else if (mac?.hold != null) {
-                    Footnote(
-                        if (mac.state == "idle") {
-                            tr("It's open at the Mac. Launch closes it in the terminal there. Anything typed there but not sent is lost.")
-                        } else {
-                            tr("It's working at the Mac. Launch asks whether to wait for that.")
-                        },
-                    )
-                }
-                if (form.worktree && form.picked == null) Footnote(tr("Work in a new Git worktree instead of the directory itself."))
-            }
             item("directory") {
                 SectionTitle(tr("Directory"))
                 OutlinedTextField(
@@ -237,6 +207,49 @@ fun NewSessionSheet(host: HostConnection, launched: (String) -> Unit, open: (Str
                         },
                     )
                     else -> Footnote(tr("Directories %@ was used in, newest first.", Agent.name(form.agent)))
+                }
+            }
+            item("choices") {
+                Group {
+                    val picked = form.picked
+                    if (form.showsHistory) {
+                        ValueRow(tr("Conversation"), picked?.let(::nameOf) ?: tr("New Conversation"), !form.locked) { picking = true }
+                    }
+                    if (form.selected?.git == true && picked == null) {
+                        SwitchRow(tr("Worktree"), form.worktree, !form.locked, form::chooseWorktree)
+                    }
+                    ValueRow(
+                        if (form.draft.shown.hasModes) tr("Model and Permissions") else tr("Model and Effort"), form.draft.shown.summary,
+                        !form.locked,
+                    ) { settings = true }
+                }
+                val mac = form.picked?.mac
+                if (mac?.opens == true) {
+                    ReadNote(mac, form.hasWritten)
+                } else if (mac?.hold != null) {
+                    Footnote(
+                        if (mac.state == "idle") {
+                            tr("It's open at the Mac. Launch closes it in the terminal there. Anything typed there but not sent is lost.")
+                        } else {
+                            tr("It's working at the Mac. Launch asks whether to wait for that.")
+                        },
+                    )
+                }
+                if (form.worktree && form.picked == null) Footnote(tr("Work in a new Git worktree instead of the directory itself."))
+            }
+            item("prompt") {
+                SectionTitle(tr("First prompt"))
+                Column(Modifier.padding(horizontal = 16.dp)) {
+                    OutlinedTextField(
+                        form.prompt, { form.prompt = it }, Modifier.fillMaxWidth(), !form.locked,
+                        placeholder = { Text(tr("What should it do?")) }, minLines = 3, maxLines = 10,
+                    )
+                    ImageChips(form.images, form.locked)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        AddImages(form.images, !form.locked)
+                        Spacer(Modifier.weight(1f))
+                        DictationButton(!form.locked) { form.prompt = form.prompt.appending(it) }
+                    }
                 }
             }
         }
@@ -367,7 +380,7 @@ private fun ConversationPicker(
 
 // Settings of a launch
 
-/** The model, the effort and the permission mode. [modeless]: the mode has a button of its own. */
+/** The model, the effort and the permission mode, with every choice in sight. [modeless]: the mode has a button of its own. */
 @Composable
 fun SettingsFields(draft: SettingsDraft, modeless: Boolean = false, enabled: Boolean = true, onChange: (SettingsDraft) -> Unit) {
     var older by remember { mutableStateOf(false) }
@@ -389,12 +402,7 @@ fun SettingsFields(draft: SettingsDraft, modeless: Boolean = false, enabled: Boo
         }
         PickRow(tr("Other…"), null, shown.model == SettingsDraft.Model.Other, enabled = enabled) { onChange(draft.pick(SettingsDraft.Model.Other)) }
         if (draft.model == SettingsDraft.Model.Other) {
-            OutlinedTextField(
-                draft.typed, { onChange(draft.typing(it)) }, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), enabled,
-                label = { Text(tr("Model name")) }, singleLine = true, isError = shown.problem != null,
-                supportingText = shown.problem?.let { { Text(it) } }, textStyle = MaterialTheme.typography.bodyLarge.mono,
-                keyboardOptions = KeyboardOptions(KeyboardCapitalization.None, autoCorrectEnabled = false),
-            )
+            ModelName(draft, enabled, onChange)
         }
     }
     SectionTitle(tr("Effort"))
@@ -416,6 +424,105 @@ fun SettingsFields(draft: SettingsDraft, modeless: Boolean = false, enabled: Boo
         }
     }
     Spacer(Modifier.size(24.dp))
+}
+
+/** The same in a row each, with what is picked; its choices open from it. */
+@Composable
+private fun SettingsRows(draft: SettingsDraft, enabled: Boolean, onChange: (SettingsDraft) -> Unit) {
+    val shown = draft.shown
+    val standard = SettingsDraft.Model.Standard
+    fun modelOf(pick: Pick) = pick.id?.let(SettingsDraft.Model::Named) ?: standard
+    val mode = shown.modes.find { it.id == shown.mode }
+    var modes by remember { mutableStateOf(false) }
+    Group(Modifier.padding(top = 12.dp)) {
+        val model = (shown.models + shown.older).find { modelOf(it) == shown.model }?.name ?: tr("Other…")
+        MenuRow(tr("AI Model"), model, enabled) { close ->
+            @Composable
+            fun Item(pick: Pick) = Choice(pick.name, modelOf(pick) == shown.model, close) { onChange(draft.pick(modelOf(pick))) }
+            shown.models.forEach { Item(it) }
+            if (shown.older.isNotEmpty()) {
+                Quiet(tr("Earlier Models"), Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 4.dp).semantics { heading() })
+                shown.older.forEach { Item(it) }
+            }
+            Choice(tr("Other…"), shown.model == SettingsDraft.Model.Other, close) { onChange(draft.pick(SettingsDraft.Model.Other)) }
+        }
+        if (draft.model == SettingsDraft.Model.Other) ModelName(draft, enabled, onChange)
+        Line()
+        MenuRow(tr("Effort"), shown.efforts.find { it.id == shown.effort }?.name.orEmpty(), enabled) { close ->
+            for (effort in shown.efforts) {
+                val picked = shown.effort == effort.id
+                Choice(effort.name, picked, close) { if (!picked || effort.id == null) onChange(draft.copy(effort = effort.id)) }
+            }
+        }
+        if (shown.hasModes) {
+            Line()
+            ListRow({ modes = true }, enabled = enabled, trailing = { Chevron() }) {
+                Valued(tr("Permission Mode"), mode?.name.orEmpty())
+            }
+        }
+    }
+    if (shown.hasModes) mode?.about?.let { Footnote(it) }
+    if (shown.noWayBack) Footnote(tr("Codex can't take a running session back to its default model or effort."))
+    Spacer(Modifier.size(24.dp))
+    if (modes) {
+        FullSheet(tr("Permission Mode"), { modes = false }) { padding ->
+            Column(Modifier.padding(padding).verticalScroll(rememberScrollState())) {
+                Group {
+                    for (one in shown.modes) {
+                        PickRow(one.name, one.about, shown.mode == one.id, modeIcon(one.id, draft.agent), enabled) {
+                            modes = false
+                            onChange(draft.copy(mode = one.id))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** A row whose choices open over it. */
+@Composable
+private fun MenuRow(title: String, value: String, enabled: Boolean, choices: @Composable ColumnScope.(close: () -> Unit) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    ListRow(
+        { open = true }, enabled = enabled,
+        trailing = {
+            Box {
+                Icon(Icons.Default.UnfoldMore, null, Modifier.size(20.dp), MaterialTheme.colorScheme.outline)
+                DropdownMenu(open, { open = false }) { choices { open = false } }
+            }
+        },
+    ) { Valued(title, value) }
+}
+
+/** What a row is about and its value at the other end, or below it when they don't fit side by side. */
+@Composable
+private fun Valued(title: String, value: String) = FlowRow(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
+    Text(title, Modifier.padding(end = 12.dp))
+    Text(value, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = Ellipsis)
+}
+
+@Composable
+private fun Choice(name: String, picked: Boolean, close: () -> Unit, onPick: () -> Unit) = DropdownMenuItem(
+    { Text(name) },
+    {
+        close()
+        onPick()
+    },
+    Modifier.semantics { selected = picked },
+    trailingIcon = { if (picked) Icon(Icons.Default.Check, null, tint = MaterialTheme.colorScheme.primary) },
+)
+
+/** The model's name, typed in. */
+@Composable
+private fun ModelName(draft: SettingsDraft, enabled: Boolean, onChange: (SettingsDraft) -> Unit) {
+    val problem = draft.shown.problem
+    OutlinedTextField(
+        draft.typed, { onChange(draft.typing(it)) }, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), enabled,
+        label = { Text(tr("Model name")) }, singleLine = true, isError = problem != null,
+        supportingText = problem?.let { { Text(it) } }, textStyle = MaterialTheme.typography.bodyLarge.mono,
+        keyboardOptions = KeyboardOptions(KeyboardCapitalization.None, autoCorrectEnabled = false),
+    )
 }
 
 /** A launched session's model and effort. */
@@ -532,7 +639,7 @@ fun ResumeSheet(host: HostConnection, session: SessionModel, launched: (String) 
                 Group { Fact(tr("Model and Permissions"), SettingsDraft.summary(s.settings, s.agent, host.models[s.agent].orEmpty())) }
                 Footnote(tr("Claude Code goes on with the settings this session last ran with."))
             } else {
-                SettingsFields(form.draft, enabled = !form.sending) { form.draft = it }
+                SettingsRows(form.draft, !form.sending) { form.draft = it }
             }
         }
     }
@@ -715,13 +822,14 @@ fun EndSessionsSheet(host: HostConnection, onDismiss: () -> Unit) {
     }
     FullSheet(
         tr("End Sessions"), onDismiss,
-        actions = {
-            if (ending) {
-                Spinner(22.dp, Modifier.padding(end = 20.dp))
-            } else {
-                TextButton({ if (chosen.any { it.asks }) confirming = true else end(chosen) }, enabled = chosen.isNotEmpty() && host.online) {
-                    Text(tr("End Selected (%lld)", chosen.size))
-                }
+        bottom = {
+            // Rows scroll under it.
+            Surface {
+                OutlinedButton(
+                    { if (chosen.any { it.asks }) confirming = true else end(chosen) },
+                    Modifier.navigationBarsPadding().fillMaxWidth().padding(16.dp), !ending && chosen.isNotEmpty() && host.online,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = signals.bad),
+                ) { if (ending) Spinner() else Text(tr("End Selected (%lld)", chosen.size)) }
             }
         },
     ) { padding ->
