@@ -179,6 +179,16 @@ public struct PairedHost: Codable, Sendable {
     public internal(set) var hub = false
     /// The user turned off reaching this host through a hub (the row's **Reach Through**).
     public var hubLinkOff = false
+    /// The host takes notification addresses, as its last `welcome` said (`host.notify`); `nil`
+    /// before one said it to a version of the app that asks.
+    public internal(set) var notifies: Bool?
+    /// The host, as a hub, passes on the notifications of other Macs (`host.hub_notify`).
+    public internal(set) var hubNotifies = false
+    /// The notifications the user wants of this host.
+    public var notifyOn: Set<NotifyGroup> = []
+    /// The ones the host was last told of, in this enrollment. Until it is told anew, it goes
+    /// by these.
+    public var notifyTold: Set<NotifyGroup> = []
 
     public init(
         key: P256.Signing.PublicKey, name: String, boxKey: P256.KeyAgreement.PublicKey, discoveryKey: DiscoveryKey?,
@@ -200,6 +210,8 @@ public struct PairedHost: Codable, Sendable {
     public mutating func update(enrollment new: Int64?) -> Bool {
         guard let new, new != enrollment else { return false }
         enrollment = new
+        // The host knows nothing of what it was told in another one.
+        notifyTold = []
         return true
     }
 
@@ -214,6 +226,15 @@ public struct PairedHost: Codable, Sendable {
     public mutating func update(hub new: Bool) -> Bool {
         guard new != hub else { return false }
         hub = new
+        return true
+    }
+
+    /// Keeps what a `welcome` says of notifications: whether the host sends its own, and those
+    /// of other Macs. True if it changed.
+    public mutating func update(notifies new: Bool, hubNotifies hub: Bool) -> Bool {
+        guard new != notifies || hub != hubNotifies else { return false }
+        notifies = new
+        hubNotifies = hub
         return true
     }
 
@@ -280,6 +301,7 @@ public struct PairedHost: Codable, Sendable {
         if new.addresses.isEmpty { merged.addresses = addresses }
         // The user's own choice outlasts a new pairing.
         merged.hubLinkOff = hubLinkOff
+        merged.notifyOn = notifyOn
         // Whether the Mac is local only, the pairing answer doesn't say: the new pairing may
         // be one over the internet, so it isn't carried over, and the next `welcome` says.
         return merged
@@ -315,6 +337,10 @@ public struct PairedHost: Codable, Sendable {
         case localOnly = "local_only"
         case hub
         case hubLinkOff = "hub_link_off"
+        case notifies = "notify"
+        case hubNotifies = "hub_notify"
+        case notifyOn = "notify_on"
+        case notifyTold = "notify_told"
     }
 
     public init(from decoder: any Decoder) throws {
@@ -333,6 +359,13 @@ public struct PairedHost: Codable, Sendable {
         localOnly = try c.decodeIfPresent(Bool.self, forKey: .localOnly) ?? false
         hub = try c.decodeIfPresent(Bool.self, forKey: .hub) ?? false
         hubLinkOff = try c.decodeIfPresent(Bool.self, forKey: .hubLinkOff) ?? false
+        notifies = try c.decodeIfPresent(Bool.self, forKey: .notifies)
+        hubNotifies = try c.decodeIfPresent(Bool.self, forKey: .hubNotifies) ?? false
+        func groups(_ key: CodingKeys) -> Set<NotifyGroup> {
+            Set(((try? c.decodeIfPresent([String].self, forKey: key)) ?? []).compactMap(NotifyGroup.init))
+        }
+        notifyOn = groups(.notifyOn)
+        notifyTold = groups(.notifyTold)
         guard KeyID(publicKey: key) == id else {
             throw DecodingError.dataCorruptedError(forKey: .id, in: c, debugDescription: "id does not match key")
         }
@@ -357,6 +390,10 @@ public struct PairedHost: Codable, Sendable {
         if localOnly { try c.encode(true, forKey: .localOnly) }
         if hub { try c.encode(true, forKey: .hub) }
         if hubLinkOff { try c.encode(true, forKey: .hubLinkOff) }
+        try c.encodeIfPresent(notifies, forKey: .notifies)
+        if hubNotifies { try c.encode(true, forKey: .hubNotifies) }
+        if !notifyOn.isEmpty { try c.encode(notifyOn.inOrder, forKey: .notifyOn) }
+        if !notifyTold.isEmpty { try c.encode(notifyTold.inOrder, forKey: .notifyTold) }
     }
 }
 

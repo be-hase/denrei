@@ -9,19 +9,26 @@ import Foundation
 ///     plaintext = len(u32 BE) || payload || ECDSA signature(64) over info || payload
 ///     info      = "denrei-sealed/1" || host_id || device_id    (device -> host, signed by the device)
 ///               = "denrei-push/1"   || host_id || device_id    (host -> device, signed by the host)
+///               = "denrei-notify/1" || host_id || device_id    (a notification, signed by the host)
 public enum Sealed {
     public enum Kind: Sendable {
         /// Device to host: a command.
         case command
         /// Host to device: a reply through the relay.
         case push
+        /// Host to device: what a notification says, sealed to the notification key.
+        case notify
     }
 
     static let suite = HPKE.Ciphersuite(kem: .P256_HKDF_SHA256, kdf: .HKDF_SHA256, aead: .AES_GCM_256)
     static let encLength = 65
 
     public static func info(_ kind: Kind, hostID: KeyID, deviceID: KeyID) -> Data {
-        let label = kind == .command ? "denrei-sealed/1" : "denrei-push/1"
+        let label = switch kind {
+        case .command: "denrei-sealed/1"
+        case .push: "denrei-push/1"
+        case .notify: "denrei-notify/1"
+        }
         return Data(label.utf8) + hostID.bytes + deviceID.bytes
     }
 

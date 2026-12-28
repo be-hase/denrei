@@ -4080,6 +4080,56 @@
           }
         }
       }
+    },
+    "Waiting for your approval" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "承認を待っています"
+          }
+        }
+      }
+    },
+    "Has a question for you" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "質問があります"
+          }
+        }
+      }
+    },
+    "Stopped by an error" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "エラーで止まりました"
+          }
+        }
+      }
+    },
+    "An instruction wasn't delivered" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "指示が配信されませんでした"
+          }
+        }
+      }
+    },
+    "Work finished" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "作業が終わりました"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

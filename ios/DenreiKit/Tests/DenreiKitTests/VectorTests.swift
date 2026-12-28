@@ -460,6 +460,12 @@ import Testing
         else { Issue.record("no welcome"); return }
         #expect(answers.host.sideChat && !older.host.sideChat)
         #expect(answers.host.promptCancel && !older.host.promptCancel)
+        #expect(answers.host.notify && answers.host.hubNotify && !older.host.notify && !older.host.hubNotify)
+        try expectCommand(.notifySet(NotifySet(
+            on: [.answer, .done], address: Signed(body: "eyJ2IjoxfQ", sig: "c2ln"), key: "BEtleQ",
+            hubs: [.init(host: "BEh1Yg", box: "BEJveA", addresses: ["192.168.1.20:63335"])])), "notify_set")
+        try expectCommand(.notifySet(.off), "notify_set_off")
+        #expect(Command.Op.notifySet(.off).channelOnly)
     }
 
     /// The channel takes every message the daemon writes. What is said of sessions and launches is

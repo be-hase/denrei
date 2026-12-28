@@ -189,6 +189,29 @@ struct Vectors: Decodable {
 
     let revisions: [Revision]
 
+    /// The notification objects.
+    struct Notify: Decodable {
+        struct Content: Decodable {
+            let info: Data
+            let json: String
+            let message: String
+            let notify_public: Data
+            let notify_secret: Data
+        }
+
+        let address: DenreiKit.Signed
+        let address_json: String
+        let content: Content
+        let gateway_public: Data
+        let gateway_secret: Data
+        let host_id: String
+        let now: UInt64
+        let token: Data
+        let token_info: Data
+    }
+
+    let notify: Notify
+
     static let repoRoot = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent()  // DenreiKitTests
         .deletingLastPathComponent()  // Tests

@@ -22,6 +22,21 @@ public enum HubLink {
         }
     }
 
+    /// The hubs that may pass on `target`'s notifications, in the list's order: those that it
+    /// could be reached through (`hub(for:among:)`), whose latest `welcome` said that they pass
+    /// notifications on. None for a Mac that sends its own.
+    public static func notifying(for target: PairedHost, among hosts: [PairedHost]) -> [NotifyHub] {
+        guard target.localOnly, !target.hubLinkOff else { return [] }
+        return hosts.compactMap { h in
+            guard h.id != target.id, h.hub, !h.localOnly, h.hubNotifies, let enrollment = h.enrollment,
+                  forward(to: target, via: h) != nil
+            else { return nil }
+            return NotifyHub(
+                key: h.key, boxKey: h.boxKey, enrollment: enrollment,
+                addresses: Array(addresses(of: h).compactMap(forward).prefix(PairedHost.maxAddresses)))
+        }
+    }
+
     /// The address `hub` forwards to for `target`, as `rtc.offer`'s `forward`: the first of
     /// the target's addresses, in its order, that can be forwarded to and is in the same
     /// prefix as one of the hub's. A host's addresses are its own, from its latest `welcome`

@@ -430,6 +430,9 @@ public struct Command: Encodable, Sendable {
         case sideCancel(session: String, side: String, asked: String)
         /// Has the Mac forget the side chat.
         case sideClear(session: String, side: String)
+        /// Which notifications this device wants of the Mac, and where they go. For a Mac whose
+        /// `welcome` says so (`Welcome.Host.notify`).
+        case notifySet(NotifySet)
 
         /// Which part of a subagent's log the Mac is asked for.
         public enum LogPart: Sendable, Equatable {
@@ -459,7 +462,7 @@ public struct Command: Encodable, Sendable {
             case .launchCandidates, .launchModels, .launchDefaults, .launchStart, .launchHistory, .launchSettings, .sessionEnd, .sessionClose,
                  .sessionRelease, .sessionTakeOver, .sessionUnarchive, .attachBegin, .attachChunk,
                  .attachEnd, .attachDiscard, .attachGet, .fileGet, .vocabGet, .commandsList, .sessionCommand,
-                 .promptCancel, .sideAsk, .sideCancel, .sideClear,
+                 .promptCancel, .sideAsk, .sideCancel, .sideClear, .notifySet,
                  .tasksList, .taskOutput, .taskLog, .taskStop, .scheduleCancel:
                 true
             case .promptSend(_, _, let attachments, _, _, _): !attachments.isEmpty
@@ -475,7 +478,7 @@ public struct Command: Encodable, Sendable {
         "attach.begin", "attach.chunk", "attach.end",
         "attach.discard", "attach.get", "file.get", "vocab.get", "commands.list", "session.command", "session.close", "launch.history",
         "session.release", "session.take_over", "session.unarchive", "prompt.cancel", "side.ask", "side.cancel",
-        "side.clear",
+        "side.clear", "notify.set",
         "tasks.list", "task.output", "task.stop", "schedule.cancel",
     ]
 
@@ -641,6 +644,12 @@ public struct Command: Encodable, Sendable {
             try c.put("side.clear", "op")
             try c.put(s, "s")
             try c.put(side, "side")
+        case .notifySet(let set):
+            try c.put("notify.set", "op")
+            try c.put(set.on, "on")
+            try c.put(set.address, "address")
+            try c.put(set.key, "key")
+            if !set.hubs.isEmpty { try c.put(set.hubs, "hubs") }
         case .tasksList(let s):
             try c.put("tasks.list", "op")
             try c.put(s, "s")
@@ -825,6 +834,10 @@ public struct Welcome: Decodable, Sendable {
         /// True when an instruction that waits in the queue can be cancelled
         /// (`Command.Op.promptCancel`). Absent: false.
         public var promptCancel: Bool
+        /// True when the Mac takes notification addresses (`Command.Op.notifySet`). Absent: false.
+        public var notify: Bool
+        /// True when the Mac, as a hub, passes on the notifications of other Macs. Absent: false.
+        public var hubNotify: Bool
 
         public init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: JSONKey.self)
@@ -840,6 +853,8 @@ public struct Welcome: Decodable, Sendable {
             addrs = (c.opt("addrs") as [Lenient<String>]?)?.compactMap(\.value) ?? []
             sideChat = c.get("side_chat", false)
             promptCancel = c.get("prompt_cancel", false)
+            notify = c.get("notify", false)
+            hubNotify = c.get("hub_notify", false)
         }
     }
 

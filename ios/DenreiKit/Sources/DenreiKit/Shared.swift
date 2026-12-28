@@ -162,17 +162,24 @@ public struct SharedFile<Value: Codable>: Sendable {
 }
 
 /// Generic-password items, readable after the first unlock, never leaving this device (not
-/// synced, and not restored onto another device from a backup). They live in the keychain
-/// access group named by the bundle's `DenreiKeychainGroup`, so the extensions read them too;
-/// without that entitlement (an unsigned build), in the process's own group.
+/// synced, and not restored onto another device from a backup). They live in a keychain access
+/// group; without its entitlement (an unsigned build), in the process's own group.
 public enum Keychain {
+    /// The access groups, each named by the bundle.
+    public enum Group: String, Sendable {
+        /// The device keys and what finds the hosts: the app's own.
+        case app = "DenreiKeychainGroup"
+        /// What the notification extension needs, and no more (`NotifyKeys`).
+        case notify = "DenreiNotifyGroup"
+    }
+
     public struct Failure: Error, CustomStringConvertible {
         public var status: OSStatus
         public var description: String { "Keychain error \(status)" }
     }
 
-    static var group: String? {
-        (Bundle.main.object(forInfoDictionaryKey: "DenreiKeychainGroup") as? String).flatMap {
+    private static func name(of group: Group) -> String? {
+        (Bundle.main.object(forInfoDictionaryKey: group.rawValue) as? String).flatMap {
             // An unresolved team prefix leaves a name that can't be a group.
             $0.isEmpty || $0.hasPrefix(".") ? nil : $0
         }
@@ -191,16 +198,16 @@ public enum Keychain {
         return q
     }
 
-    /// Runs `body` with the shared group, and again without it if the process isn't
-    /// entitled to the group.
-    private static func shared<T>(_ body: (String?) -> (OSStatus, T)) -> (OSStatus, T) {
+    /// Runs `body` with the group, and again without it if the process isn't entitled to it.
+    private static func with<T>(_ group: String?, _ body: (String?) -> (OSStatus, T)) -> (OSStatus, T) {
         let result = body(group)
         if result.0 == errSecMissingEntitlement, group != nil { return body(nil) }
         return result
     }
 
-    public static func read(_ account: String) throws -> Data? {
-        let (status, data) = shared { group -> (OSStatus, Data?) in
+    public static func read(_ account: String, in place: Group = .app) throws -> Data? {
+        let group = name(of: place)
+        let (status, data) = with(group) { group -> (OSStatus, Data?) in
             var q = query(account, group: group)
             q[kSecReturnData as String] = true
             q[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -208,14 +215,14 @@ public enum Keychain {
             let status = SecItemCopyMatching(q as CFDictionary, &out)
             return (status, out as? Data)
         }
-        if status == errSecItemNotFound { return try moveToGroup(account) }
+        if status == errSecItemNotFound { return place == .app ? try moveToGroup(account, group) : nil }
         guard status == errSecSuccess else { throw Failure(status: status) }
         return data
     }
 
     /// An item stored before the group existed (in the app's own group) moves to the shared
     /// group, so the extensions can read it. Returns its data, `nil` if there is none.
-    private static func moveToGroup(_ account: String) throws -> Data? {
+    private static func moveToGroup(_ account: String, _ group: String?) throws -> Data? {
         guard let group else { return nil }
         var q = query(account, group: nil)
         q[kSecReturnData as String] = true
@@ -239,22 +246,23 @@ public enum Keychain {
 
     /// Deletes the item. False if the Keychain refused (an item that isn't there is deleted).
     @discardableResult
-    public static func delete(_ account: String) -> Bool {
-        let (status, _) = shared { group in (SecItemDelete(query(account, group: group) as CFDictionary), ()) }
+    public static func delete(_ account: String, in place: Group = .app) -> Bool {
+        let group = name(of: place)
+        let (status, _) = with(group) { group in (SecItemDelete(query(account, group: group) as CFDictionary), ()) }
         // And a copy from before the group, if any.
-        if group != nil { SecItemDelete(query(account, group: nil) as CFDictionary) }
+        if place == .app, group != nil { SecItemDelete(query(account, group: nil) as CFDictionary) }
         return status == errSecSuccess || status == errSecItemNotFound
     }
 
     /// Stores `data`, replacing the item in place, so there is no moment without one. An item
     /// that already holds `data` is left alone.
-    public static func write(_ account: String, _ data: Data) throws {
-        if try read(account) == data { return }
+    public static func write(_ account: String, _ data: Data, in place: Group = .app) throws {
+        if try read(account, in: place) == data { return }
         let attributes: [String: Any] = [
             kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
         ]
-        let (status, _) = shared { group -> (OSStatus, Void) in
+        let (status, _) = with(name(of: place)) { group -> (OSStatus, Void) in
             var status = SecItemUpdate(query(account, group: group) as CFDictionary, attributes as CFDictionary)
             if status == errSecItemNotFound {
                 let q = query(account, group: group).merging(attributes) { _, new in new }
