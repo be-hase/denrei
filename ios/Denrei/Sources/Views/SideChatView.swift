@@ -257,6 +257,11 @@ private struct SideComposer: View {
     /// As the Mac takes them.
     private static let longest = 8000
 
+    /// As the session's composer: until the field is tapped, with nothing in it or to say.
+    private var oneLine: Bool {
+        !focused.wrappedValue && !voice.active && voice.error == nil && side.draft.isEmpty
+    }
+
     private var placeholder: LocalizedStringKey {
         ended ? "Ended" : online ? "Ask a side question" : "Not Connected"
     }
@@ -273,53 +278,58 @@ private struct SideComposer: View {
                     .padding(.horizontal, 4)
                     .padding(.vertical, 6)
             }
-            // Kept while dictating, without room, so that the keyboard stays as it was.
-            TextField(placeholder, text: $side.draft, axis: .vertical)
-                .lineLimit(1...6)
-                .focused(focused)
-                .padding(.horizontal, 4)
-                .padding(.vertical, voice.active ? 0 : 6)
-                .frame(height: voice.active ? 0 : nil)
-                .opacity(voice.active ? 0 : 1)
-                .accessibilityHidden(voice.active)
-            HStack(spacing: 2) {
+            ComposerRows(oneLine: oneLine) {
+                // Kept while dictating, without room, so that the keyboard stays as it was.
+                TextField(placeholder, text: $side.draft, axis: .vertical)
+                    .lineLimit(1...(oneLine ? 1 : 6))
+                    .focused(focused)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, voice.active ? 0 : 6)
+                    .frame(height: voice.active ? 0 : nil)
+                    .opacity(voice.active ? 0 : 1)
+                    .accessibilityHidden(voice.active)
+                    .composerPart(.field)
                 if voice.active {
                     Button { voice.cancel() } label: { RoundAction(symbol: "xmark", active: false, second: true) }
                         .accessibilityLabel("Discard dictation")
+                        .composerPart(.lead)
                     DictationWave(voice: voice).padding(.horizontal, 6)
-                } else {
-                    Spacer(minLength: 0)
+                        .composerPart(.middle)
                 }
                 MicButton(voice: voice, said: { side.draft = side.draft.appending(dictation: $0) }, stops: true)
-                if voice.active {
-                    let ready = online && side.asking == nil && voice.state == .listening
-                    Button(action: askDictation) { RoundAction(symbol: "arrow.up", active: ready) }
-                        .disabled(!ready)
-                        .accessibilityLabel("Stop dictation and send")
-                } else if side.asking != nil {
-                    Button(action: stop) { RoundAction(symbol: "stop.fill", active: online) }
-                        .disabled(!online)
-                        .accessibilityLabel("Stop")
-                } else {
-                    Button { if canAsk { ask(text) } } label: { RoundAction(symbol: "arrow.up", active: canAsk) }
-                        .disabled(!canAsk)
-                        .accessibilityLabel("Send")
+                    .composerPart(.mic)
+                Group {
+                    if voice.active {
+                        let ready = online && side.asking == nil && voice.state == .listening
+                        Button(action: askDictation) { RoundAction(symbol: "arrow.up", active: ready) }
+                            .disabled(!ready)
+                            .accessibilityLabel("Stop dictation and send")
+                    } else if side.asking != nil {
+                        Button(action: stop) { RoundAction(symbol: "stop.fill", active: online) }
+                            .disabled(!online)
+                            .accessibilityLabel("Stop")
+                    } else if !oneLine {
+                        Button { if canAsk { ask(text) } } label: { RoundAction(symbol: "arrow.up", active: canAsk) }
+                            .disabled(!canAsk)
+                            .accessibilityLabel("Send")
+                    }
                 }
+                .composerPart(.action)
             }
-            .font(.title3)
-            .foregroundStyle(.secondary)
         }
-        .padding(.horizontal, 8)
-        .padding(.top, 6)
+        .padding(.leading, oneLine ? 12 : 8)
+        .padding(.trailing, 8)
+        .padding(.top, oneLine ? 2 : 6)
         .padding(.bottom, 2)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 22))
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: oneLine ? 24 : 22))
         .overlay {
             if colorScheme == .light {
-                RoundedRectangle(cornerRadius: 22).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1 / scale)
+                RoundedRectangle(cornerRadius: oneLine ? 24 : 22).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1 / scale)
             }
         }
-        .contentShape(RoundedRectangle(cornerRadius: 22))
+        .contentShape(RoundedRectangle(cornerRadius: oneLine ? 24 : 22))
         .onTapGesture { focused.wrappedValue = true }
+        .animation(.easeOut(duration: 0.15), value: oneLine)
         .padding(.horizontal, TextStyles.side)
         .padding(.top, 6)
         .padding(.bottom, 4)

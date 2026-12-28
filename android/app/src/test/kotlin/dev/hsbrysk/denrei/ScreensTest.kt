@@ -166,8 +166,15 @@ class ScreensTest {
         visit("session", SHOP)
         visit("session-tool", SHOP) { tap("npm test") }
         visit("session-menu", SHOP) { tap("More") }
-        visit("session-settings", SHOP) { tap("Large") }
-        visit("session-modes", SHOP) { tap("Permission Mode") }
+        visit("session-composer", SHOP) { tap("Type an instruction") }
+        visit("session-settings", SHOP) {
+            tap("Type an instruction")
+            tap("Large")
+        }
+        visit("session-modes", SHOP) {
+            tap("Type an instruction")
+            tap("Permission Mode")
+        }
         // Not Rename: a field in a dialog never settles in Robolectric.
         for ((name, item) in listOf("side-chat" to "Side Chat", "tasks" to "Background Tasks (2)", "open-on-mac" to "Open on Mac", "end" to "End Session")) {
             visit(name, SHOP) {

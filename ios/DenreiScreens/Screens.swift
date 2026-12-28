@@ -520,13 +520,20 @@ final class Screens: XCTestCase {
         }
     }
 
-    /// The composer's mode button and its sheet: Claude Code's modes, then Codex's, in a
-    /// session launched in its auto-review mode.
+    /// The composer in one line and once it is tapped, its mode button and that one's sheet:
+    /// Claude Code's modes, then Codex's, in a session launched in its auto-review mode.
     @MainActor func test30Modes() throws {
         var app = launch("sessions")
         open(app, "shop")
         let mode = app.buttons[japanese ? "権限モード" : "Permission Mode"].firstMatch
-        XCTAssert(mode.waitForExistence(timeout: 10))
+        XCTAssert(composerField(app).waitForExistence(timeout: 10))
+        XCTAssertFalse(mode.exists)
+        sleep(1)
+        try check(app, "30d-composer-one-line")
+        composerField(app).tap()
+        XCTAssert(mode.waitForExistence(timeout: 5))
+        sleep(1)
+        try check(app, "30e-composer-tapped")
         mode.tap()
         XCTAssert(app.navigationBars[japanese ? "モードを選択" : "Choose Mode"].waitForExistence(timeout: 5))
         sleep(1)
@@ -534,7 +541,9 @@ final class Screens: XCTestCase {
         app = launch("modes")
         open(app, "blog")
         let codexMode = app.buttons[japanese ? "権限モード" : "Permission Mode"].firstMatch
-        XCTAssert(codexMode.waitForExistence(timeout: 10))
+        XCTAssert(composerField(app).waitForExistence(timeout: 10))
+        composerField(app).tap()
+        XCTAssert(codexMode.waitForExistence(timeout: 5))
         sleep(1)
         try check(app, "30b-composer-codex-mode")
         codexMode.tap()

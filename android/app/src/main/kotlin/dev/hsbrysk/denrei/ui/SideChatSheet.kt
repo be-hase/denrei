@@ -1,6 +1,10 @@
 package dev.hsbrysk.denrei.ui
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -193,24 +197,23 @@ private fun SideComposer(
         val text = side.draft.trim()
         if (online && side.asking == null && text.isNotEmpty() && text.length <= LONGEST) ask(text)
     }
-    Column(Modifier.padding(horizontal = 6.dp, vertical = 4.dp)) {
+    val source = remember { MutableInteractionSource() }
+    // As the session's composer: until the field is tapped, with nothing in it or to say.
+    val oneLine = !source.writes() && !voice.active && voice.error == null && side.draft.isEmpty()
+    Column(Modifier.animateContentSize(tween(150)).padding(horizontal = 6.dp, vertical = if (oneLine) 0.dp else 4.dp)) {
         (voice.error ?: if (long) tr("Too long to send.") else null)?.let {
             Text(it, Modifier.padding(horizontal = 10.dp), signals.bad, style = MaterialTheme.typography.bodySmall)
         }
-        if (voice.active) {
-            LiveDictation(voice, side.draft, Modifier.padding(horizontal = 10.dp, vertical = 8.dp))
-        } else {
-            val hint = if (session.section == Section.ENDED) tr("Ended") else if (online) tr("Ask a side question") else tr("Not Connected")
-            Field(side.draft, { side.draft = it }, hint, true, focus)
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        ComposerRows(oneLine) {
             if (voice.active) {
-                IconButton({ voice.cancel() }) { Icon(Icons.Default.Close, tr("Discard dictation")) }
-                VoiceWave(voice, Modifier.weight(1f).padding(horizontal = 6.dp))
+                LiveDictation(voice, side.draft, Modifier.part(Part.FIELD).padding(horizontal = 10.dp, vertical = 8.dp))
+                IconButton({ voice.cancel() }, Modifier.part(Part.LEAD)) { Icon(Icons.Default.Close, tr("Discard dictation")) }
+                VoiceWave(voice, Modifier.part(Part.MIDDLE).padding(horizontal = 6.dp))
             } else {
-                Spacer(Modifier.weight(1f))
+                val hint = if (session.section == Section.ENDED) tr("Ended") else if (online) tr("Ask a side question") else tr("Not Connected")
+                Box(Modifier.part(Part.FIELD)) { Field(side.draft, { side.draft = it }, hint, true, focus, source) }
             }
-            MicButton(voice) { side.draft = side.draft.appending(it) }
+            Box(Modifier.part(Part.MIC)) { MicButton(voice) { side.draft = side.draft.appending(it) } }
             when {
                 voice.active -> {
                     val ready = online && !waits && voice.state == Dictation.State.LISTENING
@@ -220,12 +223,12 @@ private fun SideComposer(
                             if (said.isNotEmpty()) side.draft = side.draft.appending(said)
                             send()
                         }
-                    }, enabled = ready) { Round(Icons.Default.ArrowUpward, tr("Stop dictation and send"), ready) }
+                    }, Modifier.part(Part.ACTION), ready) { Round(Icons.Default.ArrowUpward, tr("Stop dictation and send"), ready) }
                 }
-                waits -> IconButton(stop, enabled = online) { Round(Icons.Default.Stop, tr("Stop"), online) }
-                else -> {
+                waits -> IconButton(stop, Modifier.part(Part.ACTION), online) { Round(Icons.Default.Stop, tr("Stop"), online) }
+                !oneLine -> {
                     val ready = online && side.draft.isNotBlank() && !long
-                    IconButton(::send, enabled = ready) { Round(Icons.Default.ArrowUpward, tr("Send"), ready) }
+                    IconButton(::send, Modifier.part(Part.ACTION), ready) { Round(Icons.Default.ArrowUpward, tr("Send"), ready) }
                 }
             }
         }

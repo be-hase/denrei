@@ -1,8 +1,9 @@
 import DenreiKit
 import SwiftUI
 
-/// One rounded box: the images, the text field, and a row with + (Commands, Photos, Camera),
-/// the model of a launched session, the mic, and Send. While a turn runs, Send becomes Stop
+/// One rounded box: one line until its field is tapped, with + (Commands, Photos, Camera), the
+/// field and the mic. Then the images, the field, and a row with +, the model of a launched
+/// session, the mic, and Send. While a turn runs, Send becomes Stop
 /// while nothing is written, and Add to Queue once something is: the daemon delivers the
 /// instruction when the turn ends. With images, they are uploaded first, and the instruction
 /// goes only over the channel. The `/` palette opens above the box.
@@ -142,9 +143,11 @@ struct Composer: View {
             } else if let note = composing.note {
                 message(note, icon: "info.circle", color: .secondary)
             }
-            HStack(alignment: .bottom, spacing: 8) {
-                ImageChipsView(draft: images, locked: sending)
-                PasteImageChip(draft: images).disabled(sending)
+            if !oneLine {
+                HStack(alignment: .bottom, spacing: 8) {
+                    ImageChipsView(draft: images, locked: sending)
+                    PasteImageChip(draft: images).disabled(sending)
+                }
             }
             VoiceDraftView(voice: voice, errorOnly: true)
             if let hint = session.typed?.hint {
@@ -160,69 +163,88 @@ struct Composer: View {
                     .padding(.horizontal, 4)
                     .padding(.vertical, 6)
             }
-            // Kept while dictating, without room, so that the keyboard stays as it was.
-            TextField(composing.placeholder, text: $session.draft, axis: .vertical)
-                // At the largest text sizes, an approval above it needs the room.
-                .lineLimit(1...(!large ? 8 : session.approval == nil ? 3 : 1))
-                .focused($focused)
-                .disabled(sending)
-                .padding(.horizontal, 4)
-                .padding(.vertical, voice.active ? 0 : 6)
-                .frame(height: voice.active ? 0 : nil)
-                .opacity(voice.active ? 0 : 1)
-                .accessibilityHidden(voice.active)
-            if large, session.may.settings {
-                modelChip
-            }
-            HStack(spacing: 2) {
+            ComposerRows(oneLine: oneLine) {
+                // Kept while dictating, without room, so that the keyboard stays as it was.
+                TextField(composing.placeholder, text: $session.draft, axis: .vertical)
+                    // At the largest text sizes, an approval above it needs the room.
+                    .lineLimit(1...(oneLine ? 1 : !large ? 8 : session.approval == nil ? 3 : 1))
+                    .focused($focused)
+                    .disabled(sending)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, voice.active ? 0 : 6)
+                    .frame(height: voice.active ? 0 : nil)
+                    .opacity(voice.active ? 0 : 1)
+                    .accessibilityHidden(voice.active)
+                    .composerPart(.field)
+                if large, !oneLine, session.may.settings {
+                    modelChip.composerPart(.line)
+                }
                 if voice.active {
                     // While dictating, the row is the dictation's: drop it, the voice, stop, send.
                     Button { voice.cancel() } label: { RoundAction(symbol: "xmark", active: false, second: true) }
                         .accessibilityLabel("Discard dictation")
+                        .composerPart(.lead)
                     DictationWave(voice: voice).padding(.horizontal, 6)
+                        .composerPart(.middle)
                 } else {
                     ImageAddMenu(draft: images, commands: composing.pristine ? { session.draft = "/"; focused = true } : nil)
                         .disabled(sending)
-                    if session.may.settings, PermissionModes.offered(agent, listed: host.permissionModes[agent]).contains(where: { $0.id != nil }) {
-                        ModeButton(agent: agent, mode: session.summary.launchSettings.mode ?? session.runs.mode, action: openModes)
-                            .disabled(session.summary.launchRestarting)
+                        .composerPart(.lead)
+                    if !oneLine {
+                        HStack(spacing: 2) {
+                            if session.may.settings, PermissionModes.offered(agent, listed: host.permissionModes[agent]).contains(where: { $0.id != nil }) {
+                                ModeButton(agent: agent, mode: session.summary.launchSettings.mode ?? session.runs.mode, action: openModes)
+                                    .disabled(session.summary.launchRestarting)
+                            }
+                            if !large, session.may.settings {
+                                modelChip
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .composerPart(.middle)
                     }
-                    if !large, session.may.settings {
-                        modelChip
-                    }
-                    Spacer(minLength: 0)
                 }
                 // One view all along: held down, it sees its release.
                 MicButton(voice: voice, said: { take($0, sendIfSure: false) },
                           released: { take($0, sendIfSure: Settings.shared.sendAfterDictation) }, stops: true)
                     .disabled(sending)
+                    .composerPart(.mic)
                 if voice.active {
                     Button(action: sendDictation) {
                         RoundAction(symbol: "arrow.up", active: online && voice.state == .listening)
                     }
                     .disabled(!online || voice.state != .listening)
                     .accessibilityLabel("Stop dictation and send")
-                } else {
-                    trailingButton
+                    .composerPart(.action)
+                } else if !oneLine || online && (session.stoppable || session.summary.turn == .stopping) {
+                    // In one line there is nothing to send: only a turn to stop.
+                    Group { trailingButton }.composerPart(.action)
                 }
             }
-            .font(.title3)
-            .foregroundStyle(.secondary)
         }
         .padding(.horizontal, 8)
-        .padding(.top, 6)
+        .padding(.top, oneLine ? 2 : 6)
         .padding(.bottom, 2)
         // A soft fill on the page, not a box on a bar; in light mode a faint edge too, as the
         // fill alone is close to white.
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 22))
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: corner))
         .overlay {
             if colorScheme == .light {
-                RoundedRectangle(cornerRadius: 22).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1 / scale)
+                RoundedRectangle(cornerRadius: corner).strokeBorder(Color.primary.opacity(0.08), lineWidth: 1 / scale)
             }
         }
-        .contentShape(RoundedRectangle(cornerRadius: 22))
+        .contentShape(RoundedRectangle(cornerRadius: corner))
         .onTapGesture { if !sending { focused = true } }
+        .animation(.easeOut(duration: 0.15), value: oneLine)
     }
+
+    /// Until the field is tapped, with nothing in it or to say: the conversation has the room.
+    private var oneLine: Bool {
+        !focused && !sending && !voice.active && voice.error == nil && session.draft.isEmpty && images.isEmpty
+            && composing.error == nil && composing.note == nil
+    }
+
+    private var corner: CGFloat { oneLine ? 24 : 22 }
 
     /// What went wrong, or why dictation waited: one line at the top of the box.
     private func message(_ text: String, icon: String, color: Color) -> some View {

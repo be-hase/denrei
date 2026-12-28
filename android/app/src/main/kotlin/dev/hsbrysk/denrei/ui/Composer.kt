@@ -1,11 +1,13 @@
 package dev.hsbrysk.denrei.ui
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -53,8 +55,8 @@ import dev.hsbrysk.denrei.model.Modes
 import dev.hsbrysk.denrei.model.SessionModel
 import dev.hsbrysk.denrei.model.SlashCommand
 import dev.hsbrysk.denrei.model.Turn
-import dev.hsbrysk.denrei.model.modelLabel
 import dev.hsbrysk.denrei.model.main
+import dev.hsbrysk.denrei.model.modelLabel
 import dev.hsbrysk.denrei.tr
 import kotlinx.coroutines.launch
 
@@ -104,7 +106,10 @@ class ComposerState(
     }
 }
 
-/** One box: the images, the field, and a row with +, the mode, the model, the mic and Send. */
+/**
+ * One box: one line with +, the field and the mic until the field is tapped; then the images, the field,
+ * and a row with +, the mode, the model, the mic and Send.
+ */
 @Composable
 fun Composer(state: ComposerState, room: Dp, openSettings: () -> Unit, openModes: () -> Unit, stop: () -> Unit) {
     val (session, host, voice) = Triple(state.session, state.host, state.voice)
@@ -130,12 +135,20 @@ fun Composer(state: ComposerState, room: Dp, openSettings: () -> Unit, openModes
             if (it.takesArguments) focus.requestFocus()
         }
     }
+    val source = remember { MutableInteractionSource() }
+    val writes = source.writes()
+    val said = state.error ?: voice.error
+    // Until the field is tapped, with nothing in it or to say: the conversation has the room.
+    val oneLine = !writes && !state.sending && !voice.active && said == null && state.note == null && session.draft.isEmpty() &&
+        session.images.isEmpty
     Surface(
         Modifier.fillMaxWidth().padding(horizontal = sideMargin, vertical = 6.dp), RoundedCornerShape(24.dp),
         MaterialTheme.colorScheme.surfaceContainerHigh,
     ) {
-        Column(Modifier.tappable { if (!state.sending && !voice.active) focus.requestFocus() }.padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 2.dp)) {
-            val said = state.error ?: voice.error
+        Column(
+            Modifier.tappable { if (!state.sending && !voice.active) focus.requestFocus() }.animateContentSize(tween(150))
+                .padding(start = 6.dp, end = 6.dp, top = if (oneLine) 0.dp else 6.dp, bottom = if (oneLine) 0.dp else 2.dp),
+        ) {
             if (said != null) {
                 Message(said, true)
             } else {
@@ -143,37 +156,44 @@ fun Composer(state: ComposerState, room: Dp, openSettings: () -> Unit, openModes
             }
             Box(Modifier.padding(horizontal = 8.dp)) { ImageChips(session.images, state.sending) }
             state.hint?.let { Text(it, Modifier.padding(horizontal = 10.dp), MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall.mono) }
-            if (voice.active) {
-                LiveDictation(voice, session.draft, Modifier.padding(horizontal = 10.dp, vertical = 8.dp))
-            } else {
-                Field(session.draft, { session.draft = it }, state.placeholder, !state.sending && !session.copy.starting, focus)
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            ComposerRows(oneLine) {
                 if (voice.active) {
-                    IconButton({ voice.cancel() }) { Icon(Icons.Default.Close, tr("Discard dictation")) }
-                    VoiceWave(voice, Modifier.weight(1f).padding(horizontal = 6.dp))
+                    LiveDictation(voice, session.draft, Modifier.part(Part.FIELD).padding(horizontal = 10.dp, vertical = 8.dp))
+                } else {
+                    Box(Modifier.part(Part.FIELD)) {
+                        Field(session.draft, { session.draft = it }, state.placeholder, !state.sending && !session.copy.starting, focus, source)
+                    }
+                }
+                if (voice.active) {
+                    IconButton({ voice.cancel() }, Modifier.part(Part.LEAD)) { Icon(Icons.Default.Close, tr("Discard dictation")) }
+                    VoiceWave(voice, Modifier.part(Part.MIDDLE).padding(horizontal = 6.dp))
                 } else {
                     val commands = {
                         session.draft = "/"
                         focus.requestFocus()
                         Unit
                     }
-                    AddImages(session.images, !state.sending, if (state.pristine) commands else null)
-                    val s = session.summary
-                    if (session.may.settings) {
-                        val listed = host.modes[state.agent]
-                        if (remember(state.agent, listed) { Modes.offered(state.agent, listed) }.any { it.id != null }) {
-                            ModeButton(state.agent, s.settings.mode ?: session.runs.mode, !s.restarting, openModes)
+                    Box(Modifier.part(Part.LEAD)) { AddImages(session.images, !state.sending, if (state.pristine) commands else null) }
+                    if (!oneLine && session.may.settings) {
+                        Row(Modifier.part(Part.MIDDLE), verticalAlignment = Alignment.CenterVertically) {
+                            val s = session.summary
+                            val listed = host.modes[state.agent]
+                            if (remember(state.agent, listed) { Modes.offered(state.agent, listed) }.any { it.id != null }) {
+                                ModeButton(state.agent, s.settings.mode ?: session.runs.mode, !s.restarting, openModes)
+                            }
+                            Box(Modifier.weight(1f)) { ModelChip(state, Modifier, openSettings) }
                         }
-                        Box(Modifier.weight(1f)) { ModelChip(state, Modifier, openSettings) }
-                    } else {
-                        Spacer(Modifier.weight(1f))
                     }
                 }
-                MicButton(
-                    voice, !state.sending, { state.take(it, preferences.sendAfterDictation) },
-                ) { state.take(it, false) }
-                Action(state, stop)
+                Box(Modifier.part(Part.MIC)) {
+                    MicButton(
+                        voice, !state.sending, { state.take(it, preferences.sendAfterDictation) },
+                    ) { state.take(it, false) }
+                }
+                // In one line there is nothing to send: only a turn to stop.
+                if (!oneLine || state.online && (session.stoppable || session.summary.turn == Turn.STOPPING)) {
+                    Box(Modifier.part(Part.ACTION)) { Action(state, stop) }
+                }
             }
         }
     }
@@ -192,7 +212,14 @@ private fun Message(text: String, wrong: Boolean) = Row(Modifier.padding(horizon
  */
 @Suppress("DEPRECATION")
 @Composable
-fun Field(text: String, onChange: (String) -> Unit, placeholder: String, enabled: Boolean, focus: FocusRequester) {
+fun Field(
+    text: String,
+    onChange: (String) -> Unit,
+    placeholder: String,
+    enabled: Boolean,
+    focus: FocusRequester,
+    source: MutableInteractionSource,
+) {
     var value by remember { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
     if (value.text != text) value = TextFieldValue(text, TextRange(text.length))
     val style = MaterialTheme.typography.bodyLarge
@@ -204,9 +231,10 @@ fun Field(text: String, onChange: (String) -> Unit, placeholder: String, enabled
         },
         Modifier.fillMaxWidth().focusRequester(focus).padding(horizontal = 10.dp, vertical = 8.dp), enabled,
         textStyle = style.copy(MaterialTheme.colorScheme.onSurface), maxLines = 8, cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+        interactionSource = source,
     ) { field ->
         Box {
-            if (value.text.isEmpty()) Text(placeholder, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, style = style)
+            if (value.text.isEmpty()) Text(placeholder, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = Ellipsis, style = style)
             field()
         }
     }
