@@ -42,7 +42,7 @@ fun NotificationsScreen(screens: Screens) {
                     Line()
                     ListRow({
                         context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
-                    }, trailing = { Chevron() }) { Text(tr("Open Settings")) }
+                    }) { Text(tr("Open Settings")) }
                 }
             }
             if (notifications.failed && notifications.permission == Permission.ALLOWED) {

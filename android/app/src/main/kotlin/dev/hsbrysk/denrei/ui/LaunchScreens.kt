@@ -394,7 +394,7 @@ fun SettingsFields(draft: SettingsDraft, modeless: Boolean = false, enabled: Boo
     Group {
         shown.models.forEach { Model(it) }
         if (shown.older.isNotEmpty() && !older && shown.older.none { shown.model == SettingsDraft.Model.Named(it.id!!) }) {
-            ListRow({ older = true }, enabled = enabled, trailing = { Chevron() }) { Text(tr("Earlier Models")) }
+            ListRow({ older = true }, enabled = enabled) { Text(tr("Earlier Models")) }
         } else {
             shown.older.forEach { Model(it) }
         }
@@ -454,7 +454,7 @@ private fun SettingsRows(draft: SettingsDraft, enabled: Boolean, onChange: (Sett
         }
         if (shown.hasModes) {
             Line()
-            ListRow({ modes = true }, enabled = enabled, trailing = { Chevron() }) {
+            ListRow({ modes = true }, enabled = enabled) {
                 Valued(tr("Permission Mode"), mode?.name.orEmpty())
             }
         }

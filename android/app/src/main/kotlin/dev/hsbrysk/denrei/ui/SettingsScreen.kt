@@ -69,7 +69,7 @@ fun SettingsScreen(screens: Screens) {
         Column(Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
             if (shell.model.notifications.available && shell.model.hosts.isNotEmpty()) {
                 Spacer(Modifier.size(16.dp))
-                Group { ListRow(screens::notifications, trailing = { Chevron() }) { Text(tr("Notifications")) } }
+                Group { ListRow(screens::notifications) { Text(tr("Notifications")) } }
             }
             SectionTitle(tr("Security"))
             Group {
@@ -135,9 +135,9 @@ fun SettingsScreen(screens: Screens) {
                 Line()
                 Fact(tr("Internet"), if (BuildConfig.GATEWAY.isEmpty()) tr("Off in this build") else tr("Through the gateway"))
                 Line()
-                ListRow({ page = "licenses" }, trailing = { Chevron() }) { Text(tr("Acknowledgements")) }
+                ListRow({ page = "licenses" }) { Text(tr("Acknowledgements")) }
                 Line()
-                ListRow({ page = "log" }, trailing = { Chevron() }) { Text(tr("Debug log")) }
+                ListRow({ page = "log" }) { Text(tr("Debug log")) }
             }
             Footnote(tr("Away from the Mac's network, the app reaches it through the gateway's relay, which forwards only encrypted messages."))
             Spacer(Modifier.size(16.dp))

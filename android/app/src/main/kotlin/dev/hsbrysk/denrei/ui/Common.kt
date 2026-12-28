@@ -19,14 +19,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
@@ -45,6 +44,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -227,7 +227,7 @@ fun FullSheet(
 fun SectionTitle(text: String, modifier: Modifier = Modifier) = Text(
     text,
     modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 6.dp).semantics { heading() },
-    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.titleSmall,
+    color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleSmall,
 )
 
 /** What explains the box above it. */
@@ -242,8 +242,9 @@ fun Group(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> 
     RoundedCornerShape(16.dp), MaterialTheme.colorScheme.surfaceContainer,
 ) { Column(content = content) }
 
+/** Between two rows of a [Group]: a gap that shows what is behind it. */
 @Composable
-fun Line() = HorizontalDivider(Modifier.padding(start = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
+fun Line() = HorizontalDivider(thickness = 2.dp, color = MaterialTheme.colorScheme.surface)
 
 @Composable
 fun ListRow(
@@ -269,15 +270,14 @@ fun ListRow(
     }
 }
 
-/** A row that opens what is picked there, with its value. */
+/** A row that opens what is picked there, with its value below. */
 @Composable
 fun ValueRow(title: String, value: String, enabled: Boolean = true, onClick: () -> Unit) = ListRow(
     onClick, enabled = enabled,
-    trailing = {
-        Text(value, Modifier.widthIn(max = 200.dp), MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = Ellipsis)
-        Chevron()
-    },
-) { Text(title) }
+) {
+    Text(title)
+    Quiet(value, maxLines = 1)
+}
 
 @Composable
 fun PickRow(title: String, about: String?, selected: Boolean, icon: ImageVector? = null, enabled: Boolean = true, onClick: () -> Unit) =
@@ -292,10 +292,12 @@ fun PickRow(title: String, about: String?, selected: Boolean, icon: ImageVector?
 
 @Composable
 fun SwitchRow(title: String, on: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) =
-    ListRow({ onChange(!on) }, enabled = enabled, trailing = { Switch(on, null, enabled = enabled) }) { Text(title) }
-
-@Composable
-fun Chevron() = Icon(Icons.AutoMirrored.Default.KeyboardArrowRight, null, Modifier.size(20.dp), MaterialTheme.colorScheme.outline)
+    ListRow(null, Modifier.toggleable(on, enabled, Role.Switch, onValueChange = onChange), enabled, trailing = {
+        Switch(
+            on, null, enabled = enabled,
+            thumbContent = if (on) { { Icon(Icons.Default.Check, null, Modifier.size(SwitchDefaults.IconSize)) } } else null,
+        )
+    }) { Text(title) }
 
 @Composable
 fun MenuItem(text: String, icon: ImageVector? = null, destructive: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) =

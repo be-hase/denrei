@@ -139,7 +139,6 @@ private fun TaskRow(task: SessionTask, ending: Boolean, onClick: (() -> Unit)?) 
             )
         }
     },
-    trailing = onClick?.let { { Chevron() } },
 ) {
     Text(task.name, maxLines = 2, overflow = Ellipsis)
     val known = when {
