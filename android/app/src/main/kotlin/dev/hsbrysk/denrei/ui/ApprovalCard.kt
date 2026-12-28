@@ -25,7 +25,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -37,6 +36,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -92,11 +92,11 @@ fun ApprovalCard(
     }
     Surface(
         Modifier.fillMaxWidth().padding(horizontal = sideMargin, vertical = 8.dp).semantics { contentDescription = name },
-        RoundedCornerShape(16.dp), border = BorderStroke(1.dp, signals.warning.copy(alpha = 0.6f)),
+        RoundedCornerShape(16.dp), border = BorderStroke(1.dp, signals.orange.copy(alpha = 0.6f)),
     ) {
         // Not while a reason is being written here: its keyboard takes the room.
         if (room < 220.dp && !state.denying) {
-            ListRow({ state.reviewing = true }, leading = { Icon(Icons.Default.PanTool, null, tint = signals.warning) }) {
+            ListRow({ state.reviewing = true }, leading = { Icon(Icons.Default.PanTool, null, tint = signals.orange) }) {
                 Text(tr("Review %@", approval.tool), maxLines = 1, overflow = Ellipsis)
             }
         } else {
@@ -133,7 +133,7 @@ private fun Card(
     send: (String, String?) -> Unit,
 ) = Column(modifier.padding(14.dp), Arrangement.spacedBy(8.dp)) {
     Row(Modifier, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-        Icon(Icons.Default.PanTool, null, Modifier.size(18.dp), signals.warning)
+        Icon(Icons.Default.PanTool, null, Modifier.size(18.dp), signals.orange)
         Text(approval.tool, Modifier.weight(1f).semantics { heading() }, fontWeight = FontWeight.Bold)
         TimeLeft(approval.waitUntil, atMac)
     }
@@ -183,23 +183,25 @@ private fun Card(
     val inset = PaddingValues(horizontal = 12.dp)
     FlowRow(Modifier.fillMaxWidth(), Arrangement.spacedBy(8.dp, Alignment.End), Arrangement.spacedBy(4.dp)) {
         if (state.denying) {
-            OutlinedButton({ state.denying = false }, enabled = !state.busy, contentPadding = inset) { Text(tr("Cancel")) }
+            LinedButton(
+                { state.denying = false }, enabled = !state.busy, color = MaterialTheme.colorScheme.onSurface, contentPadding = inset,
+            ) { Text(tr("Cancel")) }
             Spacer(Modifier.weight(1f))
             Button(
                 { send(Decision.DENY, state.reason.trim().ifEmpty { null }) }, enabled = can, contentPadding = inset,
-                colors = ButtonDefaults.buttonColors(containerColor = bad, contentColor = MaterialTheme.colorScheme.surface),
+                colors = ButtonDefaults.buttonColors(containerColor = signals.red, contentColor = Color.White),
             ) { Text(tr("Deny")) }
         } else {
             if (Decision.DENY in approval.options) {
-                OutlinedButton(
+                LinedButton(
                     { state.denying = true }, enabled = can, contentPadding = inset,
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = bad),
+                    color = bad,
                 ) { Text(tr("Deny")) }
                 Spacer(Modifier.weight(1f))
             }
             if (session) {
                 // Not next to a rule that can't be shown exactly.
-                OutlinedButton(
+                LinedButton(
                     { send(Decision.ALLOW_SESSION, null) }, enabled = can && approval.sessionExact, contentPadding = inset,
                 ) { Text(tr("Allow for this session")) }
             }

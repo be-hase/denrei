@@ -13,12 +13,23 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 
-/** The colours with a meaning of their own, legible as text on the page. */
+// Both apps have the same colors: the blue of the app's icon (the iPhone's accent color), and for the
+// rest what the iPhone's app shows, iOS's own. How things are laid out and drawn is Material's.
+
+private val BLUE = Color(0xFF2B5BE8)
+private val BRIGHT_BLUE = Color(0xFF3B7DFF)
+
+/** The colors with a meaning of their own. */
 @Immutable
 data class Signals(
+    /** Legible as small text on the page, as the iPhone's `TextColors`. */
     val good: Color,
     val bad: Color,
     val warning: Color,
+    /** For a mark, a dot or a border, or behind white text: too light for text on a light page. */
+    val green: Color,
+    val orange: Color,
+    val red: Color,
     val addedLine: Color,
     val removedLine: Color,
     val hunkLine: Color,
@@ -29,9 +40,10 @@ data class Signals(
 )
 
 private val lightSignals = Signals(
-    good = Color(0xFF1B7A33), bad = Color(0xFFC02617), warning = Color(0xFF9A5200),
-    addedLine = Color(0x2634C759), removedLine = Color(0x26FF3B30), hunkLine = Color(0x142B5BE8),
-    bubble = Color(0x262B5BE8), faint = Color(0x0F000000),
+    good = Color(0xFF12732E), bad = Color(0xFFC7171C), warning = Color(0xFFA65200),
+    green = Color(0xFF34C759), orange = Color(0xFFFF8D28), red = Color(0xFFFF383C),
+    addedLine = Color(0x2634C759), removedLine = Color(0x26FF383C), hunkLine = BLUE.copy(alpha = 0.08f),
+    bubble = BLUE.copy(alpha = 0.15f), faint = Color(0x1F000000),
     code = CodePalette(
         keyword = Color(0xFFAA0D91), string = Color(0xFFC41A16), number = Color(0xFF1C00CF), comment = Color(0xFF007400),
         annotation = Color(0xFF643820),
@@ -39,9 +51,10 @@ private val lightSignals = Signals(
 )
 
 private val darkSignals = Signals(
-    good = Color(0xFF4CD471), bad = Color(0xFFFF7A70), warning = Color(0xFFFFB454),
-    addedLine = Color(0x3334C759), removedLine = Color(0x33FF453A), hunkLine = Color(0x1F8FB0FF),
-    bubble = Color(0x522B5BE8), faint = Color(0x1AFFFFFF),
+    good = Color(0xFF30D158), bad = Color(0xFFFF7870), warning = Color(0xFFFF9230),
+    green = Color(0xFF30D158), orange = Color(0xFFFF9230), red = Color(0xFFFF4245),
+    addedLine = Color(0x2630D158), removedLine = Color(0x26FF4245), hunkLine = BRIGHT_BLUE.copy(alpha = 0.08f),
+    bubble = BRIGHT_BLUE.copy(alpha = 0.32f), faint = Color(0x1FFFFFFF),
     code = CodePalette(
         keyword = Color(0xFFFC5FA3), string = Color(0xFFFC6A5D), number = Color(0xFF41A1C0), comment = Color(0xFF7F8C98),
         annotation = Color(0xFFFC5FA3),
@@ -52,28 +65,33 @@ private val LocalSignals = staticCompositionLocalOf { lightSignals }
 
 val signals: Signals @Composable get() = LocalSignals.current
 
+// `surfaceVariant` is no other surface's color: Material picks a text's color by the color behind it,
+// and would make the text on such a surface gray.
+
 private val light = lightColorScheme(
-    primary = Color(0xFF2B5BE8), onPrimary = Color.White,
+    primary = BLUE, onPrimary = Color.White,
     primaryContainer = Color(0xFFDDE5FF), onPrimaryContainer = Color(0xFF0A2A87),
-    secondary = Color(0xFF555B6E), secondaryContainer = Color(0xFFE6E8F0), onSecondaryContainer = Color(0xFF1B1F2B),
-    tertiary = Color(0xFF9A5200),
-    background = Color.White, onBackground = Color(0xFF14161B), surface = Color.White, onSurface = Color(0xFF14161B),
-    surfaceVariant = Color(0xFFF0F1F5), onSurfaceVariant = Color(0xFF5C616E),
-    surfaceContainerLowest = Color.White, surfaceContainerLow = Color(0xFFF7F7FA), surfaceContainer = Color(0xFFF2F3F6),
-    surfaceContainerHigh = Color(0xFFECEDF2), surfaceContainerHighest = Color(0xFFE6E7ED),
-    outline = Color(0xFF9195A1), outlineVariant = Color(0xFFDADCE3), error = Color(0xFFC02617), surfaceTint = Color.Transparent,
+    secondary = Color(0xFF8A8A8E), secondaryContainer = Color(0xFFDFE6FC), onSecondaryContainer = BLUE,
+    tertiary = Color(0xFFA65200),
+    background = Color.White, onBackground = Color.Black, surface = Color.White, onSurface = Color.Black,
+    surfaceVariant = Color(0xFFE8E8ED), onSurfaceVariant = Color(0xFF8A8A8E),
+    surfaceContainerLowest = Color.White, surfaceContainerLow = Color(0xFFF4F4F5), surfaceContainer = Color(0xFFEFEFF0),
+    surfaceContainerHigh = Color(0xFFF2F2F7), surfaceContainerHighest = Color(0xFFE9E9EB),
+    outline = Color(0xFFC5C5C7), outlineVariant = Color(0xFFE8E8E8), error = Color(0xFFC7171C),
+    inverseSurface = Color(0xFF2C2C2E), inverseOnSurface = Color.White, surfaceTint = Color.Transparent,
 )
 
 private val dark = darkColorScheme(
-    primary = Color(0xFF8FB0FF), onPrimary = Color(0xFF05226F),
+    primary = BRIGHT_BLUE, onPrimary = Color.White,
     primaryContainer = Color(0xFF24408F), onPrimaryContainer = Color(0xFFDDE5FF),
-    secondary = Color(0xFFBFC4D4), secondaryContainer = Color(0xFF2E323D), onSecondaryContainer = Color(0xFFE2E5EF),
-    tertiary = Color(0xFFFFB454),
-    background = Color.Black, onBackground = Color(0xFFECEDF1), surface = Color.Black, onSurface = Color(0xFFECEDF1),
-    surfaceVariant = Color(0xFF22242A), onSurfaceVariant = Color(0xFFA3A8B5),
-    surfaceContainerLowest = Color.Black, surfaceContainerLow = Color(0xFF121317), surfaceContainer = Color(0xFF17181D),
-    surfaceContainerHigh = Color(0xFF1F2026), surfaceContainerHighest = Color(0xFF292B32),
-    outline = Color(0xFF767B88), outlineVariant = Color(0xFF33363F), error = Color(0xFFFF7A70), surfaceTint = Color.Transparent,
+    secondary = Color(0xFF8D8D93), secondaryContainer = Color(0xFF1B2A4C), onSecondaryContainer = BRIGHT_BLUE,
+    tertiary = Color(0xFFFF9230),
+    background = Color.Black, onBackground = Color.White, surface = Color.Black, onSurface = Color.White,
+    surfaceVariant = Color(0xFF27272A), onSurfaceVariant = Color(0xFF8D8D93),
+    surfaceContainerLowest = Color.Black, surfaceContainerLow = Color(0xFF151517), surfaceContainer = Color(0xFF1C1C1F),
+    surfaceContainerHigh = Color(0xFF1C1C1E), surfaceContainerHighest = Color(0xFF262629),
+    outline = Color(0xFF464649), outlineVariant = Color(0xFF2A2A2C), error = Color(0xFFFF7870),
+    inverseSurface = Color(0xFFE5E5EA), inverseOnSurface = Color.Black, surfaceTint = Color.Transparent,
 )
 
 @Composable

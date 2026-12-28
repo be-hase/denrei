@@ -31,13 +31,11 @@ import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -736,11 +734,13 @@ fun LaunchScreen(host: HostConnection, id: String, screens: Screens) {
                 Text(what, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Quiet(shortPath(launch.path))
                 if (launch.worktree) Quiet(tr("In a new worktree"))
-                if (launch.state == Launch.STARTING) OutlinedButton({ confirming = true }, enabled = !ending && host.online) { Text(tr("End")) }
+                if (launch.state == Launch.STARTING) {
+                    LinedButton({ confirming = true }, enabled = !ending && host.online, color = signals.bad) { Text(tr("End")) }
+                }
             } else {
                 Icon(
                     if (failed) Icons.Default.Warning else Icons.Default.StopCircle, null, Modifier.size(40.dp),
-                    if (failed) signals.warning else MaterialTheme.colorScheme.outline,
+                    if (failed) signals.orange else MaterialTheme.colorScheme.outline,
                 )
                 Text(if (failed) tr("Launch failed") else tr("Launch ended"), style = MaterialTheme.typography.titleMedium)
                 Text(what, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -754,7 +754,7 @@ fun LaunchScreen(host: HostConnection, id: String, screens: Screens) {
                 }
                 if (id in host.stopFailures) {
                     Quiet(tr("Denrei couldn't stop what this launch started on the Mac."))
-                    OutlinedButton({ confirming = true }, enabled = !ending && host.online) { Text(tr("End Again")) }
+                    LinedButton({ confirming = true }, enabled = !ending && host.online, color = signals.bad) { Text(tr("End Again")) }
                 }
             }
         }
@@ -825,10 +825,10 @@ fun EndSessionsSheet(host: HostConnection, onDismiss: () -> Unit) {
         bottom = {
             // Rows scroll under it.
             Surface {
-                OutlinedButton(
+                LinedButton(
                     { if (chosen.any { it.asks }) confirming = true else end(chosen) },
                     Modifier.navigationBarsPadding().fillMaxWidth().padding(16.dp), !ending && chosen.isNotEmpty() && host.online,
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = signals.bad),
+                    color = signals.bad,
                 ) { if (ending) Spinner() else Text(tr("End Selected (%lld)", chosen.size)) }
             }
         },

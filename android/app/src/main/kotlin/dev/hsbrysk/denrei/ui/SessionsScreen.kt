@@ -308,7 +308,7 @@ private fun Starting(host: HostConnection, open: (String) -> Unit, end: (Launch)
             val agent = Agent.name(launch.agent)
             ListRow(
                 { open(launch.id) },
-                leading = { if (failed) Icon(Icons.Default.Warning, null, tint = signals.warning) else Spinner(22.dp) },
+                leading = { if (failed) Icon(Icons.Default.Warning, null, tint = signals.orange) else Spinner(22.dp) },
                 trailing = {
                     if (failed) {
                         IconButton({ host.launching.sawFailure(launch.id) }) { Icon(Icons.Default.Close, tr("Dismiss")) }
@@ -369,7 +369,7 @@ private fun SessionRow(
         }
         Box {
             IconButton({ menu = true }, Modifier.size(36.dp)) {
-                Icon(Icons.Default.MoreVert, tr("More"), Modifier.size(20.dp), MaterialTheme.colorScheme.outline)
+                Icon(Icons.Default.MoreVert, tr("More"), Modifier.size(20.dp), MaterialTheme.colorScheme.onSurfaceVariant)
             }
             DropdownMenu(menu, { menu = false }) {
                 if (session.may.resume) Item(tr("Resume"), Icons.Default.PlayArrow, action = resume)

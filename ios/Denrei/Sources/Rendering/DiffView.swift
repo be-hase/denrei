@@ -186,7 +186,7 @@ struct DiffView: View {
         switch kind {
         case .added: .green.opacity(0.15)
         case .removed: .red.opacity(0.15)
-        case .hunk: .blue.opacity(0.08)
+        case .hunk: .accentColor.opacity(0.08)
         default: .clear
         }
     }

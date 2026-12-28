@@ -29,7 +29,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -116,7 +115,7 @@ fun NoticeCard(step: NextStep, full: String) {
     val context = LocalContext.current
     var details by rememberSaveable { mutableStateOf(false) }
     var copied by remember { mutableStateOf(false) }
-    Surface(Modifier.fillMaxWidth(), RoundedCornerShape(12.dp), MaterialTheme.colorScheme.surfaceContainer) {
+    Surface(Modifier.fillMaxWidth(), RoundedCornerShape(12.dp), MaterialTheme.colorScheme.surfaceContainerLow) {
         Column(Modifier.padding(12.dp), Arrangement.spacedBy(6.dp)) {
             Row(Modifier, Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Default.Warning, null, Modifier.size(20.dp), signals.warning)
@@ -125,7 +124,7 @@ fun NoticeCard(step: NextStep, full: String) {
             Quiet(step.next)
             Row(Modifier, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
                 step.hint?.let { hint ->
-                    OutlinedButton({
+                    LinedButton({
                         context.copyText(hint)
                         copied = true
                     }, Modifier.semantics { stateDescription = hint }) { Text(if (copied) tr("Copied") else tr("Copy Command")) }

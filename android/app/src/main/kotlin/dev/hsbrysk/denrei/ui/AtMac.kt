@@ -24,7 +24,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -119,7 +118,7 @@ private fun CardButton(text: String, enabled: Boolean, slim: Boolean, outlined: 
     val size = if (slim) Modifier.minimumInteractiveComponentSize().heightIn(min = 32.dp) else Modifier
     val padding = if (slim) PaddingValues(horizontal = 12.dp, vertical = 4.dp) else ButtonDefaults.ContentPadding
     if (outlined) {
-        OutlinedButton(onClick, size, enabled, contentPadding = padding) { Text(text) }
+        LinedButton(onClick, size, enabled, contentPadding = padding) { Text(text) }
     } else {
         Button(onClick, size, enabled, contentPadding = padding) { Text(text) }
     }

@@ -59,6 +59,7 @@ targets:
         INFOPLIST_KEY_NSFaceIDUsageDescription: "Face ID unlocks the app and confirms approvals when you turn that on."
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Denrei finds and connects to your Mac on the local network, such as your Wi-Fi or Personal Hotspot."
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         CODE_SIGN_ENTITLEMENTS: Denrei/Denrei.entitlements
       configs:
         Release:
@@ -110,13 +111,17 @@ targets:
   DenreiShare:
     type: app-extension
     platform: iOS
-    sources: [DenreiShare]
+    sources:
+      - DenreiShare
+      # The accent color, which its buttons have too.
+      - Denrei/Resources/Colors.xcassets
     dependencies:
       - package: DenreiKit
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(DENREI_BUNDLE_PREFIX).Share
         PRODUCT_NAME: DenreiShare
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGN_ENTITLEMENTS: DenreiShare/DenreiShare.entitlements
     info:

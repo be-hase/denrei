@@ -431,6 +431,10 @@ One refused or too old, and one for a Mac no longer paired, stays as **Shared, n
 - Coming back: resume the kept channel while the Mac still keeps it (10 minutes) and the app wasn't terminated; otherwise reconnect with `hello` and resume cursors. When the Mac no longer has the events since the cursor, the timeline says "Earlier history is no longer available." (or "The Mac's history was reset.").
 - **Enrollment.** Every sealed message to a paired host names the device's enrollment (a `pair.offer`, sent before the enrollment exists, doesn't), kept with the host from `paired` and every `welcome`.
 
+## Colors
+
+The accent color is the blue of the app's icon, `#2B5BE8` in light and `#3B7DFF` in dark, with white text on it (`Colors.xcassets`). Everything else has iOS's own colors: green for a Mac that is online and for a switch that is on, orange for what waits for the user or is under way, red for what failed or can't be undone. As small text these have darker shades in light mode, which are legible on the page (`TextColors.swift`).
+
 ## Accessibility and localization
 
 - Dynamic Type everywhere, up to the largest accessibility sizes. An approval card with almost no room left (the keyboard open at a large text size) becomes a button that opens the whole request, with its actions, in a sheet.

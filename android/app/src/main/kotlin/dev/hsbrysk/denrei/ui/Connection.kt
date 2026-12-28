@@ -28,7 +28,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -77,10 +76,10 @@ object ConnectionText {
 /** Green online, orange while connecting, red after a failed try, grey otherwise. */
 @Composable
 fun stateColor(state: State): Color = when (state) {
-    State.Online -> Color(0xFF34C759)
-    State.Connecting -> Color(0xFFFF9500)
-    is State.Failed -> Color(0xFFFF453A)
-    State.Offline -> MaterialTheme.colorScheme.outline
+    State.Online -> signals.green
+    State.Connecting -> signals.orange
+    is State.Failed -> signals.red
+    State.Offline -> MaterialTheme.colorScheme.onSurfaceVariant
 }
 
 @Composable
@@ -91,10 +90,13 @@ fun pulse(on: Boolean): Float {
     return alpha
 }
 
-/** The Mac, with a dot in its state's colour that pulses while connecting. */
+/** The Mac, green while it is online, with a dot in its state's colour that pulses while connecting. */
 @Composable
 fun HostIcon(host: HostConnection) = Box {
-    Icon(Icons.Default.Computer, null, Modifier.size(28.dp), MaterialTheme.colorScheme.onSurfaceVariant)
+    Icon(
+        Icons.Default.Computer, null, Modifier.size(28.dp),
+        if (host.state == State.Online) signals.green else MaterialTheme.colorScheme.onSurfaceVariant,
+    )
     val around = MaterialTheme.colorScheme.surfaceContainer
     Box(
         Modifier.align(Alignment.BottomEnd).offset(3.dp, 2.dp).size(13.dp).background(around, CircleShape).border(2.dp, around, CircleShape)
@@ -131,7 +133,7 @@ fun ConnectionCard(host: HostConnection) {
             Row(Modifier, Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                 when (state) {
                     State.Connecting -> Spinner()
-                    is State.Failed -> Icon(Icons.Default.Warning, null, Modifier.size(20.dp), signals.bad)
+                    is State.Failed -> Icon(Icons.Default.Warning, null, Modifier.size(20.dp), signals.red)
                     else -> Icon(Icons.Default.WifiOff, null, Modifier.size(20.dp), MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Text(
@@ -160,7 +162,9 @@ fun ConnectionCard(host: HostConnection) {
                     Button({ model.connect(host.id) }) { Text(tr("Connect")) }
                 } else {
                     if (state is State.Failed) Button({ model.connect(host.id) }) { Text(tr("Try Now")) }
-                    OutlinedButton({ model.closeConnection(host.id) }) { Text(tr("Close Connection")) }
+                    LinedButton({ model.closeConnection(host.id) }, color = MaterialTheme.colorScheme.onSurface) {
+                        Text(tr("Close Connection"))
+                    }
                 }
             }
         }
@@ -180,10 +184,10 @@ private fun Steps(progress: String, hub: String?) {
         steps.forEachIndexed { i, text ->
             Column(Modifier.weight(1f), Arrangement.spacedBy(4.dp), Alignment.CenterHorizontally) {
                 when {
-                    i < current -> Icon(Icons.Default.CheckCircle, tr("Done"), tint = signals.good)
+                    i < current -> Icon(Icons.Default.CheckCircle, tr("Done"), tint = signals.green)
                     i == current -> Icon(
                         Icons.Default.Pending, tr("Under way"), Modifier.alpha(pulse(true)),
-                        if (progress == "no_answer_yet") signals.warning else MaterialTheme.colorScheme.primary,
+                        if (progress == "no_answer_yet") signals.orange else MaterialTheme.colorScheme.primary,
                     )
                     else -> Icon(Icons.Default.RadioButtonUnchecked, null, tint = MaterialTheme.colorScheme.outline)
                 }
@@ -199,7 +203,9 @@ fun RowConnectionButton(host: HostConnection) {
     val model = LocalShell.current.model
     val label = @Composable { text: String -> Text(text, style = MaterialTheme.typography.labelMedium, maxLines = 1) }
     if (model.connects(host)) {
-        OutlinedButton({ model.closeConnection(host.id) }) { label(tr("Close Connection")) }
+        LinedButton({ model.closeConnection(host.id) }, color = MaterialTheme.colorScheme.onSurface) {
+            label(tr("Close Connection"))
+        }
     } else if (!host.online) {
         FilledTonalButton({ model.connect(host.id) }) { label(tr("Connect")) }
     }

@@ -46,7 +46,7 @@ fun DiffView(diff: String, detail: JsonObject? = null, wrap: Boolean = false, wh
     val lines = remember(diff, detail) { UnifiedDiff.parse(MacText.diff(diff, detail)) }
     var open by rememberSaveable { mutableStateOf(false) }
     val long = !whole && lines.size > FOLDED
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceContainer)) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceContainerLow)) {
         Column(if (wrap) Modifier else Modifier.horizontalScroll(rememberScrollState()).width(IntrinsicSize.Max)) {
             (if (long && !open) lines.take(FOLDED) else lines).forEach { DiffRow(it, wrap) }
         }

@@ -21,11 +21,9 @@ import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -398,9 +396,9 @@ private fun Actions(
     }
     Column(Modifier.fillMaxWidth().padding(16.dp), Arrangement.spacedBy(8.dp)) {
         (said?.userText ?: task.effect)?.let { Quiet(it, Modifier.fillMaxWidth()) }
-        OutlinedButton(
+        LinedButton(
             { if (task.asks) asking = true else end() }, Modifier.fillMaxWidth(),
-            !ending && said == null && host.online, colors = ButtonDefaults.outlinedButtonColors(contentColor = signals.bad),
+            !ending && said == null && host.online, color = signals.bad,
         ) { if (ending) Spinner() else Text(if (cancel == null) tr("Stop") else tr("Cancel Schedule")) }
     }
     if (asking) {

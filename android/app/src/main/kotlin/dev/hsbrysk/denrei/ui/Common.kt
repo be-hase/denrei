@@ -40,6 +40,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -327,6 +328,20 @@ fun Spinner(size: Dp = 18.dp, modifier: Modifier = Modifier) = CircularProgressI
 @Composable
 fun BigButton(text: String, enabled: Boolean = true, onClick: () -> Unit) =
     Button(onClick, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).heightIn(min = 48.dp), enabled) { Text(text) }
+
+/** An outlined button in the app's colors: Material's own grays would read as a button that is off. */
+@Composable
+fun LinedButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    color: Color = MaterialTheme.colorScheme.primary,
+    contentPadding: PaddingValues = ButtonDefaults.ContentPadding,
+    content: @Composable RowScope.() -> Unit,
+) = OutlinedButton(
+    onClick, modifier, enabled, colors = ButtonDefaults.outlinedButtonColors(contentColor = color),
+    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline), contentPadding = contentPadding, content = content,
+)
 
 /** A small button of words, large enough to touch. */
 @Composable
