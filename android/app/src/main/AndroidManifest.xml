@@ -29,6 +29,8 @@
         android:supportsRtl="true"
         android:theme="@style/App"
         android:usesCleartextTraffic="false">
+        <!-- What a release was built from; empty in other builds. -->
+        <meta-data android:name="denrei.commit" android:value="${commit}" />
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation"

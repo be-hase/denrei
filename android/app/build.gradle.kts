@@ -51,6 +51,8 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = appVersion
+        // Said by android/scripts/release.sh, for publish.sh: the plugin's own way finds no repository above android/.
+        manifestPlaceholders["commit"] = providers.gradleProperty("denrei.commit").getOrElse("")
     }
     buildFeatures {
         compose = true
@@ -65,6 +67,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            vcsInfo.include = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             buildConfigField("String", "GATEWAY", "\"${local.getProperty("denrei.gateway.production", "")}\"")
             for ((name, value) in notifications("production", "dev.hsbrysk.denrei")) buildConfigField("String", name, "\"$value\"")

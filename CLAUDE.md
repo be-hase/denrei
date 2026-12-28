@@ -64,7 +64,7 @@ scripts/build-rtc-xcframework.sh
 - **Dependencies carry notices.** After `daemon/Cargo.lock`, a Swift package or `android/app/gradle.lockfile` changes, run `scripts/third-party-notices.py` and commit the regenerated `ThirdPartyNotices.txt` files; `--check` fails until they are current. The notices depend on the Rust toolchain too, which is why `mise.toml` pins it.
 - **The gateway is deployed with Cloudflare's `cf` CLI** and configured in `gateway/cloudflare.config.ts`; there is no `wrangler.toml`. Pass `--mode` to every `cf` command: without it, `cf deploy` uses `production`. The package scripts pass it.
 - **No secrets in the repository.** Signing keys, APNs keys, `gateway/secrets.*.json` and `Local.xcconfig` files stay untracked.
-- **Deploying and releasing need an explicit OK.** Deploying the gateway, publishing a Mac release (`mac/scripts/publish.sh`; `--dry-run` publishes nothing), pushing the Homebrew tap, and submitting to the App Store all reach users. So does pushing `site/` to `main`, `site/appcast.xml` included: the website deploys from it. GitHub releases are immutable.
+- **Deploying and releasing need an explicit OK.** Deploying the gateway, publishing a Mac or an Android release (`mac/scripts/publish.sh`, `android/scripts/publish.sh`; `--dry-run` publishes nothing), pushing the Homebrew tap, and submitting to the App Store all reach users. So does pushing `site/` to `main`, `site/appcast.xml` included: the website deploys from it. GitHub releases are immutable.
 
 ## Working with the maintainer
 

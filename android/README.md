@@ -17,6 +17,8 @@ cd android
 ./gradlew :app:assembleRelease       # both ABIs, minified and unsigned
 ```
 
+[Releasing](../docs/spec/08-setup-and-operations.md#the-android-app) says how a release is signed and published.
+
 For the internet path, give the app your gateways in `android/local.properties`, which isn't committed ([Deploy your gateway](../docs/spec/08-setup-and-operations.md#deploy-your-gateway)):
 
 ```properties

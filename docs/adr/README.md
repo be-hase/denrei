@@ -39,3 +39,4 @@ Each record states a decision, its context and its consequences, with the date i
 | [0033](0033-one-app-core-in-rust.md) | What the apps make of the Mac's messages is one core in Rust | Accepted |
 | [0034](0034-notifications-when-work-waits-for-the-user.md) | Notifications when work waits for the user | Accepted |
 | [0035](0035-the-iphone-app-on-the-device-core.md) | The iPhone app connects through the device core in Rust | Accepted |
+| [0036](0036-the-android-app-comes-from-github.md) | The Android app comes from GitHub Releases first | Accepted |

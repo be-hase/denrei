@@ -531,7 +531,7 @@ Pictures don't show what moves, such as scrolling, the keyboard or an animation.
 
 ## Releasing
 
-The official builds ([ADR-0011](../adr/0011-official-builds-and-push-gateway.md)) are made with two scripts, from a clean checkout with the setup of [Building it yourself](#building-it-yourself). Each one refuses to run without the values it needs, and refuses the examples in the repository (the team `ABCDE12345`, bundle IDs under `com.example`, gateways under `example` or `.invalid`).
+The official builds ([ADR-0011](../adr/0011-official-builds-and-push-gateway.md)) are made with the scripts below, from a clean checkout with the setup of [Building it yourself](#building-it-yourself). Each one refuses to run without the values it needs, and refuses the examples in the repository (the team `ABCDE12345`, bundle IDs under `com.example`, gateways under `example` or `.invalid`).
 
 | Step | What it needs |
 | --- | --- |
@@ -539,7 +539,9 @@ The official builds ([ADR-0011](../adr/0011-official-builds-and-push-gateway.md)
 | Archive and export the iOS app (`ios/scripts/archive.sh`), and upload it | The Apple Developer Program: the team, the App IDs and App Groups, distribution signing; an app record in App Store Connect |
 | Sign, notarize and staple the Mac app (`mac/scripts/release.sh`) | The Apple Developer Program, as an Account Holder or Admin, with the account added in Xcode; or, signing by hand, a Developer ID Application certificate and notarization credentials. The appcast's URL and the public EdDSA key |
 | Publish the Mac app (`mac/scripts/publish.sh`) | The EdDSA private key, the GitHub CLI signed in with write access to the repository, and a clone of the Homebrew tap |
-| The checks that need no account | `ios/scripts/archive.sh --verify <archive>`, `mac/scripts/release.sh --local-check`, `mac/scripts/publish.sh --dry-run`, `scripts/check-release-build.sh`, `scripts/third-party-notices.py --check` |
+| Sign the Android app (`android/scripts/release.sh`) | The Android signing key and its password; the production gateway, its notification key and a Firebase project |
+| Publish the Android app (`android/scripts/publish.sh`) | The GitHub CLI signed in with write access to the repository |
+| The checks that need no account | `ios/scripts/archive.sh --verify <archive>`, `mac/scripts/release.sh --local-check`, `mac/scripts/publish.sh --dry-run`, `android/scripts/release.sh --unsigned`, `scripts/check-release-build.sh`, `scripts/third-party-notices.py --check` |
 
 ### Before the first release (once)
 
@@ -572,6 +574,7 @@ The official builds ([ADR-0011](../adr/0011-official-builds-and-push-gateway.md)
 
    Put the public key and the appcast in `mac/Config/Local.xcconfig`: `DENREI_SPARKLE_PUBLIC_KEY = <the key>` (a `//` in it written `/$()/`) and `DENREI_SPARKLE_FEED_URL = https:/$()/denrei.hsbrysk.dev/appcast.xml`.
 7. The Homebrew tap: a public repository `be-hase/homebrew-tap` with a `Casks/` folder, cloned on the Mac that publishes releases. `mac/scripts/publish.sh` writes `Casks/denrei.rb` into the clone ([Publishing the Mac app](#publishing-the-mac-app)).
+8. The [Android signing key](#the-android-signing-key), and the release values in `android/local.properties` ([android/README.md](../../android/README.md)).
 
 ### The iOS app
 
@@ -777,6 +780,47 @@ The EdDSA (Ed25519) key that signs every update. The app holds its public key (`
 
   A leaked key stays usable, together with control of the website or the GitHub account, against the apps that haven't installed that release yet ([06-security](06-security.md#updates-of-denrei-for-mac)); say so in its release notes.
 - **Macs that skip releases.** Sparkle offers a Mac only the newest release. A Mac still on a release from before a change of key accepts a later release only if that release is still from the same team, and one from before a change of team only if it is still signed with the same key. `publish.sh` checks against the previous release only. So once the key has changed, keep the team, and once the team has changed, keep the key; otherwise the Macs that skipped the change are updated by hand.
+
+### The Android app
+
+```sh
+DENREI_ANDROID_KEY_COMMAND='<prints the key file>' DENREI_ANDROID_PASSWORD_COMMAND='<prints its password>' android/scripts/release.sh
+# android/build/release/denrei-android-<version>.apk
+```
+
+`android/scripts/release.sh` runs the unit tests, builds the release (minified, for `arm64-v8a` and `x86_64`), signs it and checks it. The key and the password come from commands, such as a password manager's command-line tool, or from files (`DENREI_ANDROID_KEY_FILE`, `DENREI_ANDROID_PASSWORD_FILE`). What a command prints is in a private temporary directory while the script signs. It refuses:
+
+- a checkout with changes: the app says which commit it is from;
+- `android/local.properties` without the production gateway, notification key or Firebase project, or with an example;
+- third-party notices that aren't up to date;
+- an app that isn't `dev.hsbrysk.denrei` (`DENREI_ANDROID_PACKAGE` for your own), is debuggable, has the hook that tells debug builds where a Mac is, lacks an ABI, or isn't aligned for 16 KB pages;
+- an app whose certificate isn't the one in `android/release-certificate.sha256` (`DENREI_ANDROID_CERTIFICATE` for your own key).
+
+`--unsigned` does all but the signing and needs no key, and `--verify <apk>` runs the checks alone. Next to the APK is `denrei-android-<version>-mapping.txt`, which `retrace` needs to read a stack trace of that build: keep it.
+
+The version is `appVersion` in `android/app/build.gradle.kts`. `versionCode` there grows by one with each release: Android installs no lower one over an app.
+
+#### The Android signing key
+
+Android updates an installed app only with one that is signed by the same key. A lost key can't be replaced: everybody would have to remove the app, and with it its pairings, and install it anew. So keep the key and its password in a password manager, with a backup, and no copy on the Mac.
+
+```sh
+keytool -genkeypair -storetype PKCS12 -keystore denrei-android.p12 -alias denrei -keyalg RSA -keysize 4096 -validity 18250 -dname CN=Denrei
+```
+
+The name in the certificate is in every APK, for anybody to read. `release-certificate.sha256` has the certificate's SHA-256, in lowercase without colons, as `apksigner verify --print-certs` prints it. Whoever has the APK from elsewhere can compare the two.
+
+### Publishing the Android app
+
+```sh
+android/scripts/publish.sh --notes notes.md android/build/release/denrei-android-<version>.apk
+```
+
+The app is distributed as an APK on GitHub Releases ([ADR-0036](../adr/0036-the-android-app-comes-from-github.md)). `publish.sh` works from a clean checkout whose commit is on GitHub, and runs `release.sh --verify` on the APK first. It refuses an app built from another commit than the checkout's, a version or a version code that isn't above the last release's, and one signed with another key than the last.
+
+The release is `android-v<version>`. It is never GitHub's latest release, which is Denrei for Mac. `--dry-run` runs every check and publishes nothing. Releases are [immutable](#immutable-releases): a wrong APK is fixed by a new version.
+
+The app doesn't update itself, nor say that there is a new version: users install a new APK over the old one, which keeps their pairings.
 
 ### Third-party notices
 
