@@ -883,7 +883,7 @@ fn notify_vectors() -> Value {
         enrollment: 1_765_600_000_000,
         service: Service::Apns,
         app: "app.example".into(),
-        env: Environment::Development,
+        env: Some(Environment::Development),
         token: seal_token(
             &box_public(&gateway),
             device.verifying_key(),
@@ -921,8 +921,31 @@ fn notify_vectors() -> Value {
     body.check(t).unwrap();
     assert_eq!(open_token(&gateway.to_bytes(), &address).unwrap(), token);
     let text = |s: &Signed| String::from_utf8(unb64(&s.body).unwrap()).unwrap();
+    // The same for an Android device.
+    let installation = "cFcmInstallation0000id";
+    let fcm = AddressBody {
+        service: Service::Fcm,
+        env: None,
+        token: seal_token(
+            &box_public(&gateway),
+            device.verifying_key(),
+            installation.as_bytes(),
+            &mut rng,
+        )
+        .unwrap(),
+        ..address.clone()
+    };
+    let fcm_signed = Signed::seal(&device, CTX_ADDRESS, &fcm).unwrap();
+    let fcm_body =
+        NotifyBody::new(&host, fcm_signed.clone(), id, t, &replaces, message.clone()).unwrap();
+    fcm_body.check(t).unwrap();
     json!({
         "now": t,
+        "fcm": {
+            "installation": installation,
+            "address_json": text(&fcm_signed),
+            "body": fcm_body,
+        },
         "gateway_secret": hex(&gateway.to_bytes()),
         "gateway_public": hex(&box_public(&gateway)),
         "token": hex(&token),

@@ -55,6 +55,16 @@ enum Command {
         on: Option<Vec<String>>,
         told: Option<Vec<String>>,
     },
+    /// What the system lets the app do with notifications.
+    Notifies {
+        shows: Option<bool>,
+        token: Option<String>,
+    },
+    /// Answers with what a notification says, or `null`.
+    ReadNotification {
+        host: String,
+        message: String,
+    },
     /// The hub each Mac that has one is reached through, or would be if the user hadn't turned
     /// that off: ids by id.
     Hubs,
@@ -107,6 +117,10 @@ impl Device {
             Command::HubLink { host, on } => return Ok(self.set_hub_link(&host, on).into()),
             Command::Notify { host, on, told } => {
                 return Ok(self.set_notify(&host, on, told).into());
+            }
+            Command::Notifies { shows, token } => self.notifies(shows, token),
+            Command::ReadNotification { host, message } => {
+                return Ok(self.read_notification(&host, &message));
             }
             Command::Hubs => {
                 let hosts = self.hosts();

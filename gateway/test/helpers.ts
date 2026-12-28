@@ -56,6 +56,21 @@ export async function apnsPair(): Promise<{ pem: string; pub: CryptoKey }> {
   return apns;
 }
 
+let fcm: { json: string; pub: CryptoKey } | undefined;
+
+/** A service account made for the tests, as Google's file has it, and what checks its key. */
+export async function fcmAccount(): Promise<{ json: string; pub: CryptoKey }> {
+  if (fcm === undefined) {
+    const kind = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]) };
+    const k = (await crypto.subtle.generateKey(kind, true, ["sign", "verify"])) as CryptoKeyPair;
+    const der = new Uint8Array((await crypto.subtle.exportKey("pkcs8", k.privateKey)) as ArrayBuffer);
+    const pem = `-----BEGIN PRIVATE KEY-----\n${btoa(String.fromCharCode(...der))}\n-----END PRIVATE KEY-----\n`;
+    const account = { type: "service_account", project_id: "app-1", client_email: "send@app-1.example", private_key: pem };
+    fcm = { json: JSON.stringify(account), pub: k.publicKey };
+  }
+  return fcm;
+}
+
 const apnsKey = async () => (await apnsPair()).pem;
 
 export async function testEnv(overrides: Partial<Env> = {}): Promise<Env> {
@@ -65,6 +80,7 @@ export async function testEnv(overrides: Partial<Env> = {}): Promise<Env> {
     APNS_KEY: await apnsKey(),
     APNS_KEY_ID: "KEY1234567",
     APNS_TEAM_ID: "TEAM123456",
+    FCM_KEY: (await fcmAccount()).json,
     NOTIFY_APPS: "app.other, app.example",
     CLIENT_IP_LIMITER: workerEnv.CLIENT_IP_LIMITER,
     NOTIFY_LIMITER: { limit: async () => ({ success: true }) } as RateLimit,

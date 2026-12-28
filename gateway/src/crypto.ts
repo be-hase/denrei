@@ -1,4 +1,5 @@
 // Signatures and MACs: P-256 ECDSA for hosts, senders and the APNs provider token,
+// RSA for the service account of FCM,
 // HMAC-SHA-256 for naming counters. And what is sealed to the gateway: HPKE.
 
 import { Aes256Gcm, CipherSuite, DhkemP256HkdfSha256, HkdfSha256 } from "@hpke/core";
@@ -45,10 +46,23 @@ export async function hmac(key: CryptoKey, message: Uint8Array): Promise<Uint8Ar
   return new Uint8Array(await crypto.subtle.sign("HMAC", key, message));
 }
 
+const pemBytes = (pem: string) =>
+  Uint8Array.from(atob(pem.replace(/-----(BEGIN|END) [A-Z ]+-----|\s/g, "")), (c) => c.charCodeAt(0));
+
 /** Imports the key that signs APNs provider tokens: a PKCS#8 key in PEM, Apple's `.p8` file. */
 export async function p256SigningKey(pem: string): Promise<CryptoKey> {
-  const der = Uint8Array.from(atob(pem.replace(/-----(BEGIN|END) [A-Z ]+-----|\s/g, "")), (c) => c.charCodeAt(0));
-  return crypto.subtle.importKey("pkcs8", der, P256, false, ["sign"]);
+  return crypto.subtle.importKey("pkcs8", pemBytes(pem), P256, false, ["sign"]);
+}
+
+const RS256 = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" } as const;
+
+/** Imports a Google service account's key: RSA, PKCS#8 in PEM. */
+export async function rsaSigningKey(pem: string): Promise<CryptoKey> {
+  return crypto.subtle.importKey("pkcs8", pemBytes(pem), RS256, false, ["sign"]);
+}
+
+export async function rsaSign(key: CryptoKey, message: Uint8Array): Promise<Uint8Array> {
+  return new Uint8Array(await crypto.subtle.sign(RS256.name, key, message));
 }
 
 export async function p256Sign(key: CryptoKey, message: Uint8Array): Promise<Uint8Array> {

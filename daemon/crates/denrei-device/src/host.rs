@@ -216,12 +216,24 @@ impl PairedHost {
     /// The hub to reach this Mac through: none unless it is local-only and the link is on.
     /// The first Mac in the list that fits.
     pub fn find_hub<'a>(&self, hosts: &'a [PairedHost]) -> Option<&'a PairedHost> {
-        if !self.local_only || self.hub_link_off {
-            return None;
-        }
-        hosts.iter().find(|h| {
-            h.id != self.id && h.hub && !h.local_only && self.forward_through(h).is_some()
-        })
+        hosts.iter().find(|h| self.goes_through(h))
+    }
+
+    /// Whether this Mac, a local-only one, can be reached through `hub`.
+    pub(crate) fn goes_through(&self, hub: &PairedHost) -> bool {
+        self.local_only
+            && !self.hub_link_off
+            && hub.id != self.id
+            && hub.hub
+            && !hub.local_only
+            && self.forward_through(hub).is_some()
+    }
+
+    /// This Mac's addresses that another one can connect to.
+    pub(crate) fn forwardable(&self) -> Vec<String> {
+        let known = self.known_addresses().into_iter();
+        let good = known.filter_map(forwardable).map(|a| a.to_string());
+        good.take(MAX_ADDRESSES).collect()
     }
 
     /// The address `hub` forwards to for this Mac: the first that shares a prefix with one of

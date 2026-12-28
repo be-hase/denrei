@@ -5,7 +5,7 @@ import { type Config, type Env, loadConfig, loadNotify } from "./config";
 import { p256PublicKey } from "./crypto";
 import { Refusal, forbidden, malformed, tooLarge } from "./errors";
 import { type ClientLimits, NOTIFY_LIMIT, clientLimits, counterName, ipKey } from "./limits";
-import { type NotifyConfig, checkNotify, deliver } from "./notify";
+import { type NotifyConfig, NotSetUp, checkNotify, deliver } from "./notify";
 import { checkRelay, roomName } from "./relay";
 import type { HostRoom } from "./room";
 
@@ -18,7 +18,7 @@ export interface Deps {
   /** Every POST per client IP, before its body is read. */
   clientLimits: ClientLimits;
   log(entry: Record<string, unknown>): void;
-  /** Asks APNs. */
+  /** Asks APNs and Google. */
   fetch: typeof fetch;
   /** The hosts' relay objects. */
   rooms: DurableObjectNamespace<HostRoom>;
@@ -166,18 +166,23 @@ async function notify(text: string, env: Env, cfg: Config, deps: Deps, facts: Fa
     if (!success) throw new Refusal(429, "rate limited", NOTIFY_LIMIT.period);
   };
   await take("host", n.host);
-  const r = await deliver(n, config, now, deps.fetch, (token) => take("token", token));
+  facts.service = n.service.name;
+  const r = await deliver(n, config, now, deps.fetch, (token) => take("token", token)).catch((e: unknown) => {
+    if (!(e instanceof NotSetUp)) throw e;
+    facts.config = e.message;
+    throw new Refusal(500, "misconfigured");
+  });
   switch (r.is) {
     case "sent":
       return json(200, { sent: true });
     case "gone":
-      facts.apns = r.reason;
+      facts.push = r.reason;
       return json(410, { error: "gone" });
     case "later":
-      facts.apns = r.reason;
+      facts.push = r.reason;
       return json(503, { error: "push service", retry_after: r.retryAfter }, { "retry-after": String(r.retryAfter) });
     case "refused":
-      facts.apns = r.reason;
+      facts.push = r.reason;
       throw new Refusal(500, "misconfigured");
   }
 }

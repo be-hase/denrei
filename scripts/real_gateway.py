@@ -26,6 +26,7 @@ class LocalWorker:
         self.proc = None
         self._stderr = []
         self.pushes = queue.Queue()
+        self.fcm = queue.Queue()
         try:
             self._start()
         except BaseException:
@@ -56,11 +57,14 @@ class LocalWorker:
         for line in self.proc.stdout:
             # The Worker's own log lines come here too.
             try:
-                push = json.loads(line).get("apns")
+                said = json.loads(line)
+                apns, fcm = said.get("apns"), said.get("fcm")
             except (ValueError, AttributeError):
                 continue
-            if isinstance(push, dict) and "payload" in push:
-                self.pushes.put(push)
+            if isinstance(apns, dict) and "payload" in apns:
+                self.pushes.put(apns)
+            if isinstance(fcm, dict) and "message" in fcm:
+                self.fcm.put(fcm)
 
     def _drain_stderr(self):
         for line in self.proc.stderr:

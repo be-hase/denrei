@@ -7,9 +7,11 @@ daemon with that gateway, and a fake `claude` (fake_agents.py). The device, `den
 gives the daemon a notification address over the local path and goes away. The script then checks
 that an approval, a turn that ended, and one that failed each reach APNs once, in the form the
 app expects, that the device can open what they say, and that nothing comes for a kind that is
-off, for a stopped turn, or once the device is revoked.
+off, for a stopped turn, or once the device is revoked. Then an Android device, the terminal
+client of the device core (denrei-device), pairs and goes away, and gets what FCM would.
 
     cargo build --manifest-path daemon/Cargo.toml --features dev-client
+    cargo build --manifest-path daemon/Cargo.toml -p denrei-device --example device
     python3 scripts/notify-e2e.py daemon/target/debug/denrei
 
 Everything lives in a temporary directory; nothing touches your own denrei setup.
@@ -24,13 +26,15 @@ import tempfile
 import time
 
 sys.dont_write_bytecode = True  # no __pycache__ next to the scripts
-from e2e_support import Daemon, pair_dev_client, read_until, require_dev_client, spawn
+from device_client import DeviceClient, discovery, pair
+from e2e_support import Daemon, deadline, pair_dev_client, read_until, require_dev_client, spawn
 from fake_agents import owned_gone, use_fakes
 from real_gateway import LocalWorker
 
 parser = argparse.ArgumentParser(description="End-to-end check of notifications.")
 parser.add_argument("denrei", help="a denrei binary built with --features dev-client")
 DENREI = os.path.abspath(parser.parse_args().denrei)
+DEVICE = os.path.join(os.path.dirname(DENREI), "examples", "device")
 require_dev_client(DENREI)
 HOLD = 3  # seconds before the daemon tells of an event
 
@@ -64,6 +68,76 @@ class Device:
         r = json.loads(self.until(lambda l: l.startswith("{") and '"command_id"' in l and '"ok"' in l, line))
         assert r["ok"], r
         return r
+
+
+def android(work, daemon, worker, project):
+    """An Android device of its own: it starts a turn, and is told of it through FCM."""
+    phone = DeviceClient(DEVICE, os.path.join(work, "android"), "--notify-key", worker.notify_key)
+    host = pair(DENREI, daemon, phone, "e2e-android", daemon)
+    phone.do("services", services=discovery(host, daemon.addr))
+
+    def connect():
+        phone.do("connect", host=host["id"])
+        phone.until("msg", lambda m: m["t"] == "caught_up", 60)
+
+    def told(on):
+        """The Mac took what the user wants."""
+        while json.load(open(os.path.join(work, "android", "hosts.json")))[0].get("notify_told", []) != on:
+            time.sleep(0.1)
+
+    def command(op, **fields):
+        phone.do("send", host=host["id"], id=op, json=json.dumps(
+            {"t": "cmd", "id": op, "command_id": f"{op}-{time.time()}", "sent_at": int(time.time() * 1000), "op": op, **fields}))
+        r = phone.until("msg", lambda m: m["t"] == "result" and m["id"] == op)
+        assert r["ok"], r
+
+    def leave():
+        phone.do("disconnect", host=host["id"], keep=True)
+        phone.state("offline")
+
+    phone.do("notifies", shows=True, token="fid-e2e")
+    with deadline(60, "the Mac to take the address", phone.proc):
+        connect()
+        told(["answer", "done"])
+    command("launch.start", agent="claude", path=project, prompt="approve: make")
+    session = phone.until("msg", lambda m: m.get("kind") == "approval.requested", 60)["s"]
+    leave()
+
+    def push(reason):
+        try:
+            p = worker.fcm.get(timeout=20)
+        except queue.Empty:
+            raise SystemExit(f"no FCM message for {reason}:\n" + daemon.log_text()[-3000:]) from None
+        m = p["message"]
+        assert p["path"] == "/v1/projects/local/messages:send" and m["fid"] == "fid-e2e", p
+        assert m["android"]["restricted_package_name"] == "app.example" and "notification" not in m, m
+        data = m["data"]
+        assert data["host"] == host["id"], data
+        phone.do("read_notification", host=data["host"], message=data["message"])
+        said = phone.until("answer", lambda a: isinstance(a, dict) and "event" in a)
+        assert (said["reason"], said["s"], said["quiet"]) == (reason, session, False), said
+        return data["replaces"]
+
+    first = push("approval")
+    print("an approval reached FCM, and the Android device opened it")
+    phone.do("connect", host=host["id"])
+    phone.state("online")
+    phone.do("notify", host=host["id"], on=["answer"])
+    with deadline(20, "the Mac to take the change", phone.proc):
+        told(["answer"])
+    phone.do("notifies", shows=False, token="fid-e2e")
+    with deadline(20, "the Mac to be told that nothing shows", phone.proc):
+        told([])
+    phone.do("notifies", shows=True, token="fid-e2e")
+    phone.do("notify", host=host["id"], on=["answer", "done"])
+    with deadline(20, "the Mac to be told again", phone.proc):
+        told(["answer", "done"])
+    print("what the user and the system change reached the Mac at once")
+    command("turn.stop", s=session)
+    leave()
+    time.sleep(HOLD + 3)
+    assert worker.fcm.empty() and first
+    phone.quit()
 
 
 def main(work):
@@ -155,6 +229,9 @@ def main(work):
         assert r.returncode == 0, r.stderr
         quiet(HOLD + 3)
         print("nothing came once the device was revoked")
+
+        android(work, daemon, worker, project)
+        assert worker.pushes.empty()
         print("notify e2e: ok")
     finally:
         if worker:

@@ -4,12 +4,13 @@
 use std::sync::Arc;
 
 use denrei_proto::ids::{Signer, parse_pub, unb64};
+use denrei_proto::notify::{Environment, Service};
 use denrei_proto::{AppInfo, ProtoError};
 use p256::SecretKey;
 use p256::ecdsa::{Signature, VerifyingKey};
 use serde::Deserialize;
 
-use crate::{Device, HttpAnswer, Keys, PairedHost, Platform, Setup};
+use crate::{Device, HttpAnswer, Keys, NotifySetup, PairedHost, Platform, Setup};
 
 /// The signing key, which stays where the platform keeps it.
 pub trait Sign: Send + Sync + 'static {
@@ -28,6 +29,20 @@ struct Start {
     sign_key: String,
     box_secret: String,
     hosts: Vec<PairedHost>,
+    #[serde(default)]
+    notify: Option<Notify>,
+}
+
+/// Notifications, in a build that has them.
+#[derive(Deserialize)]
+struct Notify {
+    /// The gateway's notification key, and the private half of this device's, base64url.
+    gateway_key: String,
+    secret: String,
+    service: Service,
+    #[serde(default)]
+    env: Option<Environment>,
+    app: String,
 }
 
 struct PlatformKey<P> {
@@ -65,6 +80,18 @@ impl Device {
             }),
             box_secret: SecretKey::from_slice(&box_secret).map_err(text)?,
         };
+        let notify = start.notify.map(|n| {
+            let gateway = unb64(&n.gateway_key).map_err(text)?;
+            parse_pub(&gateway).map_err(text)?;
+            let secret = unb64(&n.secret).map_err(text)?;
+            Ok::<_, String>(NotifySetup {
+                gateway,
+                service: n.service,
+                env: n.env,
+                app: n.app,
+                secret: SecretKey::from_slice(&secret).map_err(text)?,
+            })
+        });
         let setup = Setup {
             app: AppInfo {
                 version: start.version,
@@ -72,6 +99,7 @@ impl Device {
             },
             gateway: start.gateway,
             rtc: denrei_rtc::Config::from_json(start.rtc.to_string().as_bytes()).map_err(text)?,
+            notify: notify.transpose()?,
         };
         Self::new(setup, keys, platform, start.hosts).map_err(text)
     }

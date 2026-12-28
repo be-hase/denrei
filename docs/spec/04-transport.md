@@ -730,15 +730,16 @@ A deployment is configured in `gateway/cloudflare.config.ts` and `gateway/modes.
 | Kind | Name | Value |
 | --- | --- | --- |
 | Secret | `LIMIT_KEY` | At least 32 random bytes, base64url: the key of the client address, host and token counters |
-| Secret | `NOTIFY_KEY` | The notification key: a P-256 private key, 32 bytes, base64url. The apps have its public key built in. Without it, or without the APNs secrets, `/v1/notify` answers `500` and the relay works as ever |
+| Secret | `NOTIFY_KEY` | The notification key: a P-256 private key, 32 bytes, base64url. The apps have its public key built in. Without it `/v1/notify` answers `500`, and so it does for a service whose secrets are missing. The relay works as ever |
 | Secret | `APNS_KEY`, `APNS_KEY_ID`, `APNS_TEAM_ID` | The APNs signing key (PKCS#8 PEM), its id and the team's |
-| Secret | `NOTIFY_APPS` | The bundle identifiers of the deployment's apps, separated by commas. Not secret in itself: it is given with the secrets so that the repository names no deployment's apps |
+| Secret | `FCM_KEY` | The Google service account that sends through FCM: `client_email`, `project_id` and `private_key` of its key file, as JSON |
+| Secret | `NOTIFY_APPS` | The bundle identifiers and package names of the deployment's apps, separated by commas. Not secret in itself: it is given with the secrets so that the repository names no deployment's apps |
 | Rate limit | `NOTIFY_LIMITER` | 60 notifications a minute, counted for each host and for each token |
 | Rate limit | `CLIENT_IP_LIMITER` | 600 requests a minute per client address, `/v1/relay` and `/v1/notify` together |
 | Durable Object | `HostRoom` | One per host: its relay connection. Stores nothing |
 
 - **Modes.** `sandbox` serves development builds and `production` release builds. `test` (the tests) and `development` (`cf dev`) get a local Worker. Any other mode is refused, so a typo can't pick a deployment.
-- **Logs.** The gateway logs one line per relay request, per notification and per host connection request: its path and status, and the reason when the Worker itself refuses it (the host object's answers, such as `409`, `429`, `503` and `504`, log only their status) or APNs doesn't take it. Health checks and other paths aren't logged, nor are keys, grants, addresses, tokens or messages. Only `sandbox` keeps them, in Workers Logs; `production` keeps no request logs and no traces ([08-setup-and-operations](08-setup-and-operations.md#privacy)).
+- **Logs.** The gateway logs one line per relay request, per notification and per host connection request: its path and status, and the reason when the Worker itself refuses it (the host object's answers, such as `409`, `429`, `503` and `504`, log only their status) or the push service doesn't take it. Health checks and other paths aren't logged, nor are keys, grants, addresses, tokens or messages. Only `sandbox` keeps them, in Workers Logs; `production` keeps no request logs and no traces ([08-setup-and-operations](08-setup-and-operations.md#privacy)).
 - **Gateway URL.** The daemon takes the gateway from `relay.gateway` in its config ([08-setup-and-operations](08-setup-and-operations.md#configuration)) or from the Mac app, which gives only an `https` URL to a public host name.
 
 ### What the gateway checks, and what it can do
@@ -754,10 +755,10 @@ This section states what the gateway's checks guarantee and what a compromised g
 
 ## Notifications
 
-A Mac tells a device when work stands still until its user does something, connected or not: the app shows none for the session on its screen ([ADR-0034](../adr/0034-notifications-when-work-waits-for-the-user.md)). It sends one signed request to the gateway, which hands it to the push service (APNs). A Mac set to the local network only sends the request through a hub.
+A Mac tells a device when work stands still until its user does something, connected or not: the app shows none for the session on its screen ([ADR-0034](../adr/0034-notifications-when-work-waits-for-the-user.md)). It sends one signed request to the gateway, which hands it to the push service: APNs for iPhone and iPad, Firebase Cloud Messaging (FCM) for Android. A Mac set to the local network only sends the request through a hub.
 
 ```
-Mac ── POST /v1/notify {address, request} ──▶ gateway ──▶ APNs ──▶ device
+Mac ── POST /v1/notify {address, request} ──▶ gateway ──▶ APNs or FCM ──▶ device
 local-only Mac ── one frame over TCP ──▶ hub ── POST /v1/notify ──▶ gateway …
 ```
 
@@ -771,10 +772,10 @@ An address is a device's permission for one Mac to notify it. The device makes o
 | `device` | The device signing key |
 | `host` | The host signing key of the one Mac that may use it |
 | `enrollment` | The device's enrollment with that Mac |
-| `service` | `apns` |
-| `app` | The app's bundle identifier |
-| `env` | The APNs environment of the token: `development` or `production` |
-| `token` | The APNs token, sealed to the gateway's notification key, base64url: HPKE as for [sealed messages](06-security.md#sealed-messages), `info = "denrei-notify-token/1" || lp(device)` |
+| `service` | `apns` or `fcm` |
+| `app` | The app's bundle identifier, or its package name on Android |
+| `env` | With `apns`, and only there: the environment of the token, `development` or `production` |
+| `token` | The APNs token, or the app's Firebase installation id in UTF-8, sealed to the gateway's notification key, base64url: HPKE as for [sealed messages](06-security.md#sealed-messages), `info = "denrei-notify-token/1" || lp(device)` |
 | `hubs` | The hubs that may pass a request on, at most 4: each `{"host": <the hub's host signing key>, "enrollment": <the device's enrollment there>}`. Absent when there are none |
 | `expires` | Unix time in seconds, 30 days from when it was made. A reader takes at most a day more |
 
@@ -804,16 +805,18 @@ The Mac sends `POST /v1/notify` over HTTPS, checked against the root certificate
 6. at most 60 requests a minute from the host;
 7. that the token opens, and at most 60 requests a minute to it.
 
-**What it sends.** The gateway builds the payload itself: a fixed text (the app's "Something needs you in Denrei"), the default sound, `mutable-content`, the host's id and the `message`. APNs keeps it for a day for a device that is off, and only the latest one of the same `replaces`.
+**What it sends to APNs.** The gateway builds the payload itself: a fixed text (the app's "Something needs you in Denrei"), the default sound, `mutable-content`, the host's id and the `message`. APNs keeps it for a day for a device that is off, and only the latest one of the same `replaces`.
+
+**What it sends to FCM.** Data alone, `host` (its id), `message` and `replaces`, with high priority, for a day, and only for the package `app`. The app opens it, writes the text and shows it, so FCM holds nothing it could show. FCM keeps each one for a phone that is off: it takes four different collapse keys for a device at most, so the gateway gives none, and the app replaces the earlier notification itself. The gateway asks Google for an access token as a service account (OAuth 2.0, a JWT signed with its RSA key) and uses it for 50 minutes.
 
 | Status | Body | Meaning |
 | --- | --- | --- |
-| 200 | `{"sent": true}` | APNs took it |
+| 200 | `{"sent": true}` | The service took it |
 | 410 | `{"error": "gone"}` | The token is no longer good, or not for this app. The Mac drops the address |
-| 503 | `{"error": "push service", "retry_after": s}` | APNs doesn't answer, or asks to wait |
+| 503 | `{"error": "push service", "retry_after": s}` | The service doesn't answer, or asks to wait |
 | 429 | `{"error": "rate limited"}` | A limit is reached |
 | 400, 403, 413 | `{"error": <reason>}` | As for the [relay](#requests) |
-| 500 | `{"error": "misconfigured"}` | A secret of the deployment is missing, or APNs refuses the deployment's key |
+| 500 | `{"error": "misconfigured"}` | A secret that the service needs is missing, or it refuses the deployment's key |
 
 ### What a notification says
 

@@ -31,7 +31,7 @@ const MAX_AHEAD: u64 = ADDRESS_LIFETIME + 86_400;
 /// How old a request may be, and how far ahead of the reader's clock.
 pub const REQUEST_AGE: u64 = 300;
 pub const REQUEST_AHEAD: u64 = 60;
-/// The largest `message` of a request, as base64url text: APNs takes 4,096 bytes in all.
+/// The largest `message` of a request, as base64url text: APNs and FCM take 4,096 bytes in all.
 pub const MAX_MESSAGE: usize = 3 * 1024;
 /// The largest title, in UTF-8 bytes. The host cuts a longer one.
 pub const MAX_TITLE: usize = 512;
@@ -51,7 +51,10 @@ pub const MSG_NOTIFIED: u8 = 0x0a;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Service {
+    /// Apple's, for iPhone and iPad.
     Apns,
+    /// Firebase Cloud Messaging, for Android.
+    Fcm,
 }
 
 /// The APNs environment a token belongs to.
@@ -81,10 +84,12 @@ pub struct AddressBody {
     /// The device's enrollment with that host.
     pub enrollment: i64,
     pub service: Service,
-    /// The app's bundle identifier.
+    /// The app's bundle identifier, or its package name on Android.
     pub app: String,
-    pub env: Environment,
-    /// The token, sealed to the gateway ([`seal_token`]), base64url.
+    /// With APNs, and only there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<Environment>,
+    /// The token (with FCM the app's Firebase installation id, in UTF-8), sealed to the gateway ([`seal_token`]), base64url.
     pub token: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hubs: Vec<HubRef>,
@@ -125,7 +130,8 @@ pub fn open_address(address: &Signed) -> Result<AddressBody, ProtoError> {
     let body: AddressBody = address.decode()?;
     let device = parse_pub(&unb64(&body.device)?)?;
     let body: AddressBody = address.open(&device, CTX_ADDRESS)?;
-    if body.v != 1 || body.hubs.len() > MAX_HUBS || body.app.is_empty() {
+    let placed = body.env.is_some() == (body.service == Service::Apns);
+    if body.v != 1 || body.hubs.len() > MAX_HUBS || body.app.is_empty() || !placed {
         return Err(ProtoError::Malformed("notification address"));
     }
     parse_pub(&unb64(&body.host)?)?;
@@ -286,16 +292,21 @@ pub fn open_content(
     notify_secret: &[u8],
     message: &str,
 ) -> Result<Content, ProtoError> {
-    let sealed = unb64(message)?;
-    let payload = sealed::open(
-        Kind::Notify,
-        host_id,
-        device_id,
-        host,
-        notify_secret,
-        &sealed,
-    )?;
+    let payload = open_payload(host_id, device_id, host, notify_secret, message)?;
     serde_json::from_slice(&payload).map_err(|_| ProtoError::Malformed("content"))
+}
+
+/// The JSON of what a notification says, which may be of a kind this version doesn't know.
+pub fn open_payload(
+    host_id: &Id,
+    device_id: &Id,
+    host: &VerifyingKey,
+    notify_secret: &[u8],
+    message: &str,
+) -> Result<Vec<u8>, ProtoError> {
+    let sealed = unb64(message)?;
+    let kind = Kind::Notify;
+    sealed::open(kind, host_id, device_id, host, notify_secret, &sealed)
 }
 
 /// How the hub's attempt to pass a request on went.
@@ -469,7 +480,7 @@ mod tests {
                 enrollment: 7,
                 service: Service::Apns,
                 app: "app.example".into(),
-                env: Environment::Production,
+                env: Some(Environment::Production),
                 token: seal_token(&box_public(&self.gateway), device, &[9; 32], &mut OsRng)
                     .unwrap(),
                 hubs: vec![],
@@ -509,6 +520,20 @@ mod tests {
             request: body.request.clone(),
         };
         assert!(swapped.check(NOW).is_err());
+        // FCM has no environments, and APNs needs one.
+        let mut fcm = address.clone();
+        (fcm.service, fcm.env) = (Service::Fcm, None);
+        assert!(w.body(&fcm, &w.host, NOW).check(NOW).is_ok());
+        let odd = AddressBody {
+            env: address.env,
+            ..fcm
+        };
+        assert!(w.body(&odd, &w.host, NOW).check(NOW).is_err());
+        let odd = AddressBody {
+            env: None,
+            ..address.clone()
+        };
+        assert!(w.body(&odd, &w.host, NOW).check(NOW).is_err());
         // An address that is over, or good for longer than one is made for.
         for expires in [NOW, NOW + MAX_AHEAD + 1] {
             let odd = AddressBody {

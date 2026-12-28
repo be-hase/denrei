@@ -1,10 +1,10 @@
 // Writes secrets.<mode>.json, the gateway's secrets for `cf deploy --secrets-file`:
-//   npm run secrets -- <sandbox|production> [--apns-key AuthKey_<id>.p8] [--team <id>] [--apps <id>,<id>]
+//   npm run secrets -- <sandbox|production> [--apns-key AuthKey_<id>.p8] [--team <id>] [--fcm-key <file>.json] [--apps <id>,<id>]
 //
 // LIMIT_KEY, 32 random bytes, names the rate-limit counters. Replacing it costs nothing: the
 // counters last a minute. NOTIFY_KEY is the private key that the apps seal their push tokens
 // to, and the apps have its public key built in: losing it takes new app builds, so back the
-// file up. The rest is what sending through APNs needs, from the options. `cf deploy` refuses
+// file up. The rest is what sending through APNs and FCM needs, from the options. `cf deploy` refuses
 // a file without a secret the configuration declares, so one not given yet is written as
 // "unset", which the Worker reads as missing.
 //
@@ -19,7 +19,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
 export const USAGE =
-  "usage: npm run secrets -- <sandbox|production> [--apns-key AuthKey_<id>.p8] [--team <id>] [--apps <id>,<id>]";
+  "usage: npm run secrets -- <sandbox|production> [--apns-key AuthKey_<id>.p8] [--team <id>] [--fcm-key <file>.json] [--apps <id>,<id>]";
 
 /** A failure whose message is safe to print: it never holds secret values. */
 export class SecretsError extends Error {}
@@ -88,6 +88,18 @@ function readApnsKey(path) {
   }
 }
 
+/** The key file of a Google service account: what the Worker reads of it. */
+function readFcmKey(path) {
+  try {
+    const { client_email, project_id, private_key } = JSON.parse(readFileSync(path, "utf8"));
+    if (typeof client_email !== "string" || !/^[a-z0-9-]+$/.test(project_id)) throw new Error();
+    if (createPrivateKey(private_key).asymmetricKeyType !== "rsa") throw new Error();
+    return { FCM_KEY: JSON.stringify({ client_email, project_id, private_key }) };
+  } catch {
+    throw new SecretsError("--fcm-key: not a service account's key file that can be read");
+  }
+}
+
 /** Writes `path` with mode 0600, through a temporary file renamed over it. */
 function writePrivate(path, text) {
   const tmp = `${path}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
@@ -112,7 +124,7 @@ function writePrivate(path, text) {
  * Writes the secrets file of `mode` in `dir`. Returns its path, which keys are new, the public
  * notification key, and what notifications still lack.
  */
-export function writeSecrets({ mode, dir = ".", apnsKey, team, apps }) {
+export function writeSecrets({ mode, dir = ".", apnsKey, team, fcmKey, apps }) {
   if (mode !== "sandbox" && mode !== "production") throw new SecretsError(USAGE);
   const path = join(resolve(dir), `secrets.${mode}.json`);
   const old = existsSync(path) ? readSecrets(path) : {};
@@ -138,6 +150,8 @@ export function writeSecrets({ mode, dir = ".", apnsKey, team, apps }) {
     APNS_KEY_ID: old.APNS_KEY_ID,
     ...(apnsKey === undefined ? {} : readApnsKey(apnsKey)),
     APNS_TEAM_ID: team ?? old.APNS_TEAM_ID,
+    FCM_KEY: old.FCM_KEY,
+    ...(fcmKey === undefined ? {} : readFcmKey(fcmKey)),
     NOTIFY_APPS: apps ?? old.NOTIFY_APPS,
   };
   const missing = Object.keys(secrets).filter((name) => typeof secrets[name] !== "string" || ["", UNSET].includes(secrets[name].trim()));
@@ -150,13 +164,13 @@ function main(argv) {
   let parsed;
   try {
     const text = { type: "string" };
-    parsed = parseArgs({ args: argv, allowPositionals: true, options: { "apns-key": text, team: text, apps: text } });
+    parsed = parseArgs({ args: argv, allowPositionals: true, options: { "apns-key": text, team: text, "fcm-key": text, apps: text } });
   } catch {
     throw new SecretsError(USAGE);
   }
   const { values, positionals } = parsed;
   if (positionals.length !== 1) throw new SecretsError(USAGE);
-  const r = writeSecrets({ mode: positionals[0], apnsKey: values["apns-key"], team: values.team, apps: values.apps });
+  const r = writeSecrets({ mode: positionals[0], apnsKey: values["apns-key"], team: values.team, fcmKey: values["fcm-key"], apps: values.apps });
   console.error(`wrote ${r.path} ${r.newKeys.length > 0 ? `with a new ${r.newKeys.join(" and ")}` : "(kept its keys)"}`);
   console.error(`the public notification key: ${r.notifyPublic}`);
   if (r.missing.length > 0) console.error(`notifications also need: ${r.missing.join(", ")}`);

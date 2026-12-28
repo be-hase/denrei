@@ -50,7 +50,12 @@ ADR-0017 removed pushes for two reasons. Pushes to the Mac app were slow, which 
 
 **Older versions.** A Mac says in its `welcome` that it takes notification addresses, and a hub that it takes notifications for others. The app sends an address or names a hub only then, and says at the switch when a Mac is too old.
 
-**Android** takes the same path with FCM in the place of APNs, in a second step. The address names the service.
+**Android** takes the same path with Firebase Cloud Messaging (FCM) in the place of APNs, since Android wakes an app that isn't running for nothing else that works without an app of someone else's. The address names the service.
+
+- The token is the app's Firebase installation id, which FCM sends to. The app registers only while notifications are allowed and a Mac's switch is on, and has no Analytics.
+- The gateway hands FCM data alone. The app opens it with the key that an extension has on iOS, and shows the text itself: Google sees the host's id and the sealed content, as Apple does.
+- A phone without Google Play services gets none. UnifiedPush would do without Google, but needs a second app that the user picks and installs.
+- What each Mac is to be told, and what a notification says, is decided in `denrei-device`, the Rust core of both apps' device side.
 
 ## Consequences
 

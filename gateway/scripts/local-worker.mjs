@@ -5,9 +5,9 @@
 //
 // It builds the Worker as `cf build --mode development` does, and runs that bundle with the
 // bindings cloudflare.config.ts declares for the mode (the rate limits and the HostRoom
-// Durable Object, in memory) and secrets made for the run. APNs is this script: it takes every
-// notification, prints it as a JSON line, {"apns": {"path", "topic", "replaces", "payload"}},
-// and sends nothing. Any other outbound request is refused.
+// Durable Object, in memory) and secrets made for the run. APNs and FCM are this script: it takes
+// every notification, prints it as a JSON line, {"apns": {"path", "topic", "replaces", "payload"}}
+// or {"fcm": {"path", "message"}}, and sends nothing. Any other outbound request is refused.
 //
 // Once ready it prints one JSON line: {"url", "notify_key"}, the latter the public key that
 // push tokens are sealed to. It runs until stdin closes or it gets SIGTERM
@@ -62,6 +62,11 @@ const secrets = {
   APNS_KEY: generateKeyPairSync("ec", { namedCurve: "prime256v1" }).privateKey.export({ type: "pkcs8", format: "pem" }),
   APNS_KEY_ID: "LOCALKEY00",
   APNS_TEAM_ID: "LOCALTEAM0",
+  FCM_KEY: JSON.stringify({
+    project_id: "local",
+    client_email: "local@local.example",
+    private_key: generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }),
+  }),
   NOTIFY_APPS: "app.example",
 };
 const env = {};
@@ -77,7 +82,7 @@ for (const name of Object.keys(secrets)) {
   if (config.env?.[name]?.type !== "secret") fail(`the Worker's config doesn't declare the secret ${name}`);
 }
 
-/** Every outbound request. Those to APNs are printed, and taken. */
+/** Every outbound request. Those to APNs and FCM are printed, and taken. */
 async function outbound(request) {
   const url = new URL(request.url);
   if (/^api\.(sandbox\.)?push\.apple\.com$/.test(url.hostname)) {
@@ -90,6 +95,14 @@ async function outbound(request) {
     };
     process.stdout.write(`${JSON.stringify({ apns })}\n`);
     return new Response(null, { status: 200 });
+  }
+  if (url.href === "https://oauth2.googleapis.com/token") {
+    return Response.json({ access_token: "local", expires_in: 3599, token_type: "Bearer" });
+  }
+  if (url.hostname === "fcm.googleapis.com" && request.headers.get("authorization") === "Bearer local") {
+    const { message } = await request.json();
+    process.stdout.write(`${JSON.stringify({ fcm: { path: url.pathname, message } })}\n`);
+    return Response.json({ name: "projects/local/messages/1" });
   }
   return new Response(`local-worker: no requests to ${url.hostname}`, { status: 599 });
 }

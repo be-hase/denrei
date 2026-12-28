@@ -47,11 +47,12 @@ Other error bodies are `{"error": "<reason>"}`.
 
 ### Notifications
 
-[src/notify.ts](src/notify.ts) checks a request and builds the payload, and [src/apns.ts](src/apns.ts) sends it. The objects, the order of the checks and the answers are in [04-transport](../docs/spec/04-transport.md#notifications).
+[src/notify.ts](src/notify.ts) checks a request and builds the payload, and [src/apns.ts](src/apns.ts) or [src/fcm.ts](src/fcm.ts) sends it. The objects, the order of the checks and the answers are in [04-transport](../docs/spec/04-transport.md#notifications).
 
-- **Opening the token.** A device seals its APNs token to the gateway's key (`NOTIFY_KEY`), with HPKE. [@hpke/core](https://github.com/dajiaji/hpke-js) (MIT) opens it; it uses the runtime's WebCrypto and sends nothing.
+- **Opening the token.** A device seals its push token to the gateway's key (`NOTIFY_KEY`), with HPKE. [@hpke/core](https://github.com/dajiaji/hpke-js) (MIT) opens it; it uses the runtime's WebCrypto and sends nothing.
 - **The provider token.** The gateway signs a JWT with `APNS_KEY` and uses it for 50 minutes: APNs refuses one older than an hour, and new ones that come too often. One that APNs calls expired is made anew for the next request.
-- **The answer.** `200` once APNs took it; `410` when the token is no longer good; `503` with `retry_after` when APNs doesn't answer within 8 s or asks to wait; `500 misconfigured` when a value is missing or APNs refuses the gateway's key, and the log says which. The relay needs none of these values.
+- **The access token.** For FCM the gateway signs a JWT as the service account of `FCM_KEY`, gets an access token from Google with it, and uses that for 50 minutes. No library is needed for either.
+- **The answer.** `200` once the service took it; `410` when the token is no longer good; `503` with `retry_after` when it doesn't answer within 8 s or asks to wait; `500 misconfigured` when a value it needs is missing or it refuses the gateway's key, and the log says which. The relay needs none of these values.
 
 ### Checks
 
@@ -88,7 +89,8 @@ One JSON line per `POST /v1/relay` or `/v1/notify` and per request to `/v1/host`
 | `NOTIFY_KEY` | Secret | A P-256 private key, 32 bytes, base64url. The apps have its public key built in |
 | `APNS_KEY`, `APNS_KEY_ID` | Secret | The APNs signing key, Apple's `.p8` file as it is, and its Key ID |
 | `APNS_TEAM_ID` | Secret | The Team ID of the key |
-| `NOTIFY_APPS` | Secret | The bundle IDs of the deployment's apps, separated by commas |
+| `FCM_KEY` | Secret | The key file of the Google service account that sends through FCM |
+| `NOTIFY_APPS` | Secret | The bundle IDs and package names of the deployment's apps, separated by commas |
 | `CLIENT_IP_LIMITER`, `NOTIFY_LIMITER` | Binding | Rate limits, 600 and 60 per 60 s |
 | `HostRoom` | Export | Durable Object with SQLite storage (so it works on the free plan), reached through `ctx.exports`. It stores nothing |
 | `BindLimiter` | Export | Declared with `state: "deleted"`, so a deployment that has the class drops its namespace and data |
@@ -126,14 +128,14 @@ cd gateway
 npm ci
 npm test
 npx cf auth login --mode sandbox   # every cf command here needs a mode
-npm run secrets -- sandbox --apns-key ~/AuthKey_<id>.p8 --team <Team ID> --apps <bundle ID>   # secrets.sandbox.json
+npm run secrets -- sandbox --apns-key ~/AuthKey_<id>.p8 --team <Team ID> --fcm-key ~/<file>.json --apps <bundle ID>,<package name>   # secrets.sandbox.json
 npx cf deploy --mode sandbox --secrets-file secrets.sandbox.json
 curl https://denrei-gateway-sandbox.<your-subdomain>.workers.dev/v1/healthz   # ok
 ```
 
 A Worker on a `workers.dev` subdomain that is new can take a few minutes before its TLS certificate works: until then, `curl` and the apps fail with a TLS error. Wait, and try again.
 
-`npm run secrets -- <sandbox|production>` writes `secrets.<mode>.json` with mode `0600`, through a temporary file renamed over the old one. It keeps what an existing file has and makes the two keys otherwise; a `NOTIFY_KEY` the Worker wouldn't take stops it, and is never replaced by itself. The APNs values come from the options, and stay once given. It prints the public notification key, for `DENREI_NOTIFY_KEY_DEVELOPMENT` or `DENREI_NOTIFY_KEY_PRODUCTION` in `ios/Config/Local.xcconfig`, and no secret. The file is ignored by git. The APNs key is made in the developer portal (Certificates, Identifiers & Profiles > Keys, with Apple Push Notifications service on). Without the APNs values the relay works, and there are no notifications: the file has `unset` for them, since `cf deploy` refuses one without a declared secret.
+`npm run secrets -- <sandbox|production>` writes `secrets.<mode>.json` with mode `0600`, through a temporary file renamed over the old one. It keeps what an existing file has and makes the two keys otherwise; a `NOTIFY_KEY` the Worker wouldn't take stops it, and is never replaced by itself. The values for APNs and FCM come from the options, and stay once given. It prints the public notification key, for `DENREI_NOTIFY_KEY_DEVELOPMENT` or `DENREI_NOTIFY_KEY_PRODUCTION` in `ios/Config/Local.xcconfig`, and no secret. The file is ignored by git. The APNs key is made in the developer portal (Certificates, Identifiers & Profiles > Keys, with Apple Push Notifications service on). The FCM key is made in the Google Cloud console, for a service account of the Firebase project (IAM & Admin > Service Accounts > Keys). Without the values of a service the relay works, and there are no notifications through it: the file has `unset` for them, since `cf deploy` refuses one without a declared secret.
 
 For release builds, repeat with `production` for `sandbox`. Pass `--secrets-file` on the first deploy, whenever a secret changes, and when the configuration declares one the Worker doesn't have yet; later deploys keep them (`npm run deploy:sandbox`, `npm run deploy:production`). Then put the gateway's URL in your builds' `Local.xcconfig` files (`DENREI_GATEWAY_URL_DEVELOPMENT` and `DENREI_GATEWAY_URL_PRODUCTION`; see [08-setup-and-operations](../docs/spec/08-setup-and-operations.md#local-settings)).
 

@@ -14,6 +14,7 @@ mod internet;
 #[cfg(any(target_os = "android", feature = "jni"))]
 mod jni;
 mod link;
+mod notify;
 mod pair;
 mod paths;
 mod pipe;
@@ -37,6 +38,7 @@ use tokio::sync::{mpsc, watch};
 pub use fail::Fail;
 pub use host::PairedHost;
 pub use internet::Progress;
+pub use notify::Setup as NotifySetup;
 pub use pair::{PairName, check_link};
 pub use paths::Service;
 pub use pipe::Path;
@@ -77,6 +79,8 @@ pub struct Setup {
     /// The gateway's URL; without one there is no internet path.
     pub gateway: Option<String>,
     pub rtc: denrei_rtc::Config,
+    /// Without it the core tells the Macs nothing of notifications.
+    pub notify: Option<NotifySetup>,
 }
 
 /// The network as the platform last described it.
@@ -95,6 +99,9 @@ pub(crate) struct Core {
     pub network: RwLock<Network>,
     /// The paired Macs, in the app's order.
     pub hosts: RwLock<Vec<PairedHost>>,
+    pub notices: Option<notify::Notices>,
+    /// The Macs, or what they are to be told of notifications, may have changed.
+    pub changed: watch::Sender<()>,
 }
 
 impl Core {
@@ -115,7 +122,9 @@ impl Core {
             return true;
         }
         let stored = self.platform.store(h);
-        if !stored {
+        if stored {
+            self.changed.send_replace(());
+        } else {
             *h = before;
         }
         stored
@@ -170,6 +179,8 @@ impl Device {
             services: watch::channel(Arc::default()).0,
             network: RwLock::default(),
             hosts: RwLock::new(hosts.into_iter().filter(PairedHost::is_valid).collect()),
+            notices: setup.notify.map(notify::Notices::new),
+            changed: watch::channel(()).0,
         });
         Ok(Self {
             unpairing: unpair::Unpairing::new(core.clone()),
@@ -286,6 +297,7 @@ impl Device {
             Some(i) => hosts[i] = host.clone(),
             None => hosts.push(host.clone()),
         }
+        self.core.changed.send_replace(());
         Some(host)
     }
 
@@ -315,6 +327,24 @@ impl Device {
         })
     }
 
+    /// What the system lets the app do: show notifications (`None`: not known yet), and the push
+    /// token. The Macs that are connected are told what changes for them, the others as they
+    /// connect. An event `notify` says for a Mac whether it is `unsure` what it took.
+    pub fn notifies(&self, shows: Option<bool>, token: Option<String>) {
+        if let Some(notices) = &self.core.notices {
+            *notices.allowed.write().unwrap() = notify::Allowed { shows, token };
+            self.core.changed.send_replace(());
+        }
+    }
+
+    /// What a notification says ([`notify::Notices::read`]); `null` for one that doesn't open.
+    pub fn read_notification(&self, host: &str, message: &str) -> serde_json::Value {
+        let (Some(notices), Some(host)) = (&self.core.notices, self.core.host(host)) else {
+            return serde_json::Value::Null;
+        };
+        notices.read(&host, &self.core.keys, message, now_secs())
+    }
+
     /// Takes the Mac off the list; the app has stored the list without it. With `tell`, the
     /// Mac is told (docs/spec/06-security.md#unpairing): on the channel if one is up, and
     /// otherwise as [`Self::unpair`] does. An event `untold` says when it needn't be any more.
@@ -324,7 +354,9 @@ impl Device {
             let Some(i) = hosts.iter().position(|h| h.id == host) else {
                 return;
             };
-            hosts.remove(i)
+            let gone = hosts.remove(i);
+            self.core.changed.send_replace(());
+            gone
         };
         let link = self.links.lock().unwrap().remove(host);
         if tell {

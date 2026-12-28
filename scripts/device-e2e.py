@@ -22,8 +22,6 @@ Everything lives in a temporary directory; nothing touches your own denrei setup
 
 import argparse
 import base64
-import hashlib
-import hmac
 import json
 import os
 import socket
@@ -34,6 +32,7 @@ import time
 import urllib.parse
 
 sys.dont_write_bytecode = True  # no __pycache__ next to the scripts
+from device_client import DeviceClient, discovery, pair, tag
 from e2e_support import Daemon, deadline, read_until, spawn, unb64
 from fake_agents import Feed, owned_gone, use_fakes
 
@@ -45,11 +44,6 @@ DENREI = os.path.abspath(os.path.join(ARGS.target, "denrei"))
 DEVICE = os.path.abspath(os.path.join(ARGS.target, "examples", "device"))
 # denrei-rtc on loopback, which only a test build allows.
 RTC_CONFIG = json.dumps({"stun": [], "interfaces": ["lo0"], "e2e_allow_unsignaled_classes": True})
-
-
-def tag(key, *parts):
-    mac = hmac.new(key, b"".join(parts), hashlib.sha256).digest()[:10]
-    return base64.b32encode(mac).decode().lower()
 
 
 class Proxy:
@@ -101,63 +95,9 @@ class Proxy:
         self.open.clear()
 
 
-class Device:
-    def __init__(self, directory, *options):
-        self.proc = spawn([DEVICE, directory, *options], os.environ)
-
-    def do(self, what, **args):
-        self.proc.stdin.write(json.dumps({"do": what, **args}) + "\n")
-        self.proc.stdin.flush()
-
-    def until(self, kind, pred=lambda d: True, seconds=30):
-        found = []
-
-        def check(line):
-            m = json.loads(line) if line.startswith("{") else {}
-            if m.get("kind") == kind and pred(m.get("data")):
-                found.append(m.get("data"))
-                return True
-            return False
-        read_until(self.proc, check, kind, seconds)
-        return found[0]
-
-    def state(self, state, **also):
-        return self.until("state", lambda d: d["state"] == state and all(d.get(k) == v for k, v in also.items()), 60)
-
-    def quit(self):
-        self.proc.stdin.close()
-        assert self.proc.wait(timeout=10) == 0, self.proc.stdout.read()
-
-
-def pair(daemon, device, name, proxy=None):
-    """Pairs, over the local network when `proxy` says where the Mac is."""
-    mac = spawn([DENREI, "pair"], daemon.env)
-    link = read_until(mac, lambda l: l.startswith("denrei://pair"), "the link").strip()
-    if proxy:
-        ticket = unb64(urllib.parse.parse_qs(urllib.parse.urlparse(link).query)["t"][0])
-        device.do("services", services=[{"name": tag(ticket, b"denrei-local-pair/1"), "addrs": [proxy.addr]}])
-    device.do("pair", link=link, name=name, model="e2e")
-    there = read_until(mac, lambda l: l.startswith("Words:"), "the words", 60).split(":", 1)[1].split()
-    here = device.until("pair.words")
-    assert here["words"] == there and here["name"], (here, there)
-    device.do("answer_pairing", pairing=here["pairing"], matches=True)
-    mac.stdin.write("y\n")
-    mac.stdin.flush()
-    host = device.until("pair.done")["host"]
-    assert mac.wait(timeout=30) == 0, mac.stdout.read()
-    device.do("add", record=host)
-    assert device.until("answer", lambda a: a and "id" in a if isinstance(a, dict) else False)
-    return host
-
-
 def link_query(host):
     return urllib.parse.urlencode({"v": 2, "host": host["id"], "hk": host["key"], "bk": host["box_key"],
                                    "t": base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip("=")})
-
-
-def discovery(host, addr):
-    day = str(int(time.time()) // 86400).encode()
-    return [{"name": tag(unb64(host["discovery_key"]), b"denrei-local/1", day), "addrs": [addr]}]
 
 
 class Events:
@@ -183,8 +123,8 @@ class Events:
 
 def local(work, daemon, feed):
     proxy = Proxy(daemon.addr)
-    device = Device(os.path.join(work, "device"))
-    host = pair(daemon, device, "e2e-core", proxy)
+    device = DeviceClient(DEVICE, os.path.join(work, "device"))
+    host = pair(DENREI, daemon, device, "e2e-core", proxy)
     print("paired over the local path; the words match")
 
     device.do("services", services=discovery(host, proxy.addr))
@@ -245,7 +185,7 @@ def local(work, daemon, feed):
     assert "e2e-core" not in daemon.run(["devices"]).stdout
     print("a Mac forgotten while it was away was told once it was back")
 
-    host = pair(daemon, device, "e2e-core", proxy)
+    host = pair(DENREI, daemon, device, "e2e-core", proxy)
     device.do("services", services=discovery(host, proxy.addr))
     device.do("connect", host=host["id"])
     device.until("welcome")
@@ -302,8 +242,8 @@ def local(work, daemon, feed):
 
 
 def internet(work, daemon, gateway, feed):
-    device = Device(os.path.join(work, "device"), "--gateway", gateway, "--rtc-config", RTC_CONFIG)
-    host = pair(daemon, device, "e2e-core")
+    device = DeviceClient(DEVICE, os.path.join(work, "device"), "--gateway", gateway, "--rtc-config", RTC_CONFIG)
+    host = pair(DENREI, daemon, device, "e2e-core")
     last = daemon.control({"type": "app", "cmd": "status"})["output"]["internet"]["last"]
     assert last["mode"] == "pairing" and last["result"] == "connected", last
     print("paired over the internet path")

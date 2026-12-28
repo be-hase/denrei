@@ -18,6 +18,7 @@ use tokio::time::{Instant, sleep, sleep_until, timeout_at};
 use crate::fail::Fail;
 use crate::host::{Details, PairedHost};
 use crate::internet::{self, OnProgress, Progress, Signaling, jitter, rtc_offer};
+use crate::notify::Telling;
 use crate::pipe::{Path, Pipe};
 use crate::session::{self, Kept, Made, NotResumed};
 use crate::{Core, now_ms, paths, relay};
@@ -107,6 +108,10 @@ struct Head {
     seq: Option<i64>,
     #[serde(default)]
     enrollment: Option<i64>,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    ok: bool,
 }
 
 /// How being online ended.
@@ -546,6 +551,7 @@ pub(crate) struct Link {
     outdated: bool,
     /// The enrollment the link connects under.
     held: Option<i64>,
+    telling: Telling,
 }
 
 impl Link {
@@ -560,6 +566,7 @@ impl Link {
             hub: None,
             outdated: false,
             held: None,
+            telling: Telling::default(),
         }
     }
 
@@ -582,7 +589,7 @@ impl Link {
     }
 
     fn not_sent(&self, id: &str, why: &Fail) {
-        if !id.is_empty() {
+        if !id.is_empty() && !Telling::is_own(id) {
             self.event("not_sent", &json!({"id": id, "error": why}).to_string());
         }
     }
@@ -833,14 +840,21 @@ impl Link {
         match welcome {
             Some((json, _)) => {
                 self.welcomed(&json);
+                self.telling.anew();
                 self.event("welcome", &json);
             }
             None => self.event("resumed", "{}"),
         }
         let (end, over) = self.pump(&mut live).await;
         for (id, _) in std::mem::take(&mut live.out) {
+            if Telling::is_own(&id) {
+                self.telling.unsent();
+            }
             self.not_sent(&id, &Fail::NotConnected);
         }
+        let unsure = self.telling.unsure();
+        self.telling.lost();
+        self.say_unsure(unsure);
         if matches!(end, End::Stopped) {
             live.written().await;
         }
@@ -855,6 +869,58 @@ impl Link {
                 End::Stopped
             }
             e => e,
+        }
+    }
+
+    /// Tells the Mac what the user wants to be notified of, if it doesn't know.
+    fn tell(&mut self, live: &mut Live) {
+        let Some(notices) = &self.core.notices else {
+            return;
+        };
+        let (plan, key) = {
+            let hosts = self.core.hosts.read().unwrap();
+            // Paired again, another link tells it.
+            let Some(host) = hosts
+                .iter()
+                .find(|h| h.id == self.id && h.enrollment == self.held)
+            else {
+                return;
+            };
+            (notices.plan(&self.id, &hosts), host.key.clone())
+        };
+        let Some((id, plan)) = self.telling.next(plan) else {
+            return;
+        };
+        match notices.command(&id, &key, &plan, &self.core.keys) {
+            Ok(json) => live.out.push_back((id, json)),
+            Err(e) => {
+                self.log(&format!("not told of notifications: {e}"));
+                let unsure = self.telling.unsure();
+                self.telling.failed();
+                self.say_unsure(unsure);
+            }
+        }
+    }
+
+    /// The Mac's answer to what it was told.
+    fn told(&mut self, id: &str, ok: bool) {
+        let unsure = self.telling.unsure();
+        if let Some(plan) = self.telling.answered(id, ok) {
+            self.update(|h| {
+                let new = h.notify_told != plan.on;
+                h.notify_told = plan.on;
+                new
+            });
+        } else if !ok {
+            self.log("the Mac didn't take what it was told of notifications");
+        }
+        self.say_unsure(unsure);
+    }
+
+    fn say_unsure(&self, before: bool) {
+        let unsure = self.telling.unsure();
+        if unsure != before {
+            self.event("notify", &json!({"unsure": unsure}).to_string());
         }
     }
 
@@ -926,7 +992,10 @@ impl Link {
     async fn pump(&mut self, live: &mut Live) -> (End, bool) {
         let mut looking = (live.pipe.path != Path::Local).then(|| self.look(Duration::ZERO));
         let mut unpairing: Option<(i64, oneshot::Sender<bool>)> = None;
+        let mut changed = self.core.changed.subscribe();
         loop {
+            changed.borrow_and_update();
+            self.tell(live);
             if unpairing.as_ref().is_some_and(|(_, done)| done.is_closed()) {
                 // Given up while it waited for room: it doesn't go out after all.
                 live.out.retain(|(id, _)| !id.is_empty());
@@ -935,7 +1004,7 @@ impl Link {
             let mut sent = Vec::new();
             let pumped = live.pump(&mut sent);
             // Also those that went before it failed.
-            for id in sent.iter().filter(|i| !i.is_empty()) {
+            for id in sent.iter().filter(|i| !i.is_empty() && !Telling::is_own(i)) {
                 self.event("sent", &json!({"id": id}).to_string());
             }
             match pumped {
@@ -1038,6 +1107,7 @@ impl Link {
                         Err(NotResumed::Failed { .. }) => {}
                     }
                 }
+                Ok(()) = changed.changed() => {}
                 () = sleep_until(due) => {}
             }
         }
@@ -1061,6 +1131,13 @@ impl Link {
                     && !self.update(|h| h.learn_discovery(&d))
                 {
                     return false;
+                }
+            }
+            "caught_up" => self.telling.caught_up = true,
+            "result" => {
+                if let Some(id) = head.id.as_deref().filter(|id| Telling::is_own(id)) {
+                    self.told(id, head.ok);
+                    return true;
                 }
             }
             _ => {}

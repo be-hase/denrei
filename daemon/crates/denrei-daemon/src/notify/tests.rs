@@ -46,7 +46,7 @@ impl Phone {
             enrollment,
             service: Service::Apns,
             app: "app.example".into(),
-            env: Environment::Development,
+            env: Some(Environment::Development),
             token: seal_token(&gateway, self.d.sign.verifying_key(), &[7; 32], &mut OsRng).unwrap(),
             hubs,
             expires,

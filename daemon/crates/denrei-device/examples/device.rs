@@ -1,7 +1,9 @@
 //! A device in a terminal, for `scripts/device-e2e.py`: commands come in as JSON lines on
 //! stdin, and events go out as JSON lines on stdout.
 //!
-//!     device <directory> [--gateway <url>] [--rtc-config <json>]
+//!     device <directory> [--gateway <url>] [--rtc-config <json>] [--notify-key <key>]
+//!
+//! With the gateway's notification key it takes notifications, as an Android app `app.example`
 
 use std::io::{BufRead, Read, Write};
 use std::net::TcpStream;
@@ -9,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use denrei_device::{Device, HttpAnswer, Keys, PairedHost, Platform, Setup};
+use denrei_device::{Device, HttpAnswer, Keys, NotifySetup, PairedHost, Platform, Setup};
 use denrei_proto::AppInfo;
 use p256::SecretKey;
 use p256::ecdsa::SigningKey;
@@ -131,6 +133,13 @@ fn main() {
         },
         gateway: option("--gateway"),
         rtc: denrei_rtc::Config::from_json(rtc.as_bytes()).expect("the denrei-rtc configuration"),
+        notify: option("--notify-key").map(|gateway| NotifySetup {
+            gateway: denrei_proto::ids::unb64(&gateway).expect("a key"),
+            service: denrei_proto::notify::Service::Fcm,
+            env: None,
+            app: "app.example".into(),
+            secret: SecretKey::from_slice(&key(&dir, "notify")).unwrap(),
+        }),
     };
     let hosts = terminal.load();
     let device = Device::new(setup, keys, terminal.clone(), hosts).unwrap();

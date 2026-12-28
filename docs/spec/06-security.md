@@ -52,6 +52,7 @@ Every host and device is identified by a P-256 signing key. Each side also has a
 | Device notification key | P-256 ECDH | Keychain (same access class), in a group the app shares with its notification extension | Opening what a notification says. It is apart from the box key, so the extension can open nothing else |
 | Gateway notification key | P-256 ECDH | Gateway secret `NOTIFY_KEY`; its public key is built into the apps | Opening the push tokens in notification addresses ([04-transport](04-transport.md#notification-addresses)) |
 | APNs signing key | P-256 ECDSA (Apple's) | Gateway secret `APNS_KEY` | Sending through APNs |
+| FCM service account key | RSA (Google's) | Gateway secret `FCM_KEY` | Sending through FCM |
 | Pairing relay key | P-256 ECDSA | Derived from the ticket `T` on both sides, never stored ([Pairing](#pairing)) | Relay requests of a `pair.offer` |
 | Channel keys | AES-256-GCM | Memory only | Records |
 | Limit key | HMAC-SHA-256, at least 32 bytes | Gateway secret `LIMIT_KEY` | Naming the gateway's counters of client addresses, hosts and tokens, so they hold none of these ([04-transport](04-transport.md#requests)) |

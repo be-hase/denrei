@@ -35,12 +35,13 @@ export interface Push {
   payload: unknown;
 }
 
-export type ApnsResult =
+/** What became of a push, with APNs and with FCM. */
+export type PushResult =
   | { is: "sent" }
   /** The token is no longer good, or not for this app. */
   | { is: "gone"; reason: string }
   | { is: "later"; reason: string; retryAfter: number }
-  /** APNs refuses the gateway's key, or the request. */
+  /** The service refuses the gateway's key, or the request. */
   | { is: "refused"; reason: string };
 
 /** The provider token in use, and the key it is by. Requests that need a new one share it. */
@@ -69,7 +70,7 @@ function retryAfter(res: Response): number {
   return Number.isFinite(asked) && asked > 0 ? Math.min(Math.ceil(asked), 90) : 15;
 }
 
-export async function sendApns(fetcher: typeof fetch, by: ApnsKey, now: number, push: Push): Promise<ApnsResult> {
+export async function sendApns(fetcher: typeof fetch, by: ApnsKey, now: number, push: Push): Promise<PushResult> {
   const jwt = await providerToken(by, now);
   let res: Response;
   let reason = "";

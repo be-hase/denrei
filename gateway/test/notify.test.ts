@@ -145,6 +145,8 @@ describe("what isn't sent", () => {
     const bad = [
       await made({ v: 2 }),
       await made({ service: "fcm" }),
+      await made({ service: "web" }),
+      await made({ env: undefined }),
       await made({ env: "sandbox" }),
       await made({ enrollment: "1" }),
       await made({ hubs: [1, 2, 3, 4, 5] }),
@@ -184,7 +186,7 @@ describe("what APNs answers", () => {
     ] as const) {
       const r = await send(N.body, { apns: apns(status, reason) });
       expect([r.status, r.body]).toEqual([410, { error: "gone" }]);
-      expect(r.logs[0]!.apns).toBe(`${status} ${reason}`);
+      expect(r.logs[0]!.push).toBe(`${status} ${reason}`);
     }
   });
 
@@ -195,7 +197,7 @@ describe("what APNs answers", () => {
       { error: "push service", retry_after: 20 },
       "20",
     ]);
-    expect(busy.logs[0]).toMatchObject({ path: "/v1/notify", status: 503, apns: "503 ServiceUnavailable" });
+    expect(busy.logs[0]).toMatchObject({ path: "/v1/notify", status: 503, service: "apns", push: "503 ServiceUnavailable" });
     for (const service of [apns(429, "TooManyRequests"), apns(502), { sent: [], fetch: (() => Promise.reject(new Error("net"))) as typeof fetch }]) {
       expect((await send(N.body, { apns: service })).status).toBe(503);
     }
@@ -213,7 +215,7 @@ describe("what APNs answers", () => {
   it("that the gateway's key is refused", async () => {
     const r = await send(N.body, { apns: apns(403, "InvalidProviderToken") });
     expect([r.status, r.body]).toEqual([500, { error: "misconfigured" }]);
-    expect(r.logs[0]).toMatchObject({ apns: "403 InvalidProviderToken" });
+    expect(r.logs[0]).toMatchObject({ push: "403 InvalidProviderToken" });
   });
 });
 
@@ -222,7 +224,7 @@ describe("a deployment that isn't set up", () => {
     const cases: [Record<string, string>, string][] = [
       [{ NOTIFY_KEY: "" }, "missing configuration: NOTIFY_KEY"],
       [{ APNS_KEY: "", APNS_TEAM_ID: "" }, "missing configuration: APNS_KEY, APNS_TEAM_ID"],
-      [{ APNS_KEY: "unset", NOTIFY_APPS: "unset" }, "missing configuration: APNS_KEY, NOTIFY_APPS"],
+      [{ NOTIFY_KEY: "unset", NOTIFY_APPS: "unset" }, "missing configuration: NOTIFY_KEY, NOTIFY_APPS"],
       [{ NOTIFY_KEY: "c2VjcmV0" }, "NOTIFY_KEY is not 32 bytes in base64url"],
       [{ NOTIFY_KEY: b64url(new Uint8Array(32)) }, "NOTIFY_KEY is not a P-256 private key"],
       [{ APNS_KEY: "secret" }, "APNS_KEY is not a PKCS#8 key"],

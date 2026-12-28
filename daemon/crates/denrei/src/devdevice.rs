@@ -97,7 +97,7 @@ impl Identity {
             enrollment: self.enrollment.context("the Mac gave no enrollment")?,
             service: Service::Apns,
             app: "app.example".into(),
-            env: Environment::Development,
+            env: Some(Environment::Development),
             token: seal_token(&unb64(gateway)?, sign.verifying_key(), &[7; 32], &mut OsRng)?,
             hubs: vec![],
             expires: denrei_daemon::util::now_secs() + ADDRESS_LIFETIME,

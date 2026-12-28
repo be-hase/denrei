@@ -26,12 +26,13 @@ export default defineConfig(({ mode }) => {
       env: {
         LIMIT_KEY: bindings.secret(),
         // Notifications. `cf deploy` wants a value for each. With one that is "unset" the
-        // relay works, and /v1/notify answers 500.
+        // relay works, and /v1/notify answers 500 to what needs it.
         NOTIFY_KEY: bindings.secret(),
         APNS_KEY: bindings.secret(),
         APNS_KEY_ID: bindings.secret(),
         APNS_TEAM_ID: bindings.secret(),
-        /** The apps' bundle identifiers: no secret, but each deployment's own. */
+        FCM_KEY: bindings.secret(),
+        /** The apps' bundle identifiers and package names: no secret, but each deployment's own. */
         NOTIFY_APPS: bindings.secret(),
         /**
          * 600 POSTs per minute per client IP (/64 for IPv6), before the body is read or any

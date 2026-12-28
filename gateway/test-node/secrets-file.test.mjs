@@ -22,10 +22,10 @@ describe("secrets file", () => {
   it("makes both keys, and writes the file 0600", () => {
     const r = writeSecrets({ mode: "sandbox", dir });
     expect(r.newKeys).toEqual(["LIMIT_KEY", "NOTIFY_KEY"]);
-    expect(r.missing).toEqual(["APNS_KEY", "APNS_KEY_ID", "APNS_TEAM_ID", "NOTIFY_APPS"]);
+    expect(r.missing).toEqual(["APNS_KEY", "APNS_KEY_ID", "APNS_TEAM_ID", "FCM_KEY", "NOTIFY_APPS"]);
     const s = read();
     // Every declared secret: `cf deploy` refuses a file without one.
-    expect(s).toEqual({ ...s, APNS_KEY: "unset", APNS_KEY_ID: "unset", APNS_TEAM_ID: "unset", NOTIFY_APPS: "unset" });
+    expect(s).toEqual({ ...s, APNS_KEY: "unset", APNS_KEY_ID: "unset", APNS_TEAM_ID: "unset", FCM_KEY: "unset", NOTIFY_APPS: "unset" });
     for (const key of [s.LIMIT_KEY, s.NOTIFY_KEY]) expect(key).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(r.notifyPublic).toBe(publicKey(s.NOTIFY_KEY));
     expect(Buffer.from(r.notifyPublic, "base64url")).toHaveLength(65);
@@ -65,10 +65,10 @@ describe("secrets file", () => {
     const pem = privateKey.export({ type: "pkcs8", format: "pem" });
     const apnsKey = join(dir, "AuthKey_ABCDE12345.p8");
     writeFileSync(apnsKey, pem);
-    expect(writeSecrets({ mode: "sandbox", dir, apnsKey, team: "TEAM123456", apps: "app.example" }).missing).toEqual([]);
+    expect(writeSecrets({ mode: "sandbox", dir, apnsKey, team: "TEAM123456", apps: "app.example" }).missing).toEqual(["FCM_KEY"]);
     const all = read();
     expect(all).toMatchObject({ APNS_KEY: pem, APNS_KEY_ID: "ABCDE12345", APNS_TEAM_ID: "TEAM123456", NOTIFY_APPS: "app.example" });
-    expect(writeSecrets({ mode: "sandbox", dir }).missing).toEqual([]);
+    expect(writeSecrets({ mode: "sandbox", dir }).missing).toEqual(["FCM_KEY"]);
     expect(read()).toEqual(all);
     // Another form of the key is written as the Worker takes it.
     writeFileSync(apnsKey, privateKey.export({ type: "sec1", format: "pem" }));
@@ -81,6 +81,24 @@ describe("secrets file", () => {
     for (const text of ["secret", generateKeyPairSync("ec", { namedCurve: "secp384r1" }).privateKey.export({ type: "pkcs8", format: "pem" })]) {
       writeFileSync(apnsKey, text);
       expect(() => writeSecrets({ mode: "sandbox", dir, apnsKey })).toThrow("--apns-key: not a P-256 key that can be read");
+    }
+    expect(read()).toEqual(all);
+  });
+
+  it("takes a service account's key for FCM, and only what the Worker reads of it", () => {
+    const pem = (type, options) => generateKeyPairSync(type, options).privateKey.export({ type: "pkcs8", format: "pem" });
+    const account = { type: "service_account", project_id: "app-1", client_email: "a@app-1.example", private_key: pem("rsa", { modulusLength: 2048 }) };
+    const fcmKey = join(dir, "account.json");
+    writeFileSync(fcmKey, JSON.stringify(account));
+    expect(writeSecrets({ mode: "sandbox", dir, fcmKey }).missing).not.toContain("FCM_KEY");
+    const { type: _, ...kept } = account;
+    expect(JSON.parse(read().FCM_KEY)).toEqual(kept);
+    const all = read();
+    writeSecrets({ mode: "sandbox", dir });
+    expect(read()).toEqual(all);
+    for (const bad of ["secret", "{}", JSON.stringify({ ...account, private_key: pem("ec", { namedCurve: "prime256v1" }) }), JSON.stringify({ ...account, project_id: "a/b" })]) {
+      writeFileSync(fcmKey, bad);
+      expect(() => writeSecrets({ mode: "sandbox", dir, fcmKey })).toThrow("--fcm-key: not a service account's key file that can be read");
     }
     expect(read()).toEqual(all);
   });
@@ -116,7 +134,7 @@ describe("secrets file", () => {
     const { LIMIT_KEY, NOTIFY_KEY } = read();
     const again = spawnSync(process.execPath, [script, "sandbox", "--team", "TEAM123456"], { cwd: dir, encoding: "utf8" });
     expect(again.stderr).toContain(`the public notification key: ${publicKey(NOTIFY_KEY)}\n`);
-    expect(again.stderr).toContain("notifications also need: APNS_KEY, APNS_KEY_ID, NOTIFY_APPS\n");
+    expect(again.stderr).toContain("notifications also need: APNS_KEY, APNS_KEY_ID, FCM_KEY, NOTIFY_APPS\n");
     for (const secret of [LIMIT_KEY, NOTIFY_KEY]) expect(again.stderr).not.toContain(secret);
     for (const args of [["staging"], [], ["sandbox", "--nope"], ["sandbox", "production"]]) {
       const bad = spawnSync(process.execPath, [script, ...args], { cwd: dir, encoding: "utf8" });

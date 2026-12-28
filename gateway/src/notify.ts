@@ -1,11 +1,13 @@
-// Notifications: a host's request to notify a device, checked, and handed to APNs
+// Notifications: a host's request to notify a device, checked, and handed to APNs or FCM
 // (docs/spec/04-transport.md#notifications).
 
-import type { ApnsKey, ApnsResult, Environment } from "./apns";
+import type { ApnsKey, Environment, PushResult } from "./apns";
 import { sendApns } from "./apns";
 import { b64url, concat, lp, unb64url, utf8 } from "./bytes";
 import { hpkeOpen, p256PublicKey, p256Verify } from "./crypto";
 import { Refusal, forbidden, malformed } from "./errors";
+import type { FcmKey } from "./fcm";
+import { sendFcm } from "./fcm";
 import { decodeBody, parseJson, readSigned } from "./objects";
 import { isUnixTime, key, sig } from "./relay";
 
@@ -18,21 +20,26 @@ export const MAX_AHEAD = 31 * 86_400;
 /** How old a request may be, and how far ahead of the gateway's clock, in seconds. */
 export const REQUEST_AGE = 300;
 export const REQUEST_AHEAD = 60;
-/** The largest sealed message, as base64url text: APNs takes 4,096 bytes in all. */
+/** The largest sealed message, as base64url text: APNs and FCM take 4,096 bytes in all. */
 export const MAX_MESSAGE = 3 * 1024;
 const MAX_TOKEN = 512;
 const MAX_HUBS = 4;
-/** How long APNs keeps a notification for a device that is off, in seconds. */
+/** How long the service keeps a notification for a device that is off, in seconds. */
 export const KEPT = 86_400;
 
 /** What a deployment needs to send notifications. */
 export interface NotifyConfig {
   /** The key that device tokens are sealed to. */
   key: CryptoKey;
-  apns: ApnsKey;
-  /** The bundle identifiers of the deployment's apps. */
+  /** What each service needs, or why it can't be used. */
+  apns: ApnsKey | NotSetUp;
+  fcm: FcmKey | NotSetUp;
+  /** The bundle identifiers and package names of the deployment's apps. */
   apps: string[];
 }
+
+/** Who delivers, and with APNs in which environment. */
+export type Service = { name: "apns"; env: Environment } | { name: "fcm" };
 
 /** A checked request. */
 export interface Notification {
@@ -41,7 +48,7 @@ export interface Notification {
   /** The device signing key, the same. */
   device: string;
   app: string;
-  env: Environment;
+  service: Service;
   /** The token, sealed. */
   token: Uint8Array;
   replaces: string;
@@ -59,24 +66,33 @@ interface Address {
   device: string;
   host: string;
   app: string;
-  env: Environment;
+  service: Service;
   token: Uint8Array;
   expires: number;
 }
 
+function readService({ service, env }: Record<string, unknown>): Service {
+  if (service === "apns") {
+    if (env !== "development" && env !== "production") throw malformed("address.env: development or production");
+    return { name: service, env };
+  }
+  if (service !== "fcm") throw malformed("address.service: not apns or fcm");
+  if (env !== undefined) throw malformed("address.env: only with apns");
+  return { name: service };
+}
+
 function readAddress(o: Record<string, unknown>): Address {
   if (o.v !== 1) throw malformed("address.v: not 1");
-  const { device, host, app, env } = o;
+  const { device, host, app } = o;
   if (typeof device !== "string" || typeof host !== "string") throw malformed("address: device and host");
   if (!Number.isSafeInteger(o.enrollment)) throw malformed("address.enrollment: not an integer");
-  if (o.service !== "apns") throw malformed("address.service: not apns");
+  const service = readService(o);
   if (typeof app !== "string" || app === "") throw malformed("address.app: not a string");
-  if (env !== "development" && env !== "production") throw malformed("address.env: development or production");
   const token = typeof o.token === "string" ? unb64url(o.token) : null;
   if (token === null || token.length > MAX_TOKEN + 65 + 16) throw malformed("address.token");
   if (o.hubs !== undefined && (!Array.isArray(o.hubs) || o.hubs.length > MAX_HUBS)) throw malformed("address.hubs");
   if (!isUnixTime(o.expires)) throw malformed("address.expires: not a Unix time");
-  return { device, host, app, env, token, expires: o.expires };
+  return { device, host, app, service, token, expires: o.expires };
 }
 
 interface Request {
@@ -122,8 +138,8 @@ export async function checkNotify(text: string, now: number): Promise<Notificati
   const request = readRequest(decodeBody(requestSigned, "request"));
   if (request.address !== (await sha256(addressSigned.body))) throw forbidden("request for another address");
   if (request.t > now + REQUEST_AHEAD || now > request.t + REQUEST_AGE) throw forbidden("request not fresh");
-  const { device: deviceKey, host: hostKey, app, env, token } = address;
-  return { host: hostKey, device: deviceKey, app, env, token, replaces: request.replaces, message: request.message };
+  const { device: deviceKey, host: hostKey, app, service, token } = address;
+  return { host: hostKey, device: deviceKey, app, service, token, replaces: request.replaces, message: request.message };
 }
 
 /** The id of a host: the first 16 bytes of SHA-256 over its compressed key, in base32. */
@@ -152,6 +168,14 @@ export async function payload(n: Pick<Notification, "host" | "message">): Promis
   };
 }
 
+/** What FCM hands to the app, which writes the text. FCM itself shows and replaces nothing. */
+export async function data(n: Pick<Notification, "host" | "message" | "replaces">): Promise<Record<string, string>> {
+  return { host: await hostId(n.host), message: n.message, replaces: n.replaces };
+}
+
+/** A service of the deployment that isn't set up. The message names what is missing, no value. */
+export class NotSetUp extends Error {}
+
 /** Opens the token, asks `mayTake` whether it is within its limit, and sends. */
 export async function deliver(
   n: Notification,
@@ -159,14 +183,24 @@ export async function deliver(
   now: number,
   fetcher: typeof fetch,
   mayTake: (token: string) => Promise<void>,
-): Promise<ApnsResult> {
-  const token = await hpkeOpen(cfg.key, concat(utf8(CTX_TOKEN), lp(n.device)), n.token);
-  if (token === null || token.length === 0) throw new Refusal(403, "address token");
-  await mayTake(b64url(token));
+): Promise<PushResult> {
+  const open = async () => {
+    const token = await hpkeOpen(cfg.key, concat(utf8(CTX_TOKEN), lp(n.device)), n.token);
+    if (token === null || token.length === 0) throw new Refusal(403, "address token");
+    await mayTake(b64url(token));
+    return token;
+  };
+  if (n.service.name === "fcm") {
+    if (cfg.fcm instanceof NotSetUp) throw cfg.fcm;
+    // An installation id is plain ASCII; FCM refuses what isn't one.
+    const fid = new TextDecoder().decode(await open());
+    return sendFcm(fetcher, cfg.fcm, now, { fid, app: n.app, ttl: KEPT, data: await data(n) });
+  }
+  if (cfg.apns instanceof NotSetUp) throw cfg.apns;
   return sendApns(fetcher, cfg.apns, now, {
-    env: n.env,
+    env: n.service.env,
     topic: n.app,
-    token,
+    token: await open(),
     collapseId: n.replaces,
     expiration: now + KEPT,
     payload: await payload(n),
