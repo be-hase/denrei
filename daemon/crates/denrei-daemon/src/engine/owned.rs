@@ -3026,8 +3026,13 @@ impl Engine {
             return;
         }
         if s.rec.turn != TurnState::Idle {
+            // One being stopped was over for the user.
+            let cut = s.rec.turn != TurnState::Stopping;
             self.close_approvals(&sid);
             self.set_turn(&sid, TurnState::Idle, None);
+            if cut {
+                self.note_turn_end(&sid, TurnEnd::Failed);
+            }
             self.emit(
                 &sid,
                 EventBody::notice(

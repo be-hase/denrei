@@ -362,7 +362,42 @@ fn what_a_restart_discarded_is_told_after_it() {
         e.notice_target(&n, &to(&p)).unwrap().settings,
         before.settings
     );
+    // The turn it waited behind was cut.
+    assert_eq!(rx.try_recv().unwrap().reason(), Reason::Failed);
     assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn a_turn_that_a_restart_cut_is_told_unless_it_was_being_stopped() {
+    for stopping in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("denrei.db");
+        let open = || Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+        let (p, host) = {
+            let mut t = Told::of(open());
+            let p = t.phone("phone", &["answer"]);
+            let mut w = launched(&mut t.e);
+            deliver(&mut t.e, &mut w, "go");
+            if stopping {
+                stop_turn(&mut t.e);
+            }
+            (p, t.host.clone())
+        };
+        let start = |told: bool| {
+            let mut e = open();
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            e.set_notices(tx, &host).unwrap();
+            if told {
+                let n = rx.try_recv().unwrap();
+                assert_eq!(n.reason(), Reason::Failed);
+                assert_eq!(devices(&e, &n), std::slice::from_ref(&p.d.rec.id));
+            }
+            assert!(rx.try_recv().is_err());
+        };
+        start(!stopping);
+        // Once: the next start finds the session idle.
+        start(false);
+    }
 }
 
 #[test]
