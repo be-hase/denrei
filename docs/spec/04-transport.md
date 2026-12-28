@@ -75,6 +75,8 @@ A connection carries one channel. The first frame from the device is one of:
 - the handshake's `m1` ([06-security](06-security.md#channel-handshake));
 - `r1`, to resume a channel on this connection ([06-security](06-security.md#channel-resumption)).
 
+Another Mac may send a notification for the hub to pass on instead, which is the only frame of its connection ([Through a hub to the gateway](#through-a-hub-to-the-gateway)).
+
 After `r1`, the daemon may answer with an `abort` that leaves the connection open: for a resumption version it doesn't support, or a channel it doesn't know. The device may then send `m1` on the same connection, within the same 5 s handshake limit ([Limits](#limits)). Every other refusal of `r1` closes the connection. A connection takes at most one `r1`.
 
 ### Limits
@@ -738,8 +740,8 @@ Other paths answer `404`, and other methods `405`. `GET` and `HEAD /v1/healthz` 
 
 These are the exact bytes that are signed or MACed.
 
-- **Signed objects.** Grants and relay requests travel as `{"body": B, "sig": S}`. `B` is the base64url text (no padding) of a UTF-8 JSON object, and `S` the base64url signature over a context string and the ASCII bytes of `B`: `S = Sign(key, ctx || B)`. Receivers read the fields from the decoded `B`, not from a re-encoding, so no canonical JSON is needed.
-  - A receiver verifies before it decodes `B`, except where the key that verifies it is inside: a grant names its `host`. There it decodes `B` first, bounded by the size of the request.
+- **Signed objects.** Grants, relay requests, notification addresses and notification requests travel as `{"body": B, "sig": S}`. `B` is the base64url text (no padding) of a UTF-8 JSON object, and `S` the base64url signature over a context string and the ASCII bytes of `B`: `S = Sign(key, ctx || B)`. Receivers read the fields from the decoded `B`, not from a re-encoding, so no canonical JSON is needed.
+  - A receiver verifies before it decodes `B`, except where the key that verifies it is inside: a grant names its `host`, a notification address its `device`. There it decodes `B` first, bounded by the size of the request.
   - Signatures are P-256 ECDSA with SHA-256, 64 bytes `r || s` ([06-security](06-security.md#keys)).
 - **Keys in bodies.** Public keys are base64url of the 65-byte SEC1 uncompressed point. Times are Unix seconds. Absent optional fields are left out, not `null`.
 - **`lp(x)`.** The UTF-8 bytes of `x` after their length, as 2 bytes big-endian.
@@ -749,6 +751,8 @@ These are the exact bytes that are signed or MACed.
 | Grant | The host | `"denrei-relay-grant/1" \|\| B` |
 | Relay request | The grant's `sender` | `"denrei-relay-request/1" \|\| B` |
 | Host proof | The host | `"denrei-relay-host/1" \|\| lp(origin) \|\| nonce` (32 bytes) |
+| Notification address | The device | `"denrei-notify-address/1" \|\| B` |
+| Notification request | The host the address names | `"denrei-notify-request/1" \|\| B` |
 | Client address counter | `LIMIT_KEY` (HMAC-SHA-256) | `"denrei-limit-ip/1" \|\| lp(address or /64)` |
 
 **Clock differences.** The gateway allows a sender's clock to be up to 60 s off its own: a request's `t` is fresh while it is at most 60 s ahead of or behind the gateway's clock. A grant's `expires` is compared with the gateway's clock as it is.
@@ -759,7 +763,11 @@ A deployment is configured in `gateway/cloudflare.config.ts` and `gateway/modes.
 
 | Kind | Name | Value |
 | --- | --- | --- |
-| Secret | `LIMIT_KEY` | At least 32 random bytes, base64url: the key of the client address counters |
+| Secret | `LIMIT_KEY` | At least 32 random bytes, base64url: the key of the client address, host and token counters |
+| Secret | `NOTIFY_KEY` | The notification key: a P-256 private key, 32 bytes, base64url. The apps have its public key built in. Without it, or without the APNs secrets, `/v1/notify` answers `500` and the relay works as ever |
+| Secret | `APNS_KEY`, `APNS_KEY_ID`, `APNS_TEAM_ID` | The APNs signing key (PKCS#8 PEM), its id and the team's |
+| Variable | `NOTIFY_APPS` | The bundle identifiers of the deployment's apps |
+| Rate limit | `NOTIFY_LIMITER` | 60 notifications a minute, counted for each host and for each token |
 | Rate limit | `CLIENT_IP_LIMITER` | 600 relay requests a minute per client address |
 | Durable Object | `HostRoom` | One per host: its relay connection. Stores nothing |
 
@@ -777,6 +785,93 @@ This section states what the gateway's checks guarantee and what a compromised g
   - **What it can't.** It can't read sealed messages or forge them: they are signed inside by the sender's identity key, and both ends act only on verified content. It can't prove a host key on the host's behalf, so it can't impersonate a Mac to a device: a reply is opened with the Mac's pinned key.
   - **Replays.** Receivers reject replays by the `id` inside sealed messages, the `attempt` id and `command_id`, and by time windows ([06-security](06-security.md#sealed-messages)).
 - **Replayed requests.** Whoever can read a request between a sender and the gateway (which takes access to its TLS connection) can't send it again: the object refuses an `id` it has seen, and a `t` older than 60 s. A gateway whose object was evicted forgets its ids, and the receivers' own checks remain.
+
+## Notifications
+
+A Mac tells a device that isn't connected when work stands still until its user does something ([ADR-0034](../adr/0034-notifications-when-work-waits-for-the-user.md)). It sends one signed request to the gateway, which hands it to the push service (APNs). A Mac set to the local network only sends the request through a hub.
+
+```
+Mac ── POST /v1/notify {address, request} ──▶ gateway ──▶ APNs ──▶ device
+local-only Mac ── one frame over TCP ──▶ hub ── POST /v1/notify ──▶ gateway …
+```
+
+### Notification addresses
+
+An address is a device's permission for one Mac to notify it. The device makes one for each Mac and gives it with [`notify.set`](05-protocol.md#notifyset). It travels as a signed object, `Sign(device, "denrei-notify-address/1" || body)`:
+
+| Field | Value |
+| --- | --- |
+| `v` | 1 |
+| `device` | The device signing key |
+| `host` | The host signing key of the one Mac that may use it |
+| `enrollment` | The device's enrollment with that Mac |
+| `service` | `apns` |
+| `app` | The app's bundle identifier |
+| `env` | The APNs environment of the token: `development` or `production` |
+| `token` | The APNs token, sealed to the gateway's notification key, base64url: HPKE as for [sealed messages](06-security.md#sealed-messages), `info = "denrei-notify-token/1" || lp(device)` |
+| `hubs` | The hubs that may pass a request on, at most 4: each `{"host": <the hub's host signing key>, "enrollment": <the device's enrollment there>}`. Absent when there are none |
+| `expires` | Unix time in seconds, 30 days from when it was made. A reader takes at most a day more |
+
+- Only the gateway can open the token. Its `info` names the device's key, so it opens only in an address signed by that device: a token taken over into another address is of no use.
+- The device makes a new address at every connection. The Mac keeps the latest one, and drops it when the device is revoked or paired again, turns notifications off, or when the gateway says that the token is gone. An answer about an address that a newer one has replaced meanwhile drops nothing.
+
+### Notification requests
+
+The Mac sends `POST /v1/notify` with a JSON body of at most 12 KiB, `{"address": <signed>, "request": <signed>}`. The request is `Sign(host, "denrei-notify-request/1" || body)`:
+
+| Field | Value |
+| --- | --- |
+| `v` | 1 |
+| `id` | 16 random bytes, base64url. A further try is a request of its own |
+| `t` | Unix time, seconds |
+| `address` | SHA-256 of the address's `body` text, base64url |
+| `replaces` | 16 bytes, base64url: a later notification with the same value takes the place of this one on the device. The Mac derives it with a secret of its own, so it tells the gateway nothing about the session |
+| `message` | What the notification says, sealed to the device ([below](#what-a-notification-says)), base64url, at most 3 KiB of text |
+
+**Checks.** The gateway checks, in order, and keeps nothing. So it takes a request again within its 5 minutes. Only the Mac and its hub, a Mac of the same user's, ever hold one:
+
+1. the client address limit it shares with the relay ([Requests](#requests)), before the body is read;
+2. the body's size and form;
+3. the address's signature, by the `device` it names, and that it hasn't expired and doesn't last too long;
+4. the request's signature, by the `host` the address names, that it names this address, and that its `t` is at most 5 minutes behind and 60 s ahead of the gateway's clock;
+5. that `app` is one of the deployment's apps;
+6. at most 60 requests a minute from the host;
+7. that the token opens, and at most 60 requests a minute to it.
+
+**What it sends.** The gateway builds the payload itself: a fixed text (the app's "Something needs you in Denrei"), the default sound, `mutable-content`, the host's id and the `message`. APNs keeps it for a day for a device that is off, and only the latest one of the same `replaces`.
+
+| Status | Body | Meaning |
+| --- | --- | --- |
+| 200 | `{"sent": true}` | APNs took it |
+| 410 | `{"error": "gone"}` | The token is no longer good, or not for this app. The Mac drops the address |
+| 503 | `{"error": "push service", "retry_after": s}` | APNs doesn't answer, or asks to wait |
+| 429 | `{"error": "rate limited"}` | A limit is reached |
+| 400, 403, 413 | `{"error": <reason>}` | As for the [relay](#requests) |
+| 500 | `{"error": "misconfigured"}` | A secret of the deployment is missing, or APNs refuses the deployment's key |
+
+### What a notification says
+
+The content is JSON, sealed to the device's notification key and signed inside by the host, as a [sealed message](06-security.md#sealed-messages) with `info = "denrei-notify/1" || host_id || device_id`:
+
+```json
+{"event": "<16 random bytes, base64url>", "t": 1765700000, "enrollment": 1765600000000, "s": "claude:6f1e…", "reason": "approval", "title": "Fix the login tests"}
+```
+
+`event` names what happened and `t` when (Unix time, seconds). Both are the same in every try, since the answer to an earlier try may have been lost after the device got it. `reason` is `approval`, `question`, `failed`, `undelivered` or `done` ([03-session-lifecycle](03-session-lifecycle.md#notifications)). `title` is the session's title, cut to 512 bytes; it is left out when there is none. The app writes the text for the reason, in its own language. An app shows the fixed text for a `reason` it doesn't know.
+
+### Through a hub to the gateway
+
+A Mac set to the local network only hands its request to a [hub](#through-a-hub) that the address names.
+
+- **Where the hub is.** The device gives the Mac each hub's id, box key and addresses with `notify.set`. The Mac connects only to an address that is private, and lies in a prefix of one of its own interfaces, through that interface, as a hub checks what it forwards to. It tries at most 4 addresses for a notification.
+- **The request.** The Mac sends one frame ([Framing](#framing)) in the place of `m1`: `0x09 || enc || ciphertext`, HPKE to the hub's box key with `info = "denrei-notify-hub/1" || hub_id` and an empty `aad`. The plaintext is the JSON body it would send to the gateway. A frame is at most 12 KiB.
+- **The answer.** The hub answers with one frame, `0x0a || nonce (12) || ciphertext`, and closes the connection: AES-256-GCM under the key that the HPKE context exports for `"denrei-notify-hub-reply/1"` (32 bytes). The nonce is random, since the same frame sent again leads to the same key. The plaintext is `{"outcome": "sent" | "gone" | "later" | "refused"}`. Only the hub the request was sealed to can make it.
+- **What the hub checks.** It takes the frame only while it has the hub's role and a gateway. It opens the frame, checks both signatures and the times as the gateway does, that the address names this hub, and that its `device` is paired with the hub in the enrollment it names. Then, in one step and before it passes the request on, it looks for the `id` among those it has taken and adds it, and refuses one it has seen, so that someone who recorded a frame on the network can't have it sent again; it keeps them for 7 minutes, at most 1,024, and with that many kept it answers `later`. What doesn't pass is answered with `refused`; a frame that doesn't open gets no answer.
+- **Limits.** The connection counts toward those that haven't finished a handshake ([Limits](#limits)), and the frame has the same 5 s to arrive. A hub passes on at most 4 at once; one more is answered with `later`. It waits at most 10 s for the gateway, and the Mac at most 15 s for the hub.
+
+### Tries
+
+A request that failed in a way that may pass (no network, no hub, `later`, `429`, `503`) is tried again after 5, 15, 45 and 90 s, and then each 90 s, until 5 minutes after the event. Before each try the Mac looks whether the notification still holds, and signs a new request. After that it lets the notification go: what needs the user still shows in the app.
 
 ## Limits and costs
 

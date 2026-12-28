@@ -167,6 +167,8 @@ Daemon → device:
 | `host.addrs` | The Mac's own addresses on its local path, `ip:port` or `[ip]:port` with the local path's port: IPv4 first, then IPv6, without loopback, link-local or multicast addresses, at most 8. Absent when the local path is off or there are none. The device keeps what the latest `welcome` says, and links the Mac to a hub with them ([04-transport](04-transport.md#through-a-hub)) |
 | `host.side_chat` | True when the Mac answers side questions ([Side chats](#side-chats)). Absent: false |
 | `host.prompt_cancel` | True when an instruction that waits in the queue can be cancelled ([prompt.cancel](#promptcancel)). Absent: false |
+| `host.notify` | True when the Mac takes notification addresses ([notify.set](#notifyset)). Absent: false, also while it has no way to send any: the internet path is on but no gateway is set |
+| `host.hub_notify` | True when a hub passes on notifications of other Macs ([04-transport](04-transport.md#through-a-hub-to-the-gateway)). Absent: false |
 | `clock` | The daemon's clock |
 | `sessions` | A summary of every active session, in the form of `session.updated` (without `t`, `s`, `seq`, `at` and `kind`). A closed session named by a `resume` cursor has no summary here, but its events are still replayed |
 | `launches` | The launches that count toward `maxLaunched`: `starting` ones, and `bound` ones whose session is rc on. In the form of `launch.updated` (without `t`, `s`, `seq`, `at` and `kind`). Absent when there are none. A bound session's summary also carries its `launch` |
@@ -436,7 +438,7 @@ A command asks the daemon to act or to answer. Each one gets exactly one [result
 **De-duplication.** A repeated `command_id` returns the stored result without running the command again. Results are stored for 7 days.
 
 - A `command_id` belongs to the device (or local client) that first sent it. The same id from another sender is refused with `bad_request`, without running the command and without the first sender's result.
-- `launch.models`, `launch.defaults`, `commands.list`, `tasks.list`, `task.output`, `task.log`, `task.stop`, `attach.chunk`, `attach.end`, `attach.discard`, `attach.get`, `file.get` and `vocab.get` aren't stored when sent over a channel, and a repeat runs again (in a sealed message they are refused, and the refusal is stored as any result). They change nothing that a second run would change twice, and their results carry or follow data.
+- `launch.models`, `launch.defaults`, `commands.list`, `tasks.list`, `task.output`, `task.log`, `task.stop`, `attach.chunk`, `attach.end`, `attach.discard`, `attach.get`, `file.get`, `vocab.get` and `notify.set` aren't stored when sent over a channel, and a repeat runs again (in a sealed message they are refused, and the refusal is stored as any result). They change nothing that a second run would change twice, and their results carry or follow data.
 
 | Command | Fields | Notes |
 | --- | --- | --- |
@@ -474,6 +476,7 @@ A command asks the daemon to act or to answer. Each one gets exactly one [result
 | `attach.get` | `attachment_id`, `offset?` | Up to 131,072 bytes of an attachment from `offset` (default 0) |
 | `file.get` | `s`, `seq`, `path`, `asset?`, `offset?` | Up to 131,072 bytes of a file that a reply names, or of one its page needs, from `offset` (default 0) ([Files a reply names](#files-a-reply-names)) |
 | `vocab.get` | `s` or `path` | Words for speech recognition ([Vocabulary](#vocabulary)) |
+| `notify.set` | `on`, `address?`, `key?`, `hubs?` | Which notifications this device wants, and where they go ([notify.set](#notifyset)) |
 
 #### session.close
 
@@ -553,6 +556,26 @@ The daemon runs a launched Claude Code conversation in a process of its own ([02
   - where a file is can't be told (a link that leads nowhere, an unreadable directory).
 
   The request is then denied (`file_changed_denied`). A file changed after that check, before the tool runs, is not caught.
+
+#### notify.set
+
+A paired device sends `notify.set` to a Mac whose `welcome` says `host.notify`: after every `caught_up`, and when something in it changes. It replaces all that the device said before.
+
+```json
+{"op": "notify.set", "on": ["answer", "done"], "address": {"body": "...", "sig": "..."}, "key": "<box key>",
+ "hubs": [{"host": "<host signing key>", "box": "<box key>", "addrs": ["192.168.1.20:52117"]}]}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `on` | The groups the user wants from this Mac: `answer` (`approval`, `question`, `failed`, `undelivered`) and `done`. The daemon ignores a group it doesn't know |
+| `address` | The device's address for this Mac ([04-transport](04-transport.md#notification-addresses)). The daemon refuses one that isn't by this device, for this Mac and for the current enrollment, or that has expired (`bad_request`) |
+| `key` | The device's notification key, which what a notification says is sealed to |
+| `hubs` | For a Mac with `host.internet` false: how to reach each hub that the address names. At most 4, each with at most 8 `addrs` |
+
+- With `on` empty, or without an `address`, the daemon forgets the address and sends nothing. The app sends that when the user turns notifications off, in the app or in the system's settings.
+- A Mac with `host.internet` false that gets no `hubs` keeps the address, but has nowhere to send. The app names only hubs whose `welcome` says `host.hub_notify`.
+- The daemon keeps all of it in its database, for the device's enrollment.
 
 ### Results
 
@@ -1396,7 +1419,7 @@ From a device whose latest enrollment was revoked, a sealed message made for tha
 | `approval.decide` | `digest` |
 | `turn.stop` | `gen` |
 
-One of these commands that is malformed or lacks a required field is `bad_request`. An `op` the daemon doesn't know is `unsupported`. Any other command is refused (`not_allowed`): `session.rc_off`, `session.rename`, `session.close`, `session.release`, `session.take_over`, launch commands (`launch.candidates`, `launch.history`, `launch.models`, `launch.defaults`, `launch.start`, `launch.settings`, `session.end`), `commands.list`, `session.command`, `attach.*` and `vocab.get` are channel only.
+One of these commands that is malformed or lacks a required field is `bad_request`. An `op` the daemon doesn't know is `unsupported`. Any other command is refused (`not_allowed`): `session.rc_off`, `session.rename`, `session.close`, `session.release`, `session.take_over`, launch commands (`launch.candidates`, `launch.history`, `launch.models`, `launch.defaults`, `launch.start`, `launch.settings`, `session.end`), `commands.list`, `session.command`, `attach.*`, `vocab.get` and `notify.set` are channel only.
 
 **Freshness.** A sealed command whose `sent_at` is more than 10 minutes before the daemon receives it, or more than 1 minute after, is refused with `stale`. This is on the daemon's own clock: there is no channel to give an offset.
 
@@ -1569,6 +1592,7 @@ Revision 1 is the only one, so these wait for the revision that needs them:
 | `handshakes[].rejected` | What a device must refuse or accept in place of `m2`: the other `s` of `sigH` (accepted, same TH3), answers to an `m1` changed on the way (mode, device id, nonce), an answer signed by another host key, and an `eH` that isn't a valid uncompressed point; keys every receiver refuses; a record reflected to its sender |
 | `sealed` | Sealed messages (HPKE base mode, P-256), as ciphertexts to open |
 | `relay` | The relay objects and the bytes that are signed for them: a device grant and a pairing grant (their JSON and signed forms), a relay request and the `POST /v1/relay` body, a relay `message` (device id and sealed message), the host's proof on its connection (origin, nonce and the signed bytes), the pairing relay key derived from `T`, and the `pair.offer` proof |
+| `notify` | The notification objects: a gateway key, a token and the address it is sealed in, what a notification says and the message it is sealed in, and the `POST /v1/notify` body, with the time they are good at |
 | `local` | The local discovery tags, local frames, and frame headers a receiver refuses |
 | `messages` | Application messages to decode, and to encode to the same JSON: `launch.start` with settings and without, and one that resumes, `launch.history` and its result, `launch.settings`, `launch.models` and its result, `launch.defaults` for a directory and for none, a `session.updated` of a launched session restarting with new settings and one compacting, one with default settings that says what it runs with, and one with background tasks and subagents, and a `launch.updated` with settings; `tasks.list`, `task.output` and `task.log` with their results, `task.stop` of one and of all, `schedule.cancel`; `commands.list` and its result, a `prompt.send` with `command` for each agent (`/hello Carol`, `$cgreet Frank`) and its `message.user`, `session.command` and its result, `session.close` and its refusal for a launch still running, a `command.output` (Markdown, a diff, and one with `args`) and a `command.compacted` notice; and texts with their codes: a queued and a refused result, a discarded instruction, a `session.disconnected`, a `launch.settings_failed` notice, a failed launch and an approval whose diff isn't available; a `hello` and a `welcome` with their revisions, and a `refused` for each side that is too old |
 | `revisions` | Pairs of revisions (`ours`, `peer`, each with `rev` and `min_rev`, absent values included) and how they fit: the revision both speak, or which side is too old ([Revisions](#revisions)) |

@@ -49,9 +49,12 @@ Every host and device is identified by a P-256 signing key. Each side also has a
 | Discovery key | 32 random bytes | Daemon database; on devices, a Keychain item per host | Local discovery tags ([04-transport](04-transport.md#discovery)). It protects only privacy on the local network |
 | Device signing key | P-256 ECDSA | **Secure Enclave**. Its wrapped form, which only that Secure Enclave can use, is a Keychain item (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`) in the app's keychain access group (the extensions have no access to it). Without a Secure Enclave (the simulator), a software key in the same item | Handshakes; relay requests; sealed messages |
 | Device box key | P-256 ECDH | Keychain (same access class and group) | Opening the replies hosts seal to the device |
+| Device notification key | P-256 ECDH | Keychain (same access class), in a group the app shares with its notification extension | Opening what a notification says. It is apart from the box key, so the extension can open nothing else |
+| Gateway notification key | P-256 ECDH | Gateway secret `NOTIFY_KEY`; its public key is built into the apps | Opening the push tokens in notification addresses ([04-transport](04-transport.md#notification-addresses)) |
+| APNs signing key | P-256 ECDSA (Apple's) | Gateway secret `APNS_KEY` | Sending through APNs |
 | Pairing relay key | P-256 ECDSA | Derived from the ticket `T` on both sides, never stored ([Pairing](#pairing)) | Relay requests of a `pair.offer` |
 | Channel keys | AES-256-GCM | Memory only | Records |
-| Limit key | HMAC-SHA-256, at least 32 bytes | Gateway secret `LIMIT_KEY` | Naming the gateway's client address counters, so they hold no addresses ([04-transport](04-transport.md#requests)) |
+| Limit key | HMAC-SHA-256, at least 32 bytes | Gateway secret `LIMIT_KEY` | Naming the gateway's counters of client addresses, hosts and tokens, so they hold none of these ([04-transport](04-transport.md#requests)) |
 | Update signing key | Ed25519 (Sparkle's EdDSA) | The login keychain of the Mac that publishes releases, or a password manager instead, and one exported copy kept off that Mac; the official Mac app holds its public key (`SUPublicEDKey`) | Signing the Mac app's updates ([Updates of Denrei for Mac](#updates-of-denrei-for-mac)) |
 
 - **Ids.** `host_id` and `device_id` are the first 16 bytes of SHA-256 over the compressed public signing key, written in lowercase base32 without padding (26 characters). They identify themselves: anyone can check that an id belongs to a key.
@@ -259,6 +262,7 @@ Sealed messages are one-shot messages, for when no channel exists. They travel t
 | --- | --- | --- |
 | Device → host | Sealed commands, signaling (`rtc.offer`, `pair.offer`, `unpaired`) | HPKE base mode (RFC 9180), suite DHKEM(P-256, HKDF-SHA256), HKDF-SHA256, AES-256-GCM, to the host box key. `info = "denrei-sealed/1" || host_id || device_id`, empty `aad`. The plaintext is signed by the device |
 | Host → device | Replies: command results, signaling (`rtc.answer`, `rtc.reject`, `unpaired`, `unpaired.ack`) | Same suite, to the device box key. `info = "denrei-push/1" || host_id || device_id`. The plaintext is signed by the host |
+| Host → device | What a notification says ([04-transport](04-transport.md#what-a-notification-says)) | Same suite, to the device's notification key. `info = "denrei-notify/1" || host_id || device_id`. The plaintext is signed by the host |
 
 The plaintext is `len (u32, big-endian) || payload || Sign(sender, info || payload)`, and the sealed message is `enc (65, uncompressed) || ciphertext`. The receiver checks the signature with the key of the party named in `info`: the device for messages to the host, the host for messages to a device.
 
@@ -271,6 +275,7 @@ A `pair.offer` comes from a device the host doesn't know yet. Its signature is c
 | Message | Check |
 | --- | --- |
 | Commands (`cmd`) | `command_id` de-duplication per sender, kept in the daemon's database, so a restart doesn't accept a command again. `sent_at` within the last 10 minutes, and at most a minute ahead of the daemon's clock (for a device clock that runs ahead) |
+| Notifications | A request by its time, 5 minutes, and at a hub also by its `id` ([04-transport](04-transport.md#notifications)). The device keeps the `event`s it has shown for two days, at most 256, and shows one again without a sound. For one older than two days it shows the fixed text. Nothing acts on a notification but a tap, which opens the session it names |
 | Signaling | A random 16-byte `id` and `expires`, at most 10 minutes (plus a minute for clocks) ahead. Each side keeps the ids it has taken until they expire, at least 10 minutes, and at most 4,096 of them; while that many are kept, new messages are dropped. The daemon keeps them in its database, so a restart doesn't accept a message again |
 
 Sealed commands are also bound to what the user saw: a stop to the turn's generation, a decision to the digest of what the approval showed ([05-protocol](05-protocol.md#sealed-one-shot-messages)).
@@ -297,7 +302,11 @@ Every hash, MAC, key derivation and signature input starts with its own label, s
 | `denrei-sealed/1`, `denrei-push/1` | HPKE `info` and the signature inside, device → host and host → device (the replies) | [Sealed messages](#sealed-messages) |
 | `denrei-local/1`, `denrei-local-pair/1` | Discovery tags and the pairing tag | [04-transport](04-transport.md#discovery) |
 | `denrei-relay-grant/1`, `denrei-relay-request/1`, `denrei-relay-host/1` | Grants, relay requests, and the host's proof on its relay connection | [04-transport](04-transport.md#canonical-forms) |
-| `denrei-limit-ip/1` | The gateway's client address counters | [04-transport](04-transport.md#canonical-forms) |
+| `denrei-notify-address/1`, `denrei-notify-request/1` | Notification addresses and requests | [04-transport](04-transport.md#notifications) |
+| `denrei-notify-token/1` | HPKE `info` of the token in an address | [04-transport](04-transport.md#notification-addresses) |
+| `denrei-notify/1` | HPKE `info` and the signature inside of what a notification says | [Sealed messages](#sealed-messages) |
+| `denrei-notify-hub/1`, `denrei-notify-hub-reply/1` | HPKE `info` of a notification handed to a hub, and the exported key of the hub's answer | [04-transport](04-transport.md#through-a-hub-to-the-gateway) |
+| `denrei-limit-ip/1`, `denrei-limit-host/1`, `denrei-limit-token/1` | The gateway's counters of client addresses, hosts and tokens | [04-transport](04-transport.md#canonical-forms) |
 
 ## Local listener, pairing and the gateway
 

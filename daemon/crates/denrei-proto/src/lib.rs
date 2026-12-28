@@ -7,6 +7,7 @@ pub mod fingerprint;
 pub mod handshake;
 pub mod ids;
 pub mod local;
+pub mod notify;
 pub mod relay;
 pub mod revision;
 pub mod rtc;

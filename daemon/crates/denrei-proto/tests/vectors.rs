@@ -17,6 +17,7 @@ use denrei_proto::ids::{b64, encode_id, id_of, low_s, pub_bytes, sha256, sign, u
 use denrei_proto::local;
 use denrei_proto::rtc::{self, Candidate, Ice, Reassembler};
 use denrei_proto::sealed::{self, Kind, box_public};
+use denrei_proto::signed::Signed;
 use p256::SecretKey;
 use p256::ecdsa::SigningKey;
 use rand_core::{CryptoRng, RngCore};
@@ -862,6 +863,82 @@ fn relay_vectors() -> Value {
             "box_key": hex(&device_box),
             "proof": hex(&offer_proof),
         },
+    })
+}
+
+/// The notification objects, as the device, the host and the gateway make and read them.
+fn notify_vectors() -> Value {
+    use denrei_proto::notify::{self, *};
+    let (host, device, hub) = (signing("host"), signing("device"), signing("hub"));
+    let (host_id, device_id) = (id_of(host.verifying_key()), id_of(device.verifying_key()));
+    let (gateway, key) = (secret("gateway/notify"), secret("device/notify"));
+    let public = |k: &SigningKey| b64(&pub_bytes(k.verifying_key()));
+    let t = 1_765_700_000u64;
+    let mut rng = TestRng::new("notify");
+    let token = bytes32("apns-token");
+    let address = AddressBody {
+        v: 1,
+        device: public(&device),
+        host: public(&host),
+        enrollment: 1_765_600_000_000,
+        service: Service::Apns,
+        app: "app.example".into(),
+        env: Environment::Development,
+        token: seal_token(
+            &box_public(&gateway),
+            device.verifying_key(),
+            &token,
+            &mut rng,
+        )
+        .unwrap(),
+        hubs: vec![HubRef {
+            host: public(&hub),
+            enrollment: 1_765_500_000_000,
+        }],
+        expires: t + ADDRESS_LIFETIME,
+    };
+    let signed = Signed::seal(&device, CTX_ADDRESS, &address).unwrap();
+    let id: [u8; 16] = bytes32("notify-request-id")[..16].try_into().unwrap();
+    let content = Content {
+        event: b64(&bytes32("notify-event")[..16]),
+        t,
+        enrollment: address.enrollment,
+        s: "claude:6f1e2a3b-0000-4000-8000-000000000000".into(),
+        reason: Reason::Approval,
+        title: Some("Fix the “login” tests".into()),
+    };
+    let message = seal_content(
+        &host_id,
+        &device_id,
+        &host,
+        &box_public(&key),
+        &content,
+        &mut rng,
+    )
+    .unwrap();
+    let replaces: [u8; 16] = bytes32("notify-replaces")[..16].try_into().unwrap();
+    let body = NotifyBody::new(&host, signed.clone(), id, t, &replaces, message.clone()).unwrap();
+    body.check(t).unwrap();
+    assert_eq!(open_token(&gateway.to_bytes(), &address).unwrap(), token);
+    let text = |s: &Signed| String::from_utf8(unb64(&s.body).unwrap()).unwrap();
+    json!({
+        "now": t,
+        "gateway_secret": hex(&gateway.to_bytes()),
+        "gateway_public": hex(&box_public(&gateway)),
+        "token": hex(&token),
+        "token_info": hex(&notify::token_info(&address.device).unwrap()),
+        "address": signed,
+        "address_json": text(&signed),
+        "content": {
+            "info": hex(&sealed::info(Kind::Notify, &host_id, &device_id)),
+            "notify_secret": hex(&key.to_bytes()),
+            "notify_public": hex(&box_public(&key)),
+            "message": message,
+            "json": serde_json::to_string(&content).unwrap(),
+        },
+        "body": body,
+        "request_json": text(&body.request),
+        "host_id": encode_id(&host_id),
     })
 }
 
@@ -1978,6 +2055,7 @@ fn build() -> Value {
         "sealed": sealed_vectors(),
         "local": local_vectors(),
         "relay": relay_vectors(),
+        "notify": notify_vectors(),
         "rtc": rtc_vectors(),
         "messages": message_vectors(),
         "texts": text_vectors(),

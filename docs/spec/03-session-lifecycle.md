@@ -195,6 +195,24 @@ A turn Claude Code begins by itself, for what ended in the background or a sched
     └── stopConfirmed ── Stopping ◀───────────────────────────┘
 ```
 
+## Notifications
+
+The daemon tells a device's user when work stands still until they do something ([ADR-0034](../adr/0034-notifications-when-work-waits-for-the-user.md)); [04-transport](04-transport.md#notifications) has the way it goes.
+
+| Reason | Event | It holds while | Sent to |
+| --- | --- | --- | --- |
+| `approval` | An approval of a launched session opens | That approval is open | Each device with `answer` on |
+| `question` | A turn ends normally, having told the agent to have a question answered by the next instruction | No newer turn began, and nothing waits in the queue | Each device with `answer` on |
+| `failed` | A turn ends by an error, or its process ends while the turn has no result | As for `question` | Each device with `answer` on |
+| `done` | A turn ends normally without such a question | As for `question` | Each device with `done` on |
+| `undelivered` | An instruction the daemon took is discarded because a turn began at the Mac, the session ended or the daemon restarted | Always | The device that sent it, with `answer` on |
+
+- **Whose turns.** `question`, `failed` and `done` are only for a turn that a device's instruction started, and an `approval` only for one in such a turn. A turn that the Mac or the agent itself began, one that went on at the Mac, and one whose origin isn't known tell nothing.
+- **What the user did tells nothing.** A stop, an End, a cancelled instruction and a revoked device don't. Neither does an outcome that isn't known ([Unknown deliveries](#unknown-deliveries)).
+- **Waiting.** The daemon sends 3 s after the event, and only if it still holds then. It looks again before each further try.
+- **What replaces what.** The notifications of a session's turns share one `replaces`, so a later one takes the place of an earlier one, an approval's included. Those of a session's discarded instructions share another.
+- A restart of the daemon forgets the notifications that wait, but for `undelivered`: the instructions that the restart itself discards.
+
 ## Unknown deliveries
 
 An instruction is `delivered` once it is written to Claude Code's process, or once Codex answered with its turn. If the input closes first, the connection to Codex is lost before the answer, or the daemon restarts meanwhile, nobody knows whether the agent has it, and devices are told "this instruction may not have arrived" (`prompt.state` `unknown`). The daemon never redelivers it, so it is never run twice. The user can resend it.

@@ -7,6 +7,8 @@
 //! plaintext = len(u32 BE) || payload || ECDSA signature(64) over info || payload
 //! info      = "denrei-sealed/1" || host_id || device_id    (device → host, signed by the device)
 //!           = "denrei-push/1"   || host_id || device_id    (host → device, signed by the host)
+//!           = "denrei-notify/1" || host_id || device_id    (host → the device's notification
+//!                                                           key, signed by the host)
 //! ```
 
 use hpke::aead::AesGcm256;
@@ -27,12 +29,15 @@ pub enum Kind {
     Command,
     /// Host → device: a reply through the relay.
     Push,
+    /// Host → device: what a notification says, to the device's notification key.
+    Notify,
 }
 
 pub fn info(kind: Kind, host_id: &Id, device_id: &Id) -> Vec<u8> {
     let label: &[u8] = match kind {
         Kind::Command => b"denrei-sealed/1",
         Kind::Push => b"denrei-push/1",
+        Kind::Notify => b"denrei-notify/1",
     };
     [label, host_id, device_id].concat()
 }
@@ -60,7 +65,7 @@ pub fn hpke_seal(
 }
 
 /// The encapsulated key and the ciphertext of a sealed message.
-fn split_sealed(sealed: &[u8]) -> Result<(&[u8], &[u8]), ProtoError> {
+pub(crate) fn split_sealed(sealed: &[u8]) -> Result<(&[u8], &[u8]), ProtoError> {
     if sealed.len() < 65 + 16 {
         return Err(ProtoError::Malformed("sealed"));
     }
@@ -115,7 +120,7 @@ pub fn seal(
 }
 
 /// Opens a signed payload and checks the sender's signature. The sender must be the party
-/// whose id is in `info`: the device for commands, the host for replies.
+/// whose id is in `info`: the device for commands, the host for replies and notifications.
 pub fn open(
     kind: Kind,
     host_id: &Id,
@@ -126,7 +131,7 @@ pub fn open(
 ) -> Result<Vec<u8>, ProtoError> {
     let sender_id = match kind {
         Kind::Command => device_id,
-        Kind::Push => host_id,
+        Kind::Push | Kind::Notify => host_id,
     };
     if crate::ids::id_of(sender) != *sender_id {
         return Err(ProtoError::BadSignature);
