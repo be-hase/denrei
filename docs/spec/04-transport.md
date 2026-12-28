@@ -788,7 +788,7 @@ This section states what the gateway's checks guarantee and what a compromised g
 
 ## Notifications
 
-A Mac tells a device that isn't connected when work stands still until its user does something ([ADR-0034](../adr/0034-notifications-when-work-waits-for-the-user.md)). It sends one signed request to the gateway, which hands it to the push service (APNs). A Mac set to the local network only sends the request through a hub.
+A Mac tells a device when work stands still until its user does something, connected or not: the app shows none for the session on its screen ([ADR-0034](../adr/0034-notifications-when-work-waits-for-the-user.md)). It sends one signed request to the gateway, which hands it to the push service (APNs). A Mac set to the local network only sends the request through a hub.
 
 ```
 Mac ── POST /v1/notify {address, request} ──▶ gateway ──▶ APNs ──▶ device

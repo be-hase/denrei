@@ -46,6 +46,9 @@ The apps are in English (the source) and Japanese. These are the words their Jap
 | Plan mode | プランモード | The Plan permission mode (Claude Code's and Codex's), which `/plan` switches to |
 | Compact (a conversation) | 圧縮 | Compacting: 圧縮中 |
 | Reply | 返信 | What an agent writes: 返答 |
+| Notification | 通知 | What the system shows for a Mac. Its page in Settings: 通知 |
+| Work waits for you | 対応が必要なとき | The switch, and the group of notifications: 承認待ち, 質問, エラー, 指示が配信されなかった. Something needs you in Denrei: Denreiで対応が必要です |
+| Work is finished | 作業が終わったとき | The switch. The notification: 作業が終わりました |
 | Subagent | サブエージェント | |
 | Scheduled (a prompt, for later) | 予定 | What `/loop` and the agent's scheduling tools leave: 予定1件 |
 | Background task | バックグラウンドタスク | What an agent runs beside its turn, a command or a subagent, and the screen of them: Background Tasks. Finished: 終了したタスク; Stopped: 停止済み; Stop All: すべて停止 |
