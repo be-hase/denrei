@@ -576,7 +576,7 @@ fun SessionSettingsSheet(host: HostConnection, session: SessionModel, onDismiss:
         },
     ) { padding ->
         Column(Modifier.padding(padding).verticalScroll(rememberScrollState())) {
-            blocked?.let { Footnote(it, color = signals.warning) }
+            blocked?.let { Warned(it, Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) }
             Footnote(
                 when {
                     agent == Agent.CODEX -> tr("New settings apply from Codex's next turn.")

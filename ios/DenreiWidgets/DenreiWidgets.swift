@@ -96,8 +96,15 @@ struct AttentionView: View {
             .widgetURL(link)
         default:
             VStack(alignment: .leading, spacing: 4) {
-                Label(entry.count == 0 ? "All clear" : "Needs you", systemImage: entry.count == 0 ? "checkmark.circle" : "exclamationmark.circle.fill")
-                    .font(.caption).foregroundStyle(entry.count == 0 ? .green : .orange)
+                Group {
+                    if entry.count == 0 {
+                        Label("All clear", systemImage: "checkmark.circle").foregroundStyle(.green)
+                    } else {
+                        // The mark alone has the orange.
+                        Label { Text("Needs you") } icon: { Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange) }
+                    }
+                }
+                .font(.caption)
                 Text("\(entry.count)").font(.system(size: 34, weight: .semibold)).monospacedDigit()
                 if let name = entry.first?.name {
                     // The system can hide it where a locked device shows this widget (Today View).

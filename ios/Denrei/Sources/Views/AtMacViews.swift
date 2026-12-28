@@ -229,7 +229,7 @@ struct ArchivedBanner: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                     if let error {
-                        Text(error).font(.footnote).foregroundStyle(Color.warningText)
+                        WarningLabel(verbatim: error).font(.footnote)
                     }
                 }
             }

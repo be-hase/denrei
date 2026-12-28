@@ -48,7 +48,9 @@ class AttentionWidget : AppWidgetProvider() {
                     ),
                 )
             }
-            setTextColor(R.id.title, context.getColor(if (shown.count > 0) R.color.widget_needs_you else R.color.widget_quiet))
+            // The mark alone has the orange.
+            setTextViewCompoundDrawablesRelative(R.id.title, if (shown.count > 0) R.drawable.ic_needs_you else 0, 0, 0, 0)
+            setTextColor(R.id.title, context.getColor(if (shown.count > 0) R.color.widget_text else R.color.widget_quiet))
             setOnClickPendingIntent(R.id.widget, open(context, shown))
         }
 

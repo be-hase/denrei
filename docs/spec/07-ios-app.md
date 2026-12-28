@@ -470,7 +470,7 @@ One refused or too old, and one for a Mac no longer paired, stays as **Shared, n
 
 ## Colors
 
-The accent color is the blue of the app's icon, `#2B5BE8` in light and `#3B7DFF` in dark, with white text on it (`Colors.xcassets`). Everything else has iOS's own colors: green for a Mac that is online and for a switch that is on, orange for what waits for the user or is under way, red for what failed or can't be undone. As small text these have darker shades in light mode, which are legible on the page (`TextColors.swift`).
+The accent color is the blue of the app's icon, `#2B5BE8` in light and `#3B7DFF` in dark, with white text on it (`Colors.xcassets`). Everything else has iOS's own colors: green for a Mac that is online and for a switch that is on, orange for what waits for the user or is under way, red for what failed or can't be undone. As small text these have darker shades in light mode, which are legible on the page (`TextColors.swift`). A warning has an orange mark, and its words have the color of any other text (`WarningLabel`).
 
 ## Accessibility and localization
 

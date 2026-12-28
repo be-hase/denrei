@@ -98,7 +98,7 @@ struct ShareView: View {
                 }
                 if !left.isEmpty {
                     Section("Not included") {
-                        ForEach(left, id: \.self) { Text($0).foregroundStyle(Color.warningText) }
+                        ForEach(left, id: \.self) { WarningLabel(verbatim: $0) }
                     }
                 }
                 if let problem {

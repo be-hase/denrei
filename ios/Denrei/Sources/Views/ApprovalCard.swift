@@ -103,10 +103,13 @@ struct ApprovalCard: View {
                     VStack(alignment: .leading, spacing: 6) {
                         if let cwd = approval.cwd {
                             let elsewhere = approval.runsOutside(projectDir)
-                            Label(elsewhere ? "Runs outside the project, in \(cwd)" : "In \(cwd)",
-                                  systemImage: elsewhere ? "exclamationmark.triangle.fill" : "folder")
-                                .font(elsewhere ? .footnote.bold() : .caption)
-                                .foregroundStyle(elsewhere ? AnyShapeStyle(Color.warningText) : AnyShapeStyle(.secondary))
+                            Group {
+                                if elsewhere {
+                                    WarningLabel("Runs outside the project, in \(cwd)").font(.footnote.bold())
+                                } else {
+                                    Label("In \(cwd)", systemImage: "folder").font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
                                 .textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
@@ -135,10 +138,10 @@ struct ApprovalCard: View {
                                      partial: approval.sessionRulesPartial)
                 }
                 if !approval.exact {
-                    Text(atMac
-                         ? "A number in this request can't be shown exactly as the Mac sent it. Answer it at the Mac, or deny it."
-                         : "A number in this request can't be shown exactly as the Mac sent it, so it can only be denied.")
-                        .font(.caption).foregroundStyle(Color.warningText)
+                    WarningLabel(atMac
+                                 ? "A number in this request can't be shown exactly as the Mac sent it. Answer it at the Mac, or deny it."
+                                 : "A number in this request can't be shown exactly as the Mac sent it, so it can only be denied.")
+                        .font(.caption)
                 }
                 if !showsInputByDefault {
                     Button(showInput ? "Hide the full input" : "Show the full input") { showInput.toggle() }
@@ -282,9 +285,8 @@ struct SessionRulesText: View {
 /// Above a diff that doesn't show the whole change.
 struct DiffIncomplete: View {
     var body: some View {
-        Label("Diff incomplete: it doesn't show the whole change", systemImage: "exclamationmark.triangle.fill")
+        WarningLabel("Diff incomplete: it doesn't show the whole change")
             .font(.footnote.bold())
-            .foregroundStyle(Color.warningText)
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

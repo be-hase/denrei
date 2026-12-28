@@ -758,7 +758,7 @@ private struct NoticeRow: View {
                     Image(systemName: "xmark.octagon.fill").foregroundStyle(Color.badText)
                         .accessibilityLabel("Error")
                 case .warn:
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.warningText)
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.warningMark)
                         .accessibilityLabel("Warning")
                 default:
                     EmptyView()
@@ -945,7 +945,7 @@ struct NoticeCard: View {
             Label {
                 Text(title).font(.subheadline.weight(.semibold))
             } icon: {
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.warningText)
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.warningMark)
             }
             Text(next).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
@@ -1047,9 +1047,12 @@ private struct UserBubble: View {
                         if fromMac { Text("Mac") }
                         if let mark {
                             if !large, fromMac { Text(verbatim: "·").accessibilityHidden(true) }
-                            Label(failure.map { $0.count > 1 ? String(localized: "Not delivered · \($0.count) times") : mark.text }
-                                      ?? mark.text,
-                                  systemImage: mark.symbol)
+                            Label {
+                                Text(failure.map { $0.count > 1 ? String(localized: "Not delivered · \($0.count) times") : mark.text }
+                                    ?? mark.text)
+                            } icon: {
+                                Image(systemName: mark.symbol).foregroundStyle(mark == .unconfirmed ? AnyShapeStyle(Color.warningMark) : mark.style)
+                            }
                                 .labelStyle(.titleAndIcon)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .foregroundStyle(mark.style)
@@ -1101,7 +1104,7 @@ extension Delivery {
     /// Calm: green is not used; colour says only that something went otherwise.
     fileprivate var style: AnyShapeStyle {
         switch self {
-        case .unconfirmed: AnyShapeStyle(Color.warningText)
+        case .unconfirmed: AnyShapeStyle(.primary)
         case .notDelivered: AnyShapeStyle(Color.badText)
         default: AnyShapeStyle(.secondary)
         }
@@ -1312,7 +1315,6 @@ struct SessionHeader: View {
                     }
                 } else {
                     Text(verbatim: "\(s.agent.displayName) · \(ConnectionText.title(host))")
-                        .foregroundStyle(Color.warningText)
                 }
             }
             .font(.caption2)
@@ -1432,7 +1434,7 @@ private struct FoldedTools: View {
         if fold.failed > 0 {
             Image(systemName: "xmark.circle").foregroundStyle(Color.badText)
         } else if fold.denied > 0 {
-            Image(systemName: "hand.raised").foregroundStyle(Color.warningText)
+            Image(systemName: "hand.raised").foregroundStyle(Color.warningMark)
         } else {
             Image(systemName: "checkmark.circle").foregroundStyle(.secondary)
         }
@@ -1541,7 +1543,7 @@ private struct ToolRow: View {
         case nil where tool.untold: Image(systemName: "circle.dashed").foregroundStyle(.secondary)
         case nil: ProgressView().controlSize(.mini)
         case true?: Image(systemName: "checkmark.circle").foregroundStyle(.secondary)
-        case false? where tool.denied: Image(systemName: "hand.raised").foregroundStyle(Color.warningText)
+        case false? where tool.denied: Image(systemName: "hand.raised").foregroundStyle(Color.warningMark)
         case false?: Image(systemName: "xmark.circle").foregroundStyle(Color.badText)
         }
     }

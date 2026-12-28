@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -70,6 +71,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -323,6 +325,13 @@ fun Labeled(icon: ImageVector, text: String, modifier: Modifier = Modifier, colo
         Icon(icon, null, Modifier.size(20.dp), tint)
         Text(text, color = color)
     }
+
+/** A warning: an orange mark, and what it says in the text's own color. */
+@Composable
+fun Warned(text: String, modifier: Modifier = Modifier, bold: Boolean = false) = Row(modifier, Arrangement.spacedBy(6.dp)) {
+    Icon(Icons.Default.Warning, null, Modifier.size(16.dp), signals.warning)
+    Text(text, fontWeight = if (bold) FontWeight.Bold else null, style = MaterialTheme.typography.bodySmall)
+}
 
 @Composable
 fun Spinner(size: Dp = 18.dp, modifier: Modifier = Modifier) = CircularProgressIndicator(modifier.size(size), strokeWidth = 2.dp)

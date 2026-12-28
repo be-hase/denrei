@@ -29,6 +29,7 @@ data class Signals(
     /** Legible as small text on the page, as the iPhone's `TextColors`. */
     val good: Color,
     val bad: Color,
+    /** For the mark of a warning only ([Warned]): its text has the color of any other text. */
     val warning: Color,
     /** For a mark, a dot or a border, or behind white text: too light for text on a light page. */
     val green: Color,

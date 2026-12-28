@@ -149,7 +149,7 @@ private fun Card(
             approval.cwd?.let { Where(it, approval.runsOutside(project)) }
             approval.command?.let { Text(it, style = MaterialTheme.typography.bodyMedium.mono) }
             if (approval.diffPartial) {
-                Labeled(Icons.Default.Warning, tr("Diff incomplete: it doesn't show the whole change"), color = signals.warning)
+                Labeled(Icons.Default.Warning, tr("Diff incomplete: it doesn't show the whole change"), tint = signals.warning)
             }
             approval.diff?.let { DiffView(it, approval.diffDetail) }
             if (inputFirst || state.input) Text(approval.input.indentedJson, style = MaterialTheme.typography.bodySmall.mono)
@@ -158,13 +158,12 @@ private fun Card(
     val session = agent == Agent.CLAUDE && Decision.ALLOW_SESSION in approval.options
     if (session) Quiet(rulesText(approval))
     if (!approval.exact) {
-        Text(
+        Warned(
             if (atMac) {
                 tr("A number in this request can't be shown exactly as the Mac sent it. Answer it at the Mac, or deny it.")
             } else {
                 tr("A number in this request can't be shown exactly as the Mac sent it, so it can only be denied.")
             },
-            color = signals.warning, style = MaterialTheme.typography.bodySmall,
         )
     }
     if (!inputFirst) {
@@ -214,13 +213,13 @@ private fun Card(
 }
 
 @Composable
-private fun Where(cwd: String, outside: Boolean) = Row(Modifier, Arrangement.spacedBy(6.dp)) {
-    val color = if (outside) signals.warning else MaterialTheme.colorScheme.onSurfaceVariant
-    Icon(if (outside) Icons.Default.Warning else Icons.Outlined.Folder, null, Modifier.size(16.dp), color)
-    Text(
-        if (outside) tr("Runs outside the project, in %@", cwd) else tr("In %@", cwd), color = color,
-        fontWeight = if (outside) FontWeight.Bold else null, style = MaterialTheme.typography.bodySmall,
-    )
+private fun Where(cwd: String, outside: Boolean) = if (outside) {
+    Warned(tr("Runs outside the project, in %@", cwd), bold = true)
+} else {
+    Row(Modifier, Arrangement.spacedBy(6.dp)) {
+        Icon(Icons.Outlined.Folder, null, Modifier.size(16.dp), MaterialTheme.colorScheme.onSurfaceVariant)
+        Quiet(tr("In %@", cwd))
+    }
 }
 
 /** Only the last hour counts down: a wait of days would only show a long number. */

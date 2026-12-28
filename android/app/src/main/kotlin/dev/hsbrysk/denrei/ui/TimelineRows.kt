@@ -188,10 +188,11 @@ fun UserBubble(
                 if (!fromDevice) Caption("Mac")
                 if (mark != null) {
                     val times = failure?.count ?: 1
+                    if (mark == Delivery.Unconfirmed) Icon(Icons.Default.ErrorOutline, null, Modifier.size(14.dp), signals.warning)
                     Caption(
                         if (times > 1) tr("Not delivered · %lld times", times) else mark.text,
                         when (mark) {
-                            Delivery.Unconfirmed -> signals.warning
+                            Delivery.Unconfirmed -> MaterialTheme.colorScheme.onSurface
                             Delivery.NotDelivered -> signals.bad
                             else -> MaterialTheme.colorScheme.onSurfaceVariant
                         },

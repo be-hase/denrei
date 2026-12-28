@@ -436,7 +436,7 @@ private fun Title(host: HostConnection, session: SessionModel) {
     Column(Modifier.clearAndSetSemantics { contentDescription = spoken }) {
         Text(session.title, maxLines = 1, overflow = Ellipsis, style = MaterialTheme.typography.titleMedium)
         Text(
-            under, color = if (host.online) MaterialTheme.colorScheme.onSurfaceVariant else signals.warning, maxLines = 1,
+            under, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
             overflow = TextOverflow.MiddleEllipsis, style = MaterialTheme.typography.bodySmall,
         )
     }
