@@ -1,6 +1,7 @@
 //! Requests to a Mac through the gateway's relay (docs/spec/04-transport.md#relay).
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use denrei_proto::ids::{Signer, unb64};
 use denrei_proto::relay::{MAX_MESSAGE, RelayBody};
@@ -132,11 +133,22 @@ impl Relay {
         })
         .map_err(|e| RelayError::Refused(e.to_string()))?;
         let (platform, url) = (self.platform.clone(), format!("{}/v1/relay", self.base));
-        let answer = tokio::task::spawn_blocking(move || platform.post(&url, &body))
+        let began = Instant::now();
+        let result = tokio::task::spawn_blocking(move || platform.post(&url, &body))
             .await
-            .map_err(|_| RelayError::Failed("the request failed".into()))?
-            .map_err(RelayError::Failed)?;
-        read(answer)
+            .unwrap_or_else(|_| Err("the request failed".into()))
+            .map_err(RelayError::Failed)
+            .and_then(read);
+        // Said here: a failure that is tried again shows nowhere else. A replay is tried again
+        // at once.
+        if let Err(e) = &result
+            && !matches!(e, RelayError::Replayed)
+        {
+            let ms = began.elapsed().as_millis();
+            self.platform
+                .log(&format!("a request to the gateway, after {ms} ms: {e:?}"));
+        }
+        result
     }
 }
 
