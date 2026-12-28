@@ -30,20 +30,21 @@
 
 <main id="main" class="wrap">
   <h1>Privacy Policy</h1>
-  <p class="updated">Last updated: 2026-12-24</p>
+  <p class="updated">Last updated: 2026-12-29</p>
 
-  <p>This policy covers Denrei: the Denrei app for iPhone and iPad with its extensions, Denrei for Mac, and the gateway that the official builds use. Denrei is published by the GitHub user <a href="https://github.com/be-hase">be-hase</a> (“we” below).</p>
+  <p>This policy covers Denrei: the Denrei apps for iPhone and iPad, with their extensions, and for Android, Denrei for Mac, and the gateway that the official builds use. Denrei is published by the GitHub user <a href="https://github.com/be-hase">be-hase</a> (“we” below).</p>
 
   <div class="note">
-    <p><strong>In short:</strong> Denrei has no accounts, no analytics, no tracking and no ads. Your conversations with the agents go directly between your own iPhone and your own Mac, end-to-end encrypted, and never reach us. The gateway we run relays only a few encrypted requests, such as the ones that set up a connection over the internet, never the conversation. It keeps nothing of them and no request logs: only rate-limit counters that last about a minute, and recent request ids for about two minutes, both in memory. Denrei sends no push notifications. We don't sell data, and don't share it for advertising or tracking.</p>
+    <p><strong>In short:</strong> Denrei has no accounts, no analytics, no tracking and no ads. Your conversations with the agents go directly between your own phone or tablet and your own Mac, end-to-end encrypted, and never reach us. The gateway we run relays only a few encrypted requests, such as the ones that set up a connection over the internet, never the conversation. It keeps nothing of them and no request logs: only rate-limit counters that last about a minute, and recent request ids for about two minutes, both in memory. Notifications reach your device through our gateway and Apple's or Google's push service. What they say is encrypted, and only your device can read it. We don't sell data, and don't share it for advertising or tracking.</p>
   </div>
 
   <ol class="toc">
     <li><a href="#collect">What we collect</a></li>
     <li><a href="#devices">Data on your devices</a></li>
     <li><a href="#gateway">The gateway</a></li>
+    <li><a href="#notifications">Notifications</a></li>
     <li><a href="#network">Connections</a></li>
-    <li><a href="#updates">Update checks on the Mac</a></li>
+    <li><a href="#updates">App updates</a></li>
     <li><a href="#agents">Claude Code and Codex</a></li>
     <li><a href="#permissions">Permissions the apps ask for</a></li>
     <li><a href="#control">Your choices and deleting data</a></li>
@@ -55,13 +56,13 @@
   </ol>
 
   <h2 id="collect">What we collect</h2>
-  <p>Denrei has no user accounts and no sign-in. The apps contain no analytics, advertising, tracking or crash-reporting services, and they don't track you across apps or websites. The content of your sessions is never sent to us in readable form.</p>
-  <p>The one service we run is the gateway. It processes the data described <a href="#gateway">below</a> only to set up connections and to prevent abuse. It doesn't link that data to a person, keeps no record of what it relays, and holds only short-lived rate-limit counters and recent request ids, in memory.</p>
+  <p>Denrei has no user accounts and no sign-in. The apps contain no analytics, advertising, tracking or crash-reporting services, and they don't track you across apps or websites. The Android app contains Google's Firebase, only to receive notifications. The content of your sessions is never sent to us in readable form.</p>
+  <p>The one service we run is the gateway. It processes the data described <a href="#gateway">below</a> only to set up connections, to deliver notifications and to prevent abuse. It doesn't link that data to a person, keeps no record of what it relays, and holds only short-lived rate-limit counters and recent request ids, in memory.</p>
   <p>Because those counters are kept for a while after the request that made them, the App Store privacy label of the Denrei app lists two data types: <strong>Device ID</strong> (the device's public key) and <strong>Other Data Types</strong> (your IPv4 address, or the /64 range of your IPv6 address). The address is counted under an HMAC (a keyed hash) of it, never under the address itself; neither is linked to you, nor used for tracking, and both are used only for the app's functionality, which includes preventing abuse.</p>
 
   <h2 id="devices">Data on your devices</h2>
-  <p>The conversation of a session (your instructions, the agents' replies, tool calls, commands, diffs and images) goes directly between your iPhone or iPad and your Mac, over an end-to-end encrypted channel.</p>
-  <p>Before text leaves the Mac, in the session's events, Denrei masks common secret formats, such as private keys and API tokens. Masking can miss secrets it doesn't recognize, and it doesn't apply to images, the list of recent project directories, the names and descriptions of commands, or dictation vocabulary.</p>
+  <p>The conversation of a session (your instructions, the agents' replies, tool calls, commands, diffs and images) goes directly between your phone or tablet and your Mac, over an end-to-end encrypted channel.</p>
+  <p>Before text leaves the Mac, in the session's events, Denrei masks common secret formats, such as private keys and API tokens. Masking can miss secrets it doesn't recognize, and it doesn't apply to images, the list of recent project directories, the names and descriptions of commands, dictation vocabulary, or the files that a reply names.</p>
 
   <h3>On your Mac</h3>
   <ul>
@@ -78,7 +79,7 @@
     <li><strong>Claude Code's and Codex's conversation files</strong> (in <code>~/.claude</code> and <code>~/.codex</code>, unless you keep them elsewhere). From those of a session you start or resume from a device, it reads what was said, to show it there. From the others, it takes only what the lists below need, and whether something still runs in one that is open at the Mac.</li>
     <li><strong>What the two keep beside them:</strong> which conversations are open at the Mac and in which program, Codex's list of conversations, settings, installed plugins, and your commands and skills. It also looks at the running processes, to tell whether a conversation is still open.</li>
     <li><strong>The ChatGPT app's log</strong> (<code>~/Library/Logs/com.openai.codex</code>), only while Denrei has a Codex conversation open for your devices. In the log's newest lines, Denrei looks for ones that say that the app couldn't open a conversation because another program has it, and takes the conversation's id from them, so that it can let the app have it. It uses nothing else of the log, and doesn't copy it.</li>
-    <li><strong>Files of your project,</strong> in the sessions you start or resume from a device: a file the agent edits, to show the change; an image the agent reads; and names for dictation (below).</li>
+    <li><strong>Files of your project,</strong> in the sessions you start or resume from a device: a file the agent edits, to show the change; an image the agent reads; names for dictation (below); and files that a reply names (below).</li>
   </ul>
   <p>All of this stays on your own devices. Denrei sends none of it to us or to anyone else; what your paired devices show goes to them over the encrypted channel.</p>
 
@@ -88,7 +89,8 @@
     <li><strong>Recent project directories</strong>, for starting a new session: the working directories found in Claude Code's and Codex's own session history, with when each was last used and whether it is a Git repository.</li>
     <li><strong>Past conversations</strong> of a directory you pick, for resuming one: a title of at most 80 characters, which may come from the conversation's first instruction and is masked as above, when it was last used, and whether it is open at the Mac and where.</li>
     <li><strong>Models and commands:</strong> the models you can choose, and the names and descriptions of a session's commands and skills.</li>
-    <li><strong>Dictation vocabulary</strong>: up to 500 file and directory names, branch names and identifiers from a project, so that speech recognition on the iPhone knows them.</li>
+    <li><strong>Dictation vocabulary</strong>: up to 500 file and directory names, branch names and identifiers from a project, so that speech recognition on the device knows them.</li>
+    <li><strong>Pages (HTML and SVG) and images that a reply names</strong>, when you open them: the file, and what a page needs from its own directory and those inside it. What a page loads from the web, your device loads itself, so those servers see its IP address. A page's scripts run, so the page can send them what it holds. What a page stored is deleted when it closes.</li>
   </ul>
   <p>Nothing else about conversations you haven't started or resumed from a device leaves the Mac through Denrei.</p>
 
@@ -100,10 +102,15 @@
     <li><strong>Files in the app's storage:</strong> text, links and images shared from other apps until they are sent or discarded, a request to start a session that the Mac hasn't answered yet, with its first instruction, and a cache of images (at most 200 MiB; an image not used for 7 days is removed).</li>
     <li><strong>Settings</strong>, and a debug log that holds no content, only events, ids, Mac names and network addresses. The debug log stays on the device unless you share it.</li>
   </ul>
+  <h3>On your Android device</h3>
+  <ul>
+    <li><strong>Keys and paired Macs.</strong> The device's signing key is made in the Android Keystore and never leaves it. Its decryption keys and the list of paired Macs are stored encrypted with a key of the Keystore.</li>
+    <li>The conversation, what the widget shows, a request to start a session that waits for an answer, the cache of images, settings and the debug log are handled as on the iPhone. None of it is in Android's backups.</li>
+  </ul>
   <p>Images you send are resized, and their location metadata removed, before they leave the device.</p>
 
   <h2 id="gateway">The gateway</h2>
-  <p>The official builds use a gateway that we run on Cloudflare Workers. Over the internet, your iPhone and your Mac connect to each other directly, but first they have to exchange their network addresses; the gateway relays that exchange. Denrei for Mac keeps a connection open to it, so that a device can reach the Mac at once. A Mac set to the local network only never connects to it.</p>
+  <p>The official builds use a gateway that we run on Cloudflare Workers. Over the internet, your device and your Mac connect to each other directly, but first they have to exchange their network addresses; the gateway relays that exchange. Denrei for Mac keeps a connection open to it, so that a device can reach the Mac at once. A Mac set to the local network only never connects to it.</p>
   <h3>What it receives</h3>
   <ul>
     <li>From Denrei for Mac, while it is connected: the Mac's public key, which it proves it holds, and pings every 30 seconds.</li>
@@ -118,17 +125,30 @@
   </ul>
   <p>Cloudflare operates the infrastructure the gateway runs on.</p>
 
+  <h2 id="notifications">Notifications</h2>
+  <p>Your Mac notifies your device when work stands still until you do something (an approval, a question, an error, or an instruction that wasn't delivered), and when it is finished. This starts only once you allow notifications on the device. Settings &gt; Notifications in the app turns them off for each Mac; the Mac learns of it when the app is connected to it.</p>
+  <p>A notification has the session's title, the reason, the time and ids. The title may be the beginning of the first instruction, with common secret formats masked. No reply, command or file path is added to it. The Mac encrypts it, and only the device it is for can read it.</p>
+  <ul>
+    <li><strong>The gateway.</strong> The Mac sends it a request for each notification: the device's address at Apple's or Google's service, the public keys of the device and the Mac, the app's ID, the time, the encrypted content, and an id by which a later notification of the same session replaces an earlier one, which doesn't tell which session it is. The gateway opens the address, hands the notification to that service, and stores nothing of the request. To prevent abuse, it counts them for about a minute for each Mac and each address, in memory, under an HMAC of them.</li>
+    <li><strong>iPhone and iPad.</strong> They go through the Apple Push Notification service (APNs). Apple gets the address, an identifier of the Mac, the id for replacing and the encrypted content.</li>
+    <li><strong>Android.</strong> They go through Google's Firebase Cloud Messaging (FCM). Google gets the address, an identifier of the Mac, the id for replacing and the encrypted content. The Firebase library in the app makes an ID for the installation, which is the address, and also sends the version of the system, the model of the device, which app installed Denrei, and the versions of Firebase. There is no Google Analytics, and the export of delivery reports is off. When you turn all notifications off, the app takes back its registration with FCM the next time it runs.</li>
+  </ul>
+  <p>The Mac keeps the device's address, still encrypted, and deletes it when the device is removed or the Mac learns that notifications are off.</p>
+  <p>Apple or Google keeps a notification it can't deliver for up to a day. What they do with it is described in their own privacy policies.</p>
+
   <h2 id="network">Connections</h2>
   <p>On the same network, the app finds your Mac with Bonjour. The Mac announces itself under a name that changes daily and that only your paired devices recognize.</p>
-  <p>When a local connection isn't available, and sometimes alongside one, your iPhone and Mac try to connect directly over the internet with WebRTC. To find their public addresses, both ask a STUN server, by default Cloudflare's (<code>stun.cloudflare.com</code>), which sees their public IP address and UDP port, like any server they send a request to. They then exchange their network addresses with each other in encrypted requests, through the gateway, and connect directly: no server carries the connection, so each side learns the other's IP address. On the Mac, you can change the STUN servers or turn them off in Denrei's configuration file.</p>
+  <p>When a local connection isn't available, and sometimes alongside one, your device and Mac try to connect directly over the internet with WebRTC. To find their public addresses, both ask a STUN server, by default Cloudflare's (<code>stun.cloudflare.com</code>), which sees their public IP address and UDP port, like any server they send a request to. They then exchange their network addresses with each other in encrypted requests, through the gateway, and connect directly: no server carries the connection, so each side learns the other's IP address. On the Mac, you can change the STUN servers or turn them off in Denrei's configuration file.</p>
 
-  <h2 id="updates">Update checks on the Mac</h2>
+  <h2 id="updates">App updates</h2>
   <p>While it runs, Denrei for Mac checks for updates about once a day, and when you choose <strong>Check for Updates…</strong> in its menu. <strong>Settings &gt; Check for Updates Automatically</strong> in the menu turns the daily check off. It uses Sparkle, an open-source framework for updating Mac apps.</p>
   <ul>
     <li>To check, the app downloads the list of releases, <code>https://denrei.hsbrysk.dev/appcast.xml</code>, from this website on GitHub Pages. When you install an update, or when it finds one if you let it download and install updates by itself, it downloads the update from GitHub Releases.</li>
     <li>Like any web request, these give GitHub your IP address. Besides the usual HTTP headers, such as the formats and compression the app accepts, their headers name the app and its version (such as <code>Denrei/0.2.10 Sparkle/2.11.0</code>) and your preferred languages. The app adds no identifier of its own, and no system profile: Sparkle's optional report of the Mac's model, processor and macOS version is turned off.</li>
     <li>GitHub tells us only how many times each release has been downloaded. What GitHub itself keeps is described in GitHub's privacy statement.</li>
   </ul>
+
+  <p>The Android app is on GitHub Releases. It checks for no updates.</p>
 
   <h2 id="agents">Claude Code and Codex</h2>
   <p>Denrei runs Claude Code and Codex on your Mac for the sessions you start or resume from a device, with your own settings and sign-in, and passes your instructions, answers and side questions to them. It installs nothing in them. What the agents send to their own services is governed by their providers' terms and privacy policies; Denrei doesn't change it.</p>
@@ -140,32 +160,42 @@
     <li><strong>Microphone and speech recognition:</strong> to write instructions by voice. Speech is recognized on the device; audio never leaves it.</li>
     <li><strong>Face ID:</strong> to lock the app and to confirm approvals, when you turn these on. Face ID itself is handled by iOS; the app only learns whether it succeeded.</li>
     <li><strong>Local network:</strong> to find and connect to your Mac on your Wi-Fi or Personal Hotspot.</li>
+    <li><strong>Notifications:</strong> to tell you when work waits for you or is finished.</li>
   </ul>
-  <p>Photos are picked with the system's photo picker, which needs no permission, and the app never saves to your photo library. You can decline any of these permissions; the features that need it then don't work. Without the camera you can pair by pasting the pairing link instead, and without local network access the app can reach your Mac only over the internet.</p>
+  <h3>Android</h3>
+  <ul>
+    <li><strong>Camera:</strong> to scan the pairing QR code, and to take photos to send with an instruction.</li>
+    <li><strong>Microphone:</strong> to write instructions by voice. Speech is recognized on the device.</li>
+    <li><strong>Notifications:</strong> to tell you when work waits for you or is finished.</li>
+  </ul>
+  <p>Android itself handles fingerprints and faces; the app only learns whether it succeeded.</p>
+  <h3>On all of them</h3>
+  <p>Photos are picked with the system's photo picker, which needs no permission, and the app never saves to your photo library. You can decline any of these permissions; the features that need it then don't work. Without the camera you can pair by pasting the pairing link instead, and without local network access on an iPhone or iPad the app can reach your Mac only over the internet.</p>
   <h3>Mac</h3>
   <ul>
-    <li><strong>Local network</strong>, and incoming connections if the firewall is on: so your iPhone can find and connect to the Mac on the same network.</li>
+    <li><strong>Local network</strong>, and incoming connections if the firewall is on: so your devices can find and connect to the Mac on the same network.</li>
     <li><strong>Open at login:</strong> if you allow it, so the daemon is running when you need it.</li>
     <li><strong>Keychain:</strong> to keep the Mac's own keys in your login keychain.</li>
-    <li><strong>Notifications:</strong> to say on the Mac that a conversation that was open in a terminal continues on your iPhone. The Mac shows them itself; they go through no server.</li>
+    <li><strong>Notifications:</strong> to say on the Mac that a conversation that was open in a terminal continues on a device. The Mac shows them itself; they go through no server.</li>
   </ul>
 
   <h2 id="control">Your choices and deleting data</h2>
   <h3>Choices</h3>
   <ul>
     <li>What is said in a conversation at the Mac isn't sent to your devices until you start or resume it from one of them. You can end a session at any time, and its conversation then stays on the Mac.</li>
-    <li>A Mac can be set to the local network only, in Denrei's configuration file. It then never connects to the gateway. Devices reach it on the same network, or from away through another of your Macs on that network that you made a hub: the hub passes the connection on without being able to read it, and so sees when it runs, how much it carries, and the local-only Mac's address.</li>
+    <li>A Mac can be set to the local network only, in Denrei's configuration file. It then never connects to the gateway. Devices reach it on the same network, or from away through another of your Macs on that network that you made a hub: the hub passes the connection on without being able to read it, and so sees when it runs, how much it carries, and the local-only Mac's address. The hub also passes on its notifications, without being able to read them.</li>
   </ul>
   <h3>Removing a device's access</h3>
   <ul>
-    <li><strong>Forget</strong> in the app removes a Mac from the iPhone and asks the Mac to remove the device too: at once when they are connected, or else through the gateway, or when the app finds the Mac on the local network. If the Mac never hears of it, remove the device on the Mac.</li>
+    <li><strong>Forget</strong> in the app removes a Mac from the device and asks the Mac to remove the device too: at once when they are connected, or else through the gateway, or when the app finds the Mac on the local network. If the Mac never hears of it, remove the device on the Mac.</li>
     <li>On the Mac, the Paired Devices window (or <code>denrei devices revoke &lt;device&gt;</code>) removes a device. It is disconnected at once, and the Mac keeps a record of it so it can't connect again without pairing again.</li>
   </ul>
   <h3>Deleting data</h3>
   <ul>
     <li><strong>On the Mac</strong>, records of closed sessions are deleted after the retention periods above. To delete everything, quit Denrei for Mac and delete its folders: <code>~/Library/Application Support/denrei</code> (the database and images), <code>~/.config/denrei</code> (the configuration) and <code>~/Library/Logs/denrei</code> (the logs), and the keychain items <code>denrei host_sign</code> and <code>denrei host_box</code> in your login keychain. If you installed it with Homebrew, <code>brew uninstall --cask --zap denrei</code> deletes the folders, and the app's preferences and caches, but not the keychain items. Copies in your own backups follow your backup settings.</li>
     <li><strong>On the iPhone</strong>, forget each Mac first, and wait until the app no longer says it is removing it (or remove the device on the Mac). Then delete the app, which deletes its files and settings. Whether its Keychain items are removed with it is up to iOS.</li>
-    <li><strong>At the gateway</strong>, the rate-limit counters, derived from device keys and IP addresses, expire on their own within about a minute. There is no account or other record to delete.</li>
+    <li><strong>On an Android device</strong>, forget each Mac first in the same way, then delete the app.</li>
+    <li><strong>At the gateway</strong>, the rate-limit counters, for the keys of devices and Macs, the addresses of notifications and IP addresses, expire on their own within about a minute. There is no account or other record to delete.</li>
   </ul>
   <p>We hold no copy of your data. The agents' own history on your Mac belongs to Claude Code and Codex, and isn't affected by any of this.</p>
 
