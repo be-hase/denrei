@@ -50,6 +50,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0040_tasks.sql"),
     include_str!("../migrations/0041_unread_conversations.sql"),
     include_str!("../migrations/0042_open_modes.sql"),
+    include_str!("../migrations/0043_notify.sql"),
 ];
 
 /// The last diffs of a session's tools; its terms are those of the index `events_diffs`.
@@ -179,7 +180,7 @@ pub struct PromptRec {
     pub sent_at: i64,
     pub received_at: i64,
     pub state: PromptRowState,
-    /// Who sent it: a paired device's id, or `local:<name>` (in memory only, not stored).
+    /// Who sent it: a paired device's id, or `local:<name>`.
     pub owner: String,
     /// The slash command it runs (`prompt.send` with `command`); `text` is what it delivers.
     pub command: Option<denrei_proto::PromptCommand>,
@@ -613,8 +614,8 @@ impl Store {
                 }
                 StoreOp::Prompt(p) => {
                     tx.execute(
-                        "INSERT INTO prompts (command_id, session_id, device_id, text, attachments, sent_at, received_at, state, command)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                        "INSERT INTO prompts (command_id, session_id, device_id, text, attachments, sent_at, received_at, state, command, owner)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                          ON CONFLICT (command_id) DO UPDATE SET state = excluded.state",
                         params![
                             p.command_id,
@@ -627,7 +628,8 @@ impl Store {
                             p.state.as_str(),
                             p.command
                                 .as_ref()
-                                .and_then(|c| serde_json::to_string(c).ok())
+                                .and_then(|c| serde_json::to_string(c).ok()),
+                            p.owner,
                         ],
                     )?;
                 }
@@ -642,6 +644,10 @@ impl Store {
                     )?;
                     tx.execute(
                         "DELETE FROM outdated_devices WHERE device_id = ?1",
+                        [&device.id],
+                    )?;
+                    tx.execute(
+                        "DELETE FROM notify_settings WHERE device_id = ?1",
                         [&device.id],
                     )?;
                 }
@@ -920,7 +926,8 @@ impl Store {
 
     pub fn queued_prompts(&self) -> rusqlite::Result<Vec<PromptRec>> {
         let mut stmt = self.conn.prepare(
-            "SELECT command_id, session_id, device_id, text, attachments, sent_at, received_at, command
+            "SELECT command_id, session_id, device_id, text, attachments, sent_at, received_at, command,
+                    owner
              FROM prompts WHERE state = 'queued' ORDER BY rowid",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -935,7 +942,7 @@ impl Store {
                 sent_at: r.get(5)?,
                 received_at: r.get(6)?,
                 state: PromptRowState::Queued,
-                owner: String::new(),
+                owner: r.get::<_, Option<String>>(8)?.unwrap_or_default(),
                 command: command.and_then(|c| serde_json::from_str(&c).ok()),
             })
         })?;
@@ -1142,6 +1149,49 @@ impl Store {
     pub fn drop_outdated(&mut self, device_id: &str) -> rusqlite::Result<()> {
         self.conn.execute(
             "DELETE FROM outdated_devices WHERE device_id = ?1",
+            [device_id],
+        )?;
+        Ok(())
+    }
+
+    /// Who sent instruction `command_id`.
+    pub fn prompt_owner(&self, command_id: &str) -> rusqlite::Result<Option<String>> {
+        self.conn
+            .query_row(
+                "SELECT owner FROM prompts WHERE command_id = ?1",
+                [command_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map(Option::flatten)
+    }
+
+    /// What each device said of its notifications: id, enrollment and settings (JSON).
+    pub fn notify_settings(&self) -> rusqlite::Result<Vec<(String, i64, String)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT device_id, enrollment, settings FROM notify_settings")?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        rows.collect()
+    }
+
+    pub fn put_notify_settings(
+        &mut self,
+        device_id: &str,
+        enrollment: i64,
+        settings: &str,
+    ) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "INSERT INTO notify_settings (device_id, enrollment, settings) VALUES (?1, ?2, ?3)
+             ON CONFLICT(device_id) DO UPDATE SET enrollment = ?2, settings = ?3",
+            params![device_id, enrollment, settings],
+        )?;
+        Ok(())
+    }
+
+    pub fn drop_notify_settings(&mut self, device_id: &str) -> rusqlite::Result<()> {
+        self.conn.execute(
+            "DELETE FROM notify_settings WHERE device_id = ?1",
             [device_id],
         )?;
         Ok(())

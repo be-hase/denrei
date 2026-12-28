@@ -1,6 +1,6 @@
 # ADR-0015: A local network only mode for a Mac
 
-- Status: Accepted, amended by [ADR-0017](0017-signaling-through-a-relay.md) (with no pushes, the mode keeps the Mac off the relay instead of off the push binding) and [ADR-0018](0018-reaching-a-mac-through-another-mac.md) (another Mac on the network may relay the channel, when its owner turns that on)
+- Status: Accepted, amended by [ADR-0017](0017-signaling-through-a-relay.md) (with no pushes, the mode keeps the Mac off the relay instead of off the push binding), [ADR-0018](0018-reaching-a-mac-through-another-mac.md) (another Mac on the network may relay the channel, when its owner turns that on) and [ADR-0034](0034-notifications-when-work-waits-for-the-user.md) (a hub may send the Mac's notifications)
 - Date: 2026-12-20
 
 ## Context

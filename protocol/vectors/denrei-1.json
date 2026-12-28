@@ -819,6 +819,39 @@
       "t": "event",
       "text": "Claude Code couldn't restart with the new settings (exit status 1). The session was stopped and rc is off; continue it at the Mac with claude attach b3372839."
     },
+    "notify_set": {
+      "address": {
+        "body": "eyJ2IjoxfQ",
+        "sig": "c2ln"
+      },
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "hubs": [
+        {
+          "addrs": [
+            "192.168.1.20:63335"
+          ],
+          "box": "BEJveA",
+          "host": "BEh1Yg"
+        }
+      ],
+      "id": "7",
+      "key": "BEtleQ",
+      "on": [
+        "answer",
+        "done"
+      ],
+      "op": "notify.set",
+      "sent_at": 1765700000123,
+      "t": "cmd"
+    },
+    "notify_set_off": {
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "id": "7",
+      "on": [],
+      "op": "notify.set",
+      "sent_at": 1765700000123,
+      "t": "cmd"
+    },
     "prompt_cancel": {
       "command_id": "0193b2c4-0000-7000-8000-000000000001",
       "id": "7",
@@ -1511,7 +1544,9 @@
     "welcome_revisions": {
       "clock": 1765700000456,
       "host": {
+        "hub_notify": true,
         "name": "my-mac",
+        "notify": true,
         "prompt_cancel": true,
         "side_chat": true,
         "version": "0.1.0"

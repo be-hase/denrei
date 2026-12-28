@@ -1584,6 +1584,7 @@ mod fuzz;
 mod launch_settings;
 mod launching;
 mod mac;
+mod notify;
 mod overtaken;
 mod owned;
 mod resuming;

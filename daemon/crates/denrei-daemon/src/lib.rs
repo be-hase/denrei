@@ -19,6 +19,7 @@ pub mod keys;
 pub mod launch;
 pub mod link;
 pub mod local;
+pub mod notify;
 pub mod owned;
 pub mod pairing;
 pub mod paths;
@@ -183,6 +184,55 @@ pub async fn run(
             .unwrap_or_else(|e| e.into_inner())
             .set_relay_keys(k.clone());
     }
+    // Notifications go to the gateway, or, from a Mac set to the local network only, through
+    // the hubs its devices name.
+    let to_gateway = relay.as_ref().and(gateway.as_deref()).and_then(|url| {
+        notify::gateway(url)
+            .inspect_err(|e| tracing::error!(error = %format!("{e:#}"), "no notifications"))
+            .ok()
+    });
+    let way = match &to_gateway {
+        Some(g) => Some(notify::Way::Gateway(g.clone())),
+        None => (!transport.internet).then(notify::Way::hubs),
+    };
+    let notifying = match (&keys, way) {
+        (Some(k), Some(way)) => {
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            let set = engine
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .set_notices(tx, &k.public());
+            match set {
+                Ok(()) => {
+                    let (engine, keys) = (engine.clone(), k.clone());
+                    let sender = notify::Sender { engine, keys, way };
+                    Some(tokio::spawn(sender.run(rx)))
+                }
+                Err(e) => {
+                    tracing::error!(error = %format!("{e:#}"), "no notifications");
+                    None
+                }
+            }
+        }
+        _ => None,
+    };
+    if notifying.is_none() {
+        engine
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .no_notices();
+    }
+    // A hub passes on those of other Macs too.
+    let desk = match (&keys, to_gateway) {
+        (Some(k), Some(g)) if transport.relays_for_others() => {
+            engine
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .set_hub_notify(true);
+            Some(Arc::new(notify::HubDesk::new(engine.clone(), k.clone(), g)))
+        }
+        _ => None,
+    };
     let channels = channels::Channels::default();
     let ctx = keys.as_ref().map(|k| {
         Arc::new(link::LinkCtx {
@@ -190,6 +240,7 @@ pub async fn run(
             keys: k.clone(),
             pairing: pairing.clone(),
             channels: channels.clone(),
+            desk: desk.clone(),
         })
     });
     // Offers come through the relay: without it there is no internet path.
@@ -291,6 +342,9 @@ pub async fn run(
         .stop_owned_driver();
     let _ = tokio::join!(owned_task, sides);
     launcher.abort();
+    if let Some(n) = &notifying {
+        n.abort();
+    }
     if let Some(r) = &relay_task {
         r.abort();
     }

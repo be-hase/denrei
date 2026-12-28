@@ -2567,3 +2567,68 @@ async fn default_chosen_while_it_starts_in_another_mode_takes_it_out_of_that() {
         rig.driver.abort();
     }
 }
+
+#[tokio::test]
+async fn how_a_turn_ends_says_why_the_user_is_needed() {
+    use denrei_proto::notify::Reason;
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let mut told = crate::notify::tests::listen(&rig.engine);
+    rig.launch("go");
+    let mut p = rig.proc().await;
+    p.read().await.unwrap();
+    p.write(init(&rig.repo)).await;
+    p.write(result("done")).await;
+    assert_eq!(crate::notify::tests::next(&mut told).await, Reason::Done);
+
+    // The agent asked something: the next instruction answers it.
+    assert!(rig.send("plan it").ok);
+    p.read().await.unwrap();
+    p.write(init(&rig.repo)).await;
+    let input = json!({"questions": [{"question": "Which one?", "header": "Pick",
+        "options": [{"label": "A"}, {"label": "B"}], "multiSelect": false}]});
+    p.write(
+        json!({"type": "control_request", "request_id": "q1", "request": {
+        "subtype": "can_use_tool", "tool_name": "AskUserQuestion", "input": input,
+        "tool_use_id": "toolu_q"}}),
+    )
+    .await;
+    p.read().await.unwrap();
+    p.write(result("Pick one.")).await;
+    assert_eq!(
+        crate::notify::tests::next(&mut told).await,
+        Reason::Question
+    );
+
+    // A limit, or the network.
+    assert!(rig.send("A").ok);
+    p.read().await.unwrap();
+    p.write(init(&rig.repo)).await;
+    let mut failed = result("You've hit your limit");
+    failed["is_error"] = json!(true);
+    p.write(failed).await;
+    assert_eq!(crate::notify::tests::next(&mut told).await, Reason::Failed);
+
+    // The process goes, mid-turn.
+    assert!(rig.send("go on").ok);
+    p.read().await.unwrap();
+    p.write(init(&rig.repo)).await;
+    p.exit(Some(Text::plain("killed")));
+    assert_eq!(crate::notify::tests::next(&mut told).await, Reason::Failed);
+    assert!(told.try_recv().is_err());
+    rig.driver.abort();
+}
+
+#[tokio::test]
+async fn a_process_that_doesnt_start_leaves_its_instruction_undelivered() {
+    use denrei_proto::notify::Reason;
+    let rig = Rig::new(Duration::from_secs(600));
+    let mut told = crate::notify::tests::listen(&rig.engine);
+    *rig.spawner.fail.lock().unwrap() = Some(Text::command_not_found("claude"));
+    rig.launch("go");
+    assert_eq!(
+        crate::notify::tests::next(&mut told).await,
+        Reason::Undelivered
+    );
+    assert!(told.try_recv().is_err());
+    rig.driver.abort();
+}

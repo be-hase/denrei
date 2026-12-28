@@ -1,6 +1,6 @@
 # ADR-0011: Official builds and a push gateway that carries no content
 
-- Status: Accepted, amended by [ADR-0017](0017-signaling-through-a-relay.md) (the gateway relays sealed requests and sends no pushes)
+- Status: Accepted, amended by [ADR-0017](0017-signaling-through-a-relay.md) (the gateway relays sealed requests and sends no pushes) and [ADR-0034](0034-notifications-when-work-waits-for-the-user.md) (it sends notifications to devices)
 - Date: 2026-12-15
 - Supersedes: [ADR-0004](0004-relay-first-transport.md) (who runs which service)
 - Amends: [ADR-0002](0002-native-ios-app.md) (who needs a developer account)

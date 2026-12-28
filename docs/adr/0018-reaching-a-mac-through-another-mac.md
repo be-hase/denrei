@@ -1,6 +1,6 @@
 # ADR-0018: Reaching a local-only Mac through another Mac on its network
 
-- Status: Accepted
+- Status: Accepted, amended by [ADR-0034](0034-notifications-when-work-waits-for-the-user.md) (a hub also passes on notifications)
 - Date: 2026-12-21
 - Amends: [ADR-0009](0009-direct-connections-only.md) (a channel may pass through the user's own Mac, which relays its frames unread) and [ADR-0015](0015-local-network-only.md) (relaying through another Mac, set aside there, becomes a setting of that other Mac)
 

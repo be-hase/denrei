@@ -317,6 +317,11 @@ pub struct Session {
     mac_calls: Vec<(String, String, String)>,
     /// The pages and images its tools were called with (in memory).
     recent_files: crate::files::Recent,
+    /// The turn is one the agent began by itself, for its background work (in memory).
+    own_turn: bool,
+    /// The agent was told in this turn that the next instruction answers its question (in
+    /// memory).
+    asked: bool,
 }
 
 /// Text held back at the end of a transcript (`Session::tail_hold`).
@@ -345,6 +350,8 @@ impl Session {
             approvals: Vec::new(),
             last_final: None,
             recent_files: Default::default(),
+            own_turn: false,
+            asked: false,
             sent_summary: None,
             allowing: Vec::new(),
             pc_turn_seq,
@@ -487,6 +494,10 @@ pub struct Engine {
     relay_keys: Option<std::sync::Arc<crate::keys::HostKeys>>,
     /// The Mac is a hub, with its internet path running: its `welcome` says so.
     hub: bool,
+    /// It passes on notifications of other Macs too.
+    hub_notify: bool,
+    /// What devices are to be told of (`engine/notify.rs`).
+    notices: notify::Notices,
     /// The local path's port, while it listens: `welcome` lists the Mac's addresses with it.
     local_port: Option<u16>,
     /// Bumped when a turn whose transcript is read between hooks starts while none was
@@ -812,6 +823,8 @@ impl Engine {
             channel_next: 0,
             relay_keys: None,
             hub: false,
+            hub_notify: false,
+            notices: notify::Notices::default(),
             local_port: None,
             store_failed: false,
             stopped: false,
@@ -962,7 +975,16 @@ impl Engine {
                 );
             }
         }
-        for p in self.store.queued_prompts()? {
+        let queued = self.store.queued_prompts()?;
+        for sid in &ids {
+            let its: Vec<PromptRec> = queued
+                .iter()
+                .filter(|p| p.session_id == *sid)
+                .cloned()
+                .collect();
+            self.note_undelivered(sid, &its);
+        }
+        for p in queued {
             self.ops.push(StoreOp::Prompt(PromptRec {
                 state: PromptRowState::Discarded,
                 ..p.clone()
@@ -1230,6 +1252,7 @@ impl Engine {
             self.launch_actions.clear();
             self.owned_actions.clear();
             self.side.drop_actions();
+            self.notices.drop_new();
             return;
         }
         // However a session ended: its side chats end with it.
@@ -1277,6 +1300,7 @@ impl Engine {
             self.launch_actions.clear();
             self.owned_actions.clear();
             self.side.drop_actions();
+            self.notices.drop_new();
             return;
         }
         for ev in self.pending_events.drain(..) {
@@ -1290,6 +1314,7 @@ impl Engine {
         self.send_launch_actions();
         self.send_owned_actions();
         self.send_side_actions();
+        self.notices.send();
         for (tx, outcome) in self.outbox.drain(..) {
             let _ = tx.send(outcome);
         }
@@ -1303,6 +1328,8 @@ impl Engine {
         if let Some(origin) = new_turn {
             s.rec.turn_gen += 1;
             s.rec.turn_origin = Some(origin);
+            s.own_turn = false;
+            s.asked = false;
             // A new turn: its transcript is read between hooks again.
             s.tail_gone = false;
             s.tail_hold = None;
@@ -1352,6 +1379,7 @@ impl Engine {
             return;
         }
         self.dirty.insert(sid.to_owned());
+        self.note_undelivered(sid, &dropped);
         for p in dropped {
             self.ops.push(StoreOp::Prompt(PromptRec {
                 state: PromptRowState::Discarded,
@@ -1452,9 +1480,10 @@ impl Engine {
         }
     }
 
-    fn discard_queue(&mut self, sid: &str, reason: Text) {
+    /// Discards what is queued in the session, and returns it.
+    fn discard_queue(&mut self, sid: &str, reason: Text) -> Vec<PromptRec> {
         let Some(s) = self.sessions.get_mut(sid) else {
-            return;
+            return Vec::new();
         };
         let dropped: Vec<PromptRec> = s.queue.drain(..).collect();
         s.bound.clear();
@@ -1462,10 +1491,10 @@ impl Engine {
             w.delivering = None;
         }
         if dropped.is_empty() {
-            return;
+            return dropped;
         }
         self.dirty.insert(sid.to_owned());
-        for p in dropped {
+        for p in &dropped {
             self.ops.push(StoreOp::Prompt(PromptRec {
                 state: PromptRowState::Discarded,
                 ..p.clone()
@@ -1473,13 +1502,14 @@ impl Engine {
             self.emit(
                 sid,
                 EventBody::prompt_state(
-                    p.command_id,
+                    p.command_id.clone(),
                     PromptState::Discarded,
                     Some(reason.clone()),
                     None,
                 ),
             );
         }
+        dropped
     }
 
     /// Closes every approval of the session, expired: its driver denies them, since a
@@ -1567,15 +1597,17 @@ impl Engine {
         {
             a.digest = digest;
         }
+        self.note_approval(sid, n);
         self.refresh_turn(sid);
     }
 
-    fn rc_off(&mut self, sid: &str, by: Origin, reason: Text) {
+    /// Sets the session rc off. Returns the instructions that were queued, discarded now.
+    fn rc_off(&mut self, sid: &str, by: Origin, reason: Text) -> Vec<PromptRec> {
         let Some(s) = self.sessions.get_mut(sid) else {
-            return;
+            return Vec::new();
         };
         if !s.rec.rc {
-            return;
+            return Vec::new();
         }
         s.rec.rc = false;
         // How long it stays listed counts from its end (`maintenance`), however long it was
@@ -1588,7 +1620,7 @@ impl Engine {
         self.dirty.insert(sid.to_owned());
         // Its process goes, and so does its launch.
         self.owned_rc_off(sid, &reason);
-        self.discard_queue(sid, Text::rc_turned_off(&reason));
+        let dropped = self.discard_queue(sid, Text::rc_turned_off(&reason));
         self.release_waiter(sid);
         self.close_approvals(sid);
         self.emit(sid, EventBody::disconnected(by, reason));
@@ -1598,6 +1630,7 @@ impl Engine {
         {
             self.set_turn(sid, TurnState::Idle, None);
         }
+        dropped
     }
 
     /// Mirrors assistant text written to the transcript since the last read.
@@ -2281,7 +2314,8 @@ impl Engine {
             sid,
             EventBody::notice(NoticeLevel::Warn, "session.unsafe_mode", text, None),
         );
-        self.rc_off(sid, Origin::Pc, Text::unsafe_mode());
+        let dropped = self.rc_off(sid, Origin::Pc, Text::unsafe_mode());
+        self.note_undelivered(sid, &dropped);
         true
     }
 
@@ -2548,7 +2582,8 @@ impl Engine {
         // Launched again: the previous turn is over, and so is the previous epoch's queue.
         self.report_unknown_delivery(sid);
         self.release_waiter(sid);
-        self.discard_queue(sid, Text::reconnected());
+        let dropped = self.discard_queue(sid, Text::reconnected());
+        self.note_undelivered(sid, &dropped);
         self.close_approvals(sid);
         let s = self.sessions.get_mut(sid).expect("inserted");
         s.rec.status = SessionStatus::Active;
@@ -2952,6 +2987,9 @@ impl Engine {
             );
         }
         self.set_turn(sid, TurnState::Idle, None);
+        if !was_stopping {
+            self.note_turn_end(sid, TurnEnd::of(input));
+        }
 
         // A process that goes now (a release asked for, or the conversation opened at the Mac
         // meanwhile) waits for nothing.
@@ -2997,6 +3035,7 @@ impl Engine {
             let p = s.queue.pop_front().expect("checked");
             s.bound.remove(&p.command_id);
             self.dirty.insert(sid.to_owned());
+            self.note_undelivered(sid, std::slice::from_ref(&p));
             self.ops.push(StoreOp::Prompt(PromptRec {
                 state: PromptRowState::Discarded,
                 ..p.clone()
@@ -3369,6 +3408,9 @@ impl Engine {
         };
         let origin = s.rec.turn_origin.unwrap_or(Origin::Pc);
         self.set_turn(sid, TurnState::Running, Some(origin));
+        if let Some(s) = self.sessions.get_mut(sid) {
+            s.own_turn = true;
+        }
         // `set_turn` does this for a PC turn.
         if origin != Origin::Pc
             && let Some(s) = self.sessions.get_mut(sid)
@@ -3809,7 +3851,8 @@ impl Engine {
             | CommandOp::AttachDiscard { .. }
             | CommandOp::AttachGet { .. }
             | CommandOp::FileGet { .. }
-            | CommandOp::VocabGet { .. } => CommandResult::err(
+            | CommandOp::VocabGet { .. }
+            | CommandOp::NotifySet { .. } => CommandResult::err(
                 id,
                 "not_allowed",
                 Text::plain("this command is for channels only"),
@@ -4350,6 +4393,8 @@ impl Engine {
                     .unwrap_or_default(),
                 side_chat: Some(true),
                 prompt_cancel: Some(true),
+                notify: self.notices.takes().then_some(true),
+                hub_notify: self.hub_notify.then_some(true),
             },
             clock: now_ms(),
             sessions,
@@ -4437,6 +4482,11 @@ impl Engine {
     /// The internet path runs and the Mac is a hub (docs/spec/04-transport.md#through-a-hub).
     pub fn set_hub(&mut self, on: bool) {
         self.hub = on;
+    }
+
+    /// The Mac, a hub, passes on notifications of other Macs.
+    pub fn set_hub_notify(&mut self, on: bool) {
+        self.hub_notify = on;
     }
 
     /// The local path listens on `port`.
@@ -4641,6 +4691,9 @@ pub use launches::Reporter;
 pub use owned::set_next_conversation;
 pub use owned::{Held, Watched};
 pub use owned_codex::{CodexStart, Copied, CopiedTurn};
+mod notify;
+use notify::TurnEnd;
+pub use notify::{Notice, Target, To};
 mod side;
 mod slash;
 mod tasks;

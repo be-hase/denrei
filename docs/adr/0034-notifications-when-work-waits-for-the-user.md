@@ -1,6 +1,6 @@
 # ADR-0034: Notifications when work waits for the user
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-28
 - Amends: [ADR-0011](0011-official-builds-and-push-gateway.md) and [ADR-0017](0017-signaling-through-a-relay.md) (the gateway sends one kind of push again, to devices only), [ADR-0015](0015-local-network-only.md) (a Mac set to the local network only can have a hub send its notifications) and [ADR-0018](0018-reaching-a-mac-through-another-mac.md) (what a hub does)
 
@@ -22,9 +22,9 @@ ADR-0017 removed pushes for two reasons. Pushes to the Mac app were slow, which 
 | | `undelivered` | An instruction the Mac had taken from this device was discarded, and not by the user |
 | Finished | `done` | The turn ended, and no instruction waits in the queue |
 
-- Only sessions the daemon runs, and only for a turn that is known to have been started by a device. A turn that the Mac or the agent itself began, or that became the Mac's, tells nothing. A kind goes to every paired device that has its group on.
+- Only sessions the daemon runs, and only for a turn known to be a device's: one its instruction started, or one the agent began by itself after such a turn, for its background work. In the latter, an approval, a question or a failure leaves the work standing still as well, so it is told. Its normal end isn't: the turn before was told as done. A turn that began at the Mac, or became the Mac's, tells nothing. A kind goes to every paired device that has its group on.
 - `question`, `failed` and `done` come from what the engine records of the turn: that it told the agent to have a question answered by the next instruction, and how the turn ended. A normal end with such a question is `question`. An end by an error is `failed`, and so is the unexpected end of the process that ran the turn, but only while that turn has no result yet. An end the user asked for, or one whose outcome isn't known, tells nothing.
-- `undelivered` goes by the instruction, whoever started a turn: one the Mac took and then discarded because a turn at the Mac began, the session ended or the daemon restarted. It goes to the device that sent it. A stop, a cancel, a revoked device and an outcome that isn't known tell nothing.
+- `undelivered` goes by the instruction, whoever started a turn: one the Mac took and then discarded without the user's doing, because a turn at the Mac began, another program has the conversation, the agent didn't start or refused it, or the daemon restarted. It goes to the device that sent it, once for all that were discarded together. A stop, a cancel, a revoked device and an outcome that isn't known tell nothing.
 - Each is tied to its turn, approval or instruction. The daemon waits 3 s after the event and then sends only what still holds, and it looks again before every further try. A new turn ends what waited for the earlier one, but not an `undelivered`.
 - The device decides what to hold back while it is used: an app in the foreground shows no notification for the session on its screen. The daemon can't know that: an open channel doesn't say it.
 - Not told: what goes on by itself (a turn's start, tools, background tasks, whose end the agent takes up in a turn), and connections.

@@ -34,6 +34,7 @@ impl Engine {
         self.set_turn(sid, TurnState::AwaitingApproval, Some(origin));
         if let Some(s) = self.sessions.get_mut(sid) {
             s.aside = true;
+            s.own_turn = true;
         }
         self.carry_aside(sid);
     }

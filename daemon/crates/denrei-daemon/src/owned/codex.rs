@@ -3429,6 +3429,7 @@ impl Thread {
     /// The daemon's answer to question `id` in a turn of its own: the user answers with
     /// the next message.
     fn decline_question(&mut self, id: Value) {
+        self.e().owned_asked(&self.sid);
         self.send(json!({"jsonrpc": "2.0", "id": id, "error": {
             "code": -32000,
             "message": "The user isn't at this terminal: Denrei showed them the questions, and their next message answers them.",
@@ -4066,6 +4067,12 @@ impl Thread {
             turn.and_then(|t| t.get("status")).and_then(Value::as_str) == Some("interrupted");
         if let Some(text) = t.last_text.as_ref().filter(|_| !interrupted) {
             input["last_assistant_message"] = json!(text);
+        }
+        match turn.and_then(|t| t.get("status")).and_then(Value::as_str) {
+            Some("completed") => {}
+            Some("failed") => input["denrei_end"] = json!("failed"),
+            // Interrupted, or its end came while the daemon wasn't connected.
+            _ => input["denrei_end"] = json!("unknown"),
         }
         // As last read; read again below.
         input["background_tasks"] = self.tasks.shown.clone();

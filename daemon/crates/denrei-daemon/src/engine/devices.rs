@@ -490,6 +490,7 @@ impl Engine {
         self.discard_queued_from(&d.id, Text::sender_revoked());
         self.cancel_launches_of(&d.id, Text::sender_revoked());
         self.withdraw_take_overs_of(&d.id);
+        // What it said of its notifications goes with the revocation too (`StoreOp`).
         self.ops.push(StoreOp::RevokeDevice {
             device: Box::new(d.clone()),
             meta: vec![

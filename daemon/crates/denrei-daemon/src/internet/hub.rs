@@ -52,13 +52,13 @@ pub fn routed(target: IpAddr, local: IpAddr, nets: &[Net]) -> bool {
 
 /// What decides whether an address may be forwarded to: [`forwardable`] with this Mac's
 /// interfaces, or a stand-in in tests.
-pub(super) type Check = Arc<dyn Fn(SocketAddr) -> bool + Send + Sync>;
+pub type Check = Arc<dyn Fn(SocketAddr) -> bool + Send + Sync>;
 
 /// A TCP connection to `addr`, made within [`CONNECT_WITHIN`] out of the interface whose
 /// prefix takes it in (the longest such prefix), with the interfaces as they are now, and
 /// to it directly, past every route. The address is checked again first: the interfaces
 /// may have changed since the offer.
-async fn connect(addr: SocketAddr, check: &Check) -> anyhow::Result<TcpStream> {
+pub(crate) async fn connect(addr: SocketAddr, check: &Check) -> anyhow::Result<TcpStream> {
     let addr = SocketAddr::new(addr.ip().to_canonical(), addr.port());
     anyhow::ensure!(check(addr), "the address isn't one to forward to");
     let nets = lan::interface_nets();

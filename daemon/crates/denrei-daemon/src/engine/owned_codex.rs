@@ -107,7 +107,8 @@ impl Engine {
                 l.held = Held::Released;
                 l.elsewhere = by;
                 self.launch_changed(lid);
-                self.discard_queue(&sid, Text::codex_open_in_app());
+                let dropped = self.discard_queue(&sid, Text::codex_open_in_app());
+                self.note_undelivered(&sid, &dropped);
                 return;
             }
             self.owned_open(&sid);
@@ -653,6 +654,9 @@ impl Engine {
                 None,
             ),
         );
+        if let Ok(Some(owner)) = self.store.prompt_owner(command_id) {
+            self.note_undelivered_of(sid, &owner);
+        }
         if current {
             self.close_approvals(sid);
             self.set_turn(sid, TurnState::Idle, None);

@@ -15,6 +15,7 @@ use denrei_proto::handshake::{
     verify_pairing_proof,
 };
 use denrei_proto::ids::{Id, b64, encode_id, id_of, parse_pub, unb64};
+use denrei_proto::notify::MSG_NOTIFY;
 use denrei_proto::{ProtoError, ServerMessage, fingerprint};
 use rand_core::OsRng;
 use tokio::sync::{OwnedSemaphorePermit, mpsc, oneshot, watch};
@@ -58,6 +59,8 @@ pub struct LinkCtx {
     pub pairing: Pairing,
     /// Device channels, kept for resumption.
     pub channels: Channels,
+    /// While the Mac is a hub: where other Macs hand in their notifications.
+    pub desk: Option<Arc<crate::notify::HubDesk>>,
 }
 
 fn lock(engine: &SharedEngine) -> std::sync::MutexGuard<'_, crate::engine::Engine> {
@@ -146,6 +149,16 @@ impl PeerTask {
             .await
             .context("no handshake")?
             .context("peer left")?;
+        if m1.first() == Some(&MSG_NOTIFY) && self.expect.is_none() {
+            // Another Mac on this network, with a notification for this hub to pass on.
+            let Some(desk) = &self.ctx.desk else {
+                bail!("a notification, and this Mac isn't a hub");
+            };
+            if let Some(answer) = desk.take(&m1).await {
+                self.send(answer).await?;
+            }
+            return Ok(());
+        }
         if m1.first() == Some(&MSG_R1) {
             match self.resume(&m1, rx).await? {
                 None => return Ok(()),
@@ -1657,6 +1670,7 @@ pub(crate) mod tests {
             keys: fx.keys.clone(),
             pairing: fx.pairing.clone(),
             channels: Channels::default(),
+            desk: None,
         })
     }
 
@@ -1700,6 +1714,27 @@ pub(crate) mod tests {
             .events_until(|m| m["seq"] == last && m["s"] != "")
             .await;
         *seqs.last().unwrap()
+    }
+
+    /// Another Mac's notification comes in the place of a handshake, and only to a hub.
+    #[tokio::test]
+    async fn a_hub_takes_another_macs_notification_and_closes() {
+        let fx = Fixture::new();
+        let mac = Fixture::new();
+        let (hub_ctx, frame) = crate::notify::tests::hub_and_frame(&fx, &mac);
+        let hub_ctx = Arc::new(LinkCtx {
+            desk: Some(hub_ctx),
+            ..Arc::into_inner(ctx(&fx)).unwrap()
+        });
+        let mut conn = Conn::open(&hub_ctx);
+        conn.send(frame.clone()).await;
+        let answer = conn.frame().await.unwrap();
+        assert_eq!(answer[0], denrei_proto::notify::MSG_NOTIFIED);
+        assert_eq!(conn.frame().await, None);
+
+        let mut conn = Conn::open(&ctx(&fx));
+        conn.send(frame).await;
+        assert_eq!(conn.frame().await, None, "not a hub");
     }
 
     /// A device of revisions the daemon doesn't speak gets `refused` in place of `welcome`,

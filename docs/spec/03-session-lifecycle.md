@@ -205,10 +205,10 @@ The daemon tells a device's user when work stands still until they do something 
 | `question` | A turn ends normally, having told the agent to have a question answered by the next instruction | No newer turn began, and nothing waits in the queue | Each device with `answer` on |
 | `failed` | A turn ends by an error, or its process ends while the turn has no result | As for `question` | Each device with `answer` on |
 | `done` | A turn ends normally without such a question | As for `question` | Each device with `done` on |
-| `undelivered` | An instruction the daemon took is discarded because a turn began at the Mac, the session ended or the daemon restarted | Always | The device that sent it, with `answer` on |
+| `undelivered` | An instruction the daemon took is discarded, or refused by the agent, and not by the user: a turn began at the Mac, the conversation is open in another program, the agent's process didn't start, the session ended by itself, the daemon restarted | Always | The device that sent it, with `answer` on, once for all of its instructions discarded together |
 
-- **Whose turns.** `question`, `failed` and `done` are only for a turn that a device's instruction started, and an `approval` only for one in such a turn. A turn that the Mac or the agent itself began, one that went on at the Mac, and one whose origin isn't known tell nothing.
-- **What the user did tells nothing.** A stop, an End, a cancelled instruction and a revoked device don't. Neither does an outcome that isn't known ([Unknown deliveries](#unknown-deliveries)).
+- **Whose turns.** They are for the turns of a device: one that its instruction started, and one that the agent began by itself after such a turn, for its background work or a schedule. The latter tells an `approval`, a `question` and `failed`, since work stands still there too, but not `done`: the turn before was told as done. A turn that began at the Mac or went on there, and one whose origin isn't known, tell nothing.
+- **What the user did tells nothing.** A stop, an End, a session set `rc off`, a cancelled instruction and a revoked device don't. Neither does an outcome that isn't known ([Unknown deliveries](#unknown-deliveries)).
 - **Waiting.** The daemon sends 3 s after the event, and only if it still holds then. It looks again before each further try.
 - **What replaces what.** The notifications of a session's turns share one `replaces`, so a later one takes the place of an earlier one, an approval's included. Those of a session's discarded instructions share another.
 - A restart of the daemon forgets the notifications that wait, but for `undelivered`: the instructions that the restart itself discards.

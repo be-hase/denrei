@@ -298,6 +298,14 @@ pub struct HostInfo {
     /// false.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_cancel: Option<bool>,
+    /// True: the Mac takes notification addresses (`notify.set`). Absent: false, also while it
+    /// has no way to send any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify: Option<bool>,
+    /// True: the Mac, a hub, passes on notifications of other Macs
+    /// (docs/spec/04-transport.md#through-a-hub-to-the-gateway). Absent: false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hub_notify: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1446,6 +1454,32 @@ pub enum CommandOp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<String>,
     },
+    /// Which notifications the device wants from this Mac, and where they go. It replaces what
+    /// the device said before (docs/spec/05-protocol.md#notifyset).
+    #[serde(rename = "notify.set")]
+    NotifySet {
+        /// `answer` and `done`; one the daemon doesn't know is ignored.
+        on: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        address: Option<signed::Signed>,
+        /// The device's notification key, base64url of the SEC1 point.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        hubs: Vec<NotifyHub>,
+    },
+}
+
+/// How a Mac reaches a hub that passes its notifications on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotifyHub {
+    /// The hub's host signing key, as the address names it.
+    pub host: String,
+    /// The hub's box key.
+    #[serde(rename = "box")]
+    pub box_key: String,
+    /// `ip:port` on its local network.
+    pub addrs: Vec<String>,
 }
 
 impl CommandOp {
@@ -1486,6 +1520,7 @@ impl CommandOp {
         "task.stop",
         "schedule.cancel",
         "vocab.get",
+        "notify.set",
     ];
 
     pub fn is_known(op: &str) -> bool {

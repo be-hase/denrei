@@ -949,10 +949,10 @@ fn message_vectors() -> Value {
         Agent, AgentModel, AppInfo, AtMac, BackgroundTask, ClientMessage, Command, CommandOp,
         CommandResult, CommandsList, Conversation, Event, EventBody, FileRef, Fit, Hello, HostInfo,
         LaunchHistory, LaunchInfo, LaunchModels, LaunchRef, LaunchSettings, LaunchState, LogItem,
-        MIN_REVISION, NoticeLevel, Origin, PromptCommand, PromptState, REVISION, Refused, Resume,
-        ServerMessage, SessionStatus, SessionSummary, SidePartial, SideState, SlashCommand,
-        Subagent, Surface, TakeOver, TaskInfo, TaskLog, TaskOutput, TasksList, Text, TurnState,
-        Want, Welcome,
+        MIN_REVISION, NoticeLevel, NotifyHub, Origin, PromptCommand, PromptState, REVISION,
+        Refused, Resume, ServerMessage, SessionStatus, SessionSummary, SidePartial, SideState,
+        SlashCommand, Subagent, Surface, TakeOver, TaskInfo, TaskLog, TaskOutput, TasksList, Text,
+        TurnState, Want, Welcome,
     };
     let cmd = |op: CommandOp| {
         serde_json::to_value(ClientMessage::Cmd(Command {
@@ -1055,6 +1055,8 @@ fn message_vectors() -> Value {
                 addrs: Vec::new(),
                 side_chat: Some(true),
                 prompt_cancel: Some(true),
+                notify: Some(true),
+                hub_notify: Some(true),
             },
             clock: 1_765_700_000_456,
             sessions: vec![],
@@ -1077,6 +1079,8 @@ fn message_vectors() -> Value {
                 addrs: Vec::new(),
                 side_chat: None,
                 prompt_cancel: None,
+                notify: None,
+                hub_notify: None,
             },
             clock: 1_765_700_000_456,
             sessions: vec![],
@@ -1698,11 +1702,30 @@ fn message_vectors() -> Value {
                 args: "Carol".into(),
             }),
         }),
-        // A Codex skill: its text, for a daemon that ignores `command`, is `$name args`.
         "prompt_cancel": cmd(CommandOp::PromptCancel {
             s: "codex:019b2c4d-0000-7000-8000-000000000002".into(),
             prompt: "0193b2c4-0000-7000-8000-000000000005".into(),
         }),
+        "notify_set": cmd(CommandOp::NotifySet {
+            on: vec!["answer".into(), "done".into()],
+            address: Some(denrei_proto::signed::Signed {
+                body: "eyJ2IjoxfQ".into(),
+                sig: "c2ln".into(),
+            }),
+            key: Some("BEtleQ".into()),
+            hubs: vec![NotifyHub {
+                host: "BEh1Yg".into(),
+                box_key: "BEJveA".into(),
+                addrs: vec!["192.168.1.20:63335".into()],
+            }],
+        }),
+        "notify_set_off": cmd(CommandOp::NotifySet {
+            on: vec![],
+            address: None,
+            key: None,
+            hubs: vec![],
+        }),
+        // A Codex skill: its text, for a daemon that ignores `command`, is `$name args`.
         "prompt_send_command_codex": cmd(CommandOp::PromptSend {
             s: "codex:019b2c4d-0000-7000-8000-000000000002".into(),
             text: PromptCommand {

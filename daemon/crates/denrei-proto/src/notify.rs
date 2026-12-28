@@ -129,6 +129,7 @@ pub fn open_address(address: &Signed) -> Result<AddressBody, ProtoError> {
         return Err(ProtoError::Malformed("notification address"));
     }
     parse_pub(&unb64(&body.host)?)?;
+    unb64(&body.token)?;
     Ok(body)
 }
 
@@ -149,7 +150,7 @@ pub struct RequestBody {
     pub t: u64,
     /// SHA-256 of the address's `body`, base64url.
     pub address: String,
-    /// Names what this notification replaces on the device ([`replace_id`]).
+    /// Names what this notification replaces on the device.
     pub replaces: String,
     /// What it says, sealed to the device ([`seal_content`]), base64url.
     pub message: String,
@@ -314,6 +315,9 @@ pub enum Outcome {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HubReply {
     pub outcome: Outcome,
+    /// With `later`: how many seconds the gateway asks to wait.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after: Option<u64>,
 }
 
 type Kem = DhP256HkdfSha256;
@@ -596,6 +600,7 @@ mod tests {
         assert_eq!(read, body);
         let gone = HubReply {
             outcome: Outcome::Gone,
+            retry_after: None,
         };
         let answer = theirs.seal(&gone, &mut OsRng).unwrap();
         // The same frame again: the same key, and another nonce.

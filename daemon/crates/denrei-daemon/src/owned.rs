@@ -2680,6 +2680,9 @@ impl Driver {
         if let Some(text) = msg.get("result").and_then(Value::as_str) {
             input["last_assistant_message"] = json!(text);
         }
+        if msg.get("is_error").and_then(Value::as_bool) == Some(true) {
+            input["denrei_end"] = json!("failed");
+        }
         input["background_tasks"] = self.in_background();
         let reply = self.hook("Stop", input).await;
         if !self.busy() {
@@ -2902,7 +2905,11 @@ impl Driver {
             }
             text.push('\n');
         }
-        lock(&self.engine).owned_text(&self.sid, text.trim_end());
+        {
+            let mut e = lock(&self.engine);
+            e.owned_text(&self.sid, text.trim_end());
+            e.owned_asked(&self.sid);
+        }
         let mut updated = input.clone();
         if let Some(m) = updated.as_object_mut() {
             m.insert("answers".into(), json!({}));

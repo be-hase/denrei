@@ -1,6 +1,6 @@
 # ADR-0017: Signaling through a relay the Mac stays connected to, and no push notifications
 
-- Status: Accepted
+- Status: Accepted, amended by [ADR-0034](0034-notifications-when-work-waits-for-the-user.md) (the gateway sends notifications to devices)
 - Date: 2026-12-20
 - Supersedes: [ADR-0008](0008-minimal-live-activity-content.md); [ADR-0009](0009-direct-connections-only.md) and [ADR-0011](0011-official-builds-and-push-gateway.md) where they put signaling and notifications in pushes
 - Amends: [ADR-0015](0015-local-network-only.md) (the mode keeps the Mac off the relay)

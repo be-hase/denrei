@@ -2044,6 +2044,7 @@ fn is_offlock_command(op: &denrei_proto::CommandOp) -> bool {
             | denrei_proto::CommandOp::AttachGet { .. }
             | denrei_proto::CommandOp::FileGet { .. }
             | denrei_proto::CommandOp::VocabGet { .. }
+            | denrei_proto::CommandOp::NotifySet { .. }
     ) || crate::tasks::is_command(op)
 }
 
@@ -2327,6 +2328,26 @@ async fn offlock_command(
                 }
                 None => refused("busy", "the Mac couldn't read the file in time"),
             }
+        }
+        CommandOp::NotifySet { .. } if local => denrei_proto::CommandResult::err(
+            id,
+            "not_allowed",
+            Text::plain("only a paired device gets notifications"),
+        ),
+        CommandOp::NotifySet {
+            on,
+            address,
+            key,
+            hubs,
+        } => {
+            let settings = match crate::notify::settings(on, address.as_ref(), key.as_deref(), hubs)
+            {
+                Ok(s) => s,
+                Err(why) => {
+                    return denrei_proto::CommandResult::err(id, "bad_request", Text::plain(why));
+                }
+            };
+            lock(engine).notify_set(owner, id, settings)
         }
         CommandOp::VocabGet { .. } => {
             let plan = match lock(engine).vocab_plan(cmd) {

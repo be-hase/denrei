@@ -172,6 +172,7 @@ impl Harness {
             keys: fx.keys.clone(),
             pairing: fx.pairing.clone(),
             channels: Default::default(),
+            desk: None,
         });
         let i = Internet::new(ctx, fx.relay.clone(), rtc.clone(), false);
         let (tx, rx) = mpsc::unbounded_channel();
@@ -1109,6 +1110,7 @@ mod live {
             keys: fx.keys.clone(),
             pairing: fx.pairing.clone(),
             channels: Default::default(),
+            desk: None,
         });
         let _internet = Internet::start(ctx, fx.relay.clone(), loopback(), true);
         let d = fx.pair("phone");

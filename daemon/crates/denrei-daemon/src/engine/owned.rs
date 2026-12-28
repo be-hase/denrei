@@ -292,7 +292,8 @@ impl Engine {
         // (`attach.allow_unsafe_modes` turned off since) starts nothing.
         let settings = l.rec.settings.clone();
         if settings.mode.as_deref() == Some(crate::launch::settings::UNSAFE_MODE) && !allow_unsafe {
-            self.discard_queue(sid, Text::mode_not_allowed());
+            let dropped = self.discard_queue(sid, Text::mode_not_allowed());
+            self.note_undelivered(sid, &dropped);
             self.commit();
             return;
         }
@@ -1251,6 +1252,12 @@ impl Engine {
             .sessions
             .get(sid)
             .is_some_and(|s| s.turn_active() || s.rec.turn == TurnState::Stopping);
+        // A turn that nobody stopped, without a result.
+        let cut = held == Some(Held::Daemon)
+            && self
+                .sessions
+                .get(sid)
+                .is_some_and(|s| s.turn_active() && !s.aside);
         if held == Some(Held::Daemon) {
             // It ended without being let go: what it was given isn't known to be done.
             let why = why.unwrap_or_else(Text::it_failed);
@@ -1288,7 +1295,8 @@ impl Engine {
                 // Another Codex has the thread, or it is archived: its session says so, and
                 // the instruction that it wasn't delivered.
                 let reason = if elsewhere { why.clone() } else { reason };
-                self.discard_queue(sid, reason);
+                let dropped = self.discard_queue(sid, reason);
+                self.note_undelivered(sid, &dropped);
             }
             let notice = if codex && !opened {
                 Text::codex_not_started(&why)
@@ -1321,6 +1329,10 @@ impl Engine {
         self.launch_changed(&lid);
         if turn {
             self.set_turn(sid, TurnState::Idle, None);
+        }
+        // One whose conversation is open at the Mac is the Mac's.
+        if cut && self.held(sid) != Some(Held::Mac) {
+            self.note_turn_end(sid, TurnEnd::Failed);
         }
         // Codex: an End that came as the run gave up, which its driver took no notice of, goes
         // on in a run of its own.
@@ -2315,7 +2327,8 @@ impl Engine {
             return;
         };
         self.owned_stop(&lid);
-        self.rc_off(sid, Origin::Pc, why.clone());
+        let dropped = self.rc_off(sid, Origin::Pc, why.clone());
+        self.note_undelivered(sid, &dropped);
         if let Some(l) = self.launches.get_mut(&lid) {
             l.rec.state = LaunchState::Ended;
             l.rec.reason = Some(why);
@@ -2878,7 +2891,8 @@ impl Engine {
             match self.held(sid) {
                 Some(Held::Leftover) => {
                     let why = self.owned_leftover_text(sid);
-                    self.discard_queue(sid, why);
+                    let dropped = self.discard_queue(sid, why);
+                    self.note_undelivered(sid, &dropped);
                 }
                 // Opened at the Mac meanwhile: it waits until it is closed there.
                 Some(Held::Released) => self.owned_open(sid),

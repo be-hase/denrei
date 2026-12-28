@@ -6774,3 +6774,50 @@ async fn end_again_ends_what_runs_under_a_named_subagent() {
 }
 
 mod tasks;
+
+#[tokio::test]
+async fn how_a_turn_ends_says_why_the_user_is_needed() {
+    use crate::notify::tests::{listen, next};
+    use denrei_proto::notify::Reason;
+    let mut rig = Rig::new(Duration::from_secs(600));
+    let mut told = listen(&rig.engine);
+    let (mut c, _) = rig.running("plan it", "t1").await;
+    let q = json!([{"id": "q1", "header": "Scope", "question": "Which part?",
+        "options": [{"label": "API", "description": ""}]}]);
+    c.ask(
+        95,
+        "item/tool/requestUserInput",
+        json!({"threadId": THREAD, "turnId": "t1", "itemId": "i1", "questions": q, "isBlocking": true}),
+    );
+    c.error(95).await;
+    c.completed("t1");
+    assert_eq!(next(&mut told).await, Reason::Question);
+
+    for (turn, status, reason) in [
+        ("t2", "completed", Some(Reason::Done)),
+        ("t3", "interrupted", None),
+        ("t4", "failed", Some(Reason::Failed)),
+    ] {
+        rig.until("idle", |e| e.session(SID).unwrap().turn == TurnState::Idle)
+            .await;
+        assert!(rig.send("go on").ok);
+        c.turn(turn).await;
+        rig.until("it runs", |e| {
+            e.session(SID).unwrap().turn == TurnState::Running
+        })
+        .await;
+        c.note(
+            "turn/completed",
+            json!({"threadId": THREAD, "turn": {"id": turn, "status": status}}),
+        );
+        match reason {
+            Some(r) => assert_eq!(next(&mut told).await, r),
+            None => {
+                rig.until("idle", |e| e.session(SID).unwrap().turn == TurnState::Idle)
+                    .await;
+                assert!(told.try_recv().is_err());
+            }
+        }
+    }
+    rig.driver.abort();
+}
