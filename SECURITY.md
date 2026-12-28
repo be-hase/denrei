@@ -19,7 +19,7 @@ Don't include real secrets, keys or session content in a report; describe them, 
 
 ## Supported versions
 
-Denrei is in pre-release, with no official builds yet. Fixes go into the `main` branch, and later into the latest release.
+Fixes go into the `main` branch, and from there into the next release. Only the latest release of each app gets them.
 
 ## Design
 

@@ -4,7 +4,7 @@ Related ADRs: [0031](../adr/0031-an-android-app-on-a-rust-core.md), [0033](../ad
 
 The Android app does what the iOS app does, by the same rules. [07-ios-app](07-ios-app.md) describes the screens, what they say and when, for both; this page has what is Android's own. Where the two differ, this page holds for Android.
 
-It runs on Android 10 (API 29) or later, on phones and tablets, and is built from `android/` ([android/README.md](../../android/README.md)). It isn't released.
+It runs on Android 10 (API 29) or later, on phones and tablets, and is built from `android/` ([android/README.md](../../android/README.md)). It is released as an APK on GitHub Releases ([08-setup-and-operations](08-setup-and-operations.md#the-android-app)).
 
 ## Parts
 

@@ -277,9 +277,9 @@ How does a Claude Code conversation move between a device and the Claude desktop
 
 ### Q27. The Android app on real devices
 
-The app has run in an emulator only, where a script can tell it where the Mac is.
+The app has run in an emulator, where a script can tell it where the Mac is, and on one phone, a Pixel 9 Pro Fold with Android 17 (2026-12-29). There it found the Mac on Wi-Fi, reached it over the internet from a cellular network, moved between the two paths and got notifications.
 
-- **To check:** finding a Mac with `NsdManager` on Wi-Fi, on a hotspot of the phone's and on the Personal Hotspot of an iPhone; the internet path from the app, from a cellular network too; moving between the paths; how soon a channel is resumed after the system froze the app; signing with the Keystore of several makers; on-device dictation in Japanese and English, and hands-free with a headset.
+- **To check:** other phones; finding a Mac with `NsdManager` on a hotspot of the phone's and on the Personal Hotspot of an iPhone; one try to connect right after Wi-Fi went off that failed for a minute on that phone, not seen again; how soon a channel is resumed after the system froze the app; signing with the Keystore of several makers; on-device dictation in Japanese and English, and hands-free with a headset.
 
 ### Q28. Android's local network permission
 
