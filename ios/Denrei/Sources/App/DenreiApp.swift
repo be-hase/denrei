@@ -14,6 +14,13 @@ struct DenreiApp: App {
         cover = SwitcherCover(lock: lock)
     }
 
+    private var asksAboutNotifications: Bool {
+        #if DEBUG
+        if Demo.current != nil { return false }
+        #endif
+        return scenePhase == .active && !lock.locked && delegate.model.notifications.toAsk
+    }
+
     var body: some Scene {
         WindowGroup {
             ZStack {
@@ -32,6 +39,10 @@ struct DenreiApp: App {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(.background)
                 }
+            }
+            // The system's question about notifications, once the user sees the app.
+            .task(id: asksAboutNotifications) {
+                if asksAboutNotifications { await delegate.model.notifications.askIfNew() }
             }
             .environment(delegate.model)
             .environment(lock)

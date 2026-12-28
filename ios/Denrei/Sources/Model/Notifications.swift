@@ -101,8 +101,23 @@ final class Notifications {
 
     // MARK: What the user wants
 
-    /// Turns a group on or off for a Mac. The first one turned on asks the system's question;
-    /// when the user doesn't allow notifications, it stays off.
+    /// Whether to show the system's question: a Mac is there that can notify this device, the user
+    /// didn't turn its notifications off, and wasn't asked yet.
+    var toAsk: Bool {
+        available && permission == .notAsked
+            && model?.hosts.contains { $0.host.notifies == true && !$0.host.notifyOn.isEmpty } == true
+    }
+
+    /// Shows the system's question, if it is time to.
+    func askIfNew() async {
+        guard toAsk else { return }
+        permission = await system.ask() ? .allowed : .denied
+        registerIfWanted()
+        changed()
+    }
+
+    /// Turns a group on or off for a Mac. One turned on asks the system's question if nothing did
+    /// before; when the user doesn't allow notifications, it stays off.
     func set(_ group: NotifyGroup, on: Bool, for host: HostConnection) async {
         guard available else { return }
         if on {
@@ -136,12 +151,16 @@ final class Notifications {
         guard available else { return changed() }
         Task {
             await look()
-            // At every start, as the token may have changed.
-            if permission == .allowed, token == nil, model?.hosts.contains(where: { !$0.host.notifyOn.isEmpty }) == true {
-                register()
-            }
+            registerIfWanted()
             changed()
         }
+    }
+
+    /// At every start, as the token may have changed, and for the first Mac.
+    private func registerIfWanted() {
+        guard permission == .allowed, token == nil, model?.hosts.contains(where: { !$0.host.notifyOn.isEmpty }) == true
+        else { return }
+        register()
     }
 
     /// Asks for the push token. Without a connection to Apple the system may not answer at all.
@@ -188,6 +207,7 @@ final class Notifications {
         if fresh {
             told[host.id] = nil
             if telling.contains(host.id) { anew.insert(host.id) }
+            registerIfWanted()
         }
         tell(host)
     }

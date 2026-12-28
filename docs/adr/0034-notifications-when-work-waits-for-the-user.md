@@ -29,6 +29,8 @@ ADR-0017 removed pushes for two reasons. Pushes to the Mac app were slow, which 
 - The device decides what to hold back while it is used: an app in the foreground shows no notification for the session on its screen. The daemon can't know that: an open channel doesn't say it.
 - Not told: what goes on by itself (a turn's start, tools, background tasks, whose end the agent takes up in a turn), and connections.
 
+**On from the start.** Both groups are on for each Mac until the user turns one off, since a notification that nobody turned on helps nobody. iOS still asks the user, once, when the app first connects to a Mac that can notify the device.
+
 **What a notification shows.** The session's title and one fixed text for its kind, in the app's language. Never the reply, a command or a path. With the app's lock on, the title is left out, since it can hold words of the conversation. It has no actions: a tap opens the session, where the app shows the whole request. A later notification of a session replaces its earlier one. An `undelivered` stands apart: it replaces only an earlier `undelivered`, so that it never takes the place of an open approval. Opening the session removes them.
 
 **The path.** The daemon sends the notification to the gateway, which hands it to APNs.

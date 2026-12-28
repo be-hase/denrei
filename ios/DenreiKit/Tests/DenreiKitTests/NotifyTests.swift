@@ -203,17 +203,20 @@ import Testing
 
     @Test func aHostKeepsWhatTheUserWants() throws {
         var host = paired([])
-        #expect(host.notifies == nil && host.notifyOn.isEmpty)
+        #expect(host.notifies == nil && host.notifyOn == [.answer, .done], "on until turned off")
         #expect(host.update(notifies: false, hubNotifies: false) && !host.update(notifies: false, hubNotifies: false))
         let changed = host.update(notifies: true, hubNotifies: true)
         #expect(changed)
-        host.notifyOn = [.done, .answer]
+        #expect(try JSONDecoder().decode(PairedHost.self, from: JSONEncoder().encode(host)).notifyOn == [.answer, .done])
+        host.notifyOn = []
+        #expect(try JSONDecoder().decode(PairedHost.self, from: JSONEncoder().encode(host)).notifyOn.isEmpty, "all turned off")
+        host.notifyOn = [.done]
         host.notifyTold = [.answer]
         let stored = try JSONDecoder().decode(PairedHost.self, from: JSONEncoder().encode(host))
-        #expect(stored.notifies == true && stored.hubNotifies && stored.notifyOn == [.answer, .done] && stored.notifyTold == [.answer])
+        #expect(stored.notifies == true && stored.hubNotifies && stored.notifyOn == [.done] && stored.notifyTold == [.answer])
         let again = stored.pairedAgain(as: PairedHost(key: host.key, name: "Mac", boxKey: host.boxKey, discoveryKey: nil, enrollment: 6))
-        #expect(again.notifyOn == [.answer, .done] && again.notifyTold.isEmpty)
+        #expect(again.notifyOn == [.done] && again.notifyTold.isEmpty)
         _ = host.update(enrollment: 9)
-        #expect(host.notifyTold.isEmpty && host.notifyOn.count == 2)
+        #expect(host.notifyTold.isEmpty && host.notifyOn == [.done])
     }
 }

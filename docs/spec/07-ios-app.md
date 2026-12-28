@@ -54,7 +54,7 @@ The Xcode project is generated from `ios/project.yml` with XcodeGen, so its conf
 - **Removed at the Mac.** A Mac that revoked the device tells it the next time the device reaches it: a sealed `unpaired` in the relay's reply to a request, or `unpaired` on a channel just authenticated, each checked with the pinned host key and naming the enrollment the app holds (or none). It removes the Mac as **Forget** does, without an `unpaired` of the app's own. The list then says "<Mac> removed this device. To use it from here again, pair it again." until dismissed. An older enrollment's `unpaired`, or a replayed one, removes nothing. A Mac can't reach the device on its own, so a device that doesn't try to connect keeps the Mac in its list until it does.
 - **A cleartext refusal** (such as "this device is not paired") removes nothing by itself, since anyone on the path can send one: the Mac's row shows the reason ([Lifecycle](#lifecycle)) with a **Forget <Mac>** button.
 - Instructions shared from another app that couldn't be sent are listed under **Shared, not sent** ([Share extension](#share-extension)).
-- What needs the user always shows here when the app is open: the badge of each Mac, as the app last saw it, and the widget's count ([Widget](#widget)). [Notifications](#notifications) are off until the user turns them on.
+- What needs the user always shows here when the app is open: the badge of each Mac, as the app last saw it, and the widget's count ([Widget](#widget)). [Notifications](#notifications) tell it while the app is closed.
 
 ### Sessions (per host)
 
@@ -352,9 +352,9 @@ When it is on, final replies are read with `AVSpeechSynthesizer` while the sessi
 
 A Mac tells this device when work stands still until the user does something, and when it is finished ([03-session-lifecycle](03-session-lifecycle.md#notifications), [ADR-0034](../adr/0034-notifications-when-work-waits-for-the-user.md)).
 
-**Turning them on.** Settings > Notifications has two switches for each Mac, both off at first: **When work waits for you** (an approval, a question, an error, or an instruction that wasn't delivered) and **When work is finished**. The first one turned on brings up iOS's question; when the user doesn't allow notifications, the switch stays off. The page also says what stands in the way:
+**Turning them on.** Settings > Notifications has two switches for each Mac, both on at first: **When work waits for you** (an approval, a question, an error, or an instruction that wasn't delivered) and **When work is finished**. iOS's question comes up once the app is open and unlocked, and has connected to a Mac that can notify this device with a switch on. When the user doesn't allow notifications, none arrive; the switches keep what was chosen. The page also says what stands in the way:
 
-- notifications are off for Denrei in the device's settings, with **Open Settings**; the switches keep what was chosen, and can't be changed until then;
+- notifications are off for Denrei in the device's settings, with **Open Settings**; the switches can't be changed until then;
 - the Mac's Denrei is too old, or has no way to send any (`host.notify` in its `welcome`): the switches can't be changed;
 - the Mac uses the local network only: which hubs its notifications come through, and that none arrive while they are asleep, or that there is no hub for them ([04-transport](04-transport.md#through-a-hub-to-the-gateway));
 - the Mac doesn't know of a change yet, since the device isn't connected to it;

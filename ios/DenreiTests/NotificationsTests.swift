@@ -65,9 +65,14 @@ struct NotificationsTests {
 
         deinit { try? FileManager.default.removeItem(at: directory) }
 
-        func add(_ key: P256.Signing.PrivateKey, _ name: String, enrollment: Int64 = 5) throws -> HostConnection {
-            try model.add(PairedHost(
-                key: key.publicKey, name: name, boxKey: P256.KeyAgreement.PrivateKey().publicKey, discoveryKey: nil, enrollment: enrollment))
+        /// `on`: what the user has left on.
+        func add(
+            _ key: P256.Signing.PrivateKey, _ name: String, enrollment: Int64 = 5, on: Set<NotifyGroup> = []
+        ) throws -> HostConnection {
+            var paired = PairedHost(
+                key: key.publicKey, name: name, boxKey: P256.KeyAgreement.PrivateKey().publicKey, discoveryKey: nil, enrollment: enrollment)
+            paired.notifyOn = on
+            try model.add(paired)
             let host = try #require(model.host(KeyID(publicKey: key.publicKey).text))
             host.demoChannel = { [weak self, weak host] data in
                 guard let self, let host, let command = try? JSONDecoder().decode([String: JSONValue].self, from: data) else { return }
@@ -123,6 +128,56 @@ struct NotificationsTests {
         app.model.notifications.registered(Data("token".utf8))
         await app.settle()
         #expect(!app.model.notifications.tokenFailed && mac.host.notifyTold == [.answer])
+    }
+
+    @Test func aFirstMacBringsTheQuestionAndThenNotifies() async throws {
+        let app = try App()
+        app.phone.allowed = .notAsked
+        await app.looked()
+        #expect(!app.model.notifications.toAsk, "no Mac yet")
+        let mac = try app.add(app.macKey, "Mac mini", on: Set(NotifyGroup.allCases))
+        #expect(!app.model.notifications.toAsk, "not known to notify")
+        app.online(mac)
+        await app.settle()
+        #expect(app.model.notifications.toAsk && app.phone.asked == 0)
+        await app.model.notifications.askIfNew()
+        #expect(!app.model.notifications.toAsk && app.phone.asked == 1 && app.phone.registrations == 1)
+        app.model.notifications.registered(Data([1]))
+        await app.settle()
+        #expect(app.last["on"] == .array([.string("answer"), .string("done")]))
+        await app.model.notifications.askIfNew()
+        #expect(app.phone.asked == 1)
+    }
+
+    @Test func aNoToTheQuestionKeepsTheChoiceAndTellsTheMacNothing() async throws {
+        let app = try App()
+        app.phone.allowed = .notAsked
+        app.phone.answer = false
+        await app.looked()
+        let mac = try app.add(app.macKey, "Mac mini", on: Set(NotifyGroup.allCases))
+        app.online(mac)
+        await app.settle()
+        await app.model.notifications.askIfNew()
+        await app.settle()
+        #expect(app.phone.registrations == 0 && app.last["on"] == .array([]) && mac.host.notifyOn.count == 2)
+        #expect(!app.model.notifications.toAsk)
+    }
+
+    @Test func aFirstMacOfADeviceThatAllowsNotificationsGetsTheToken() async throws {
+        let app = try App()
+        await app.looked()
+        #expect(app.phone.registrations == 0)
+        app.online(try app.add(app.macKey, "Mac mini", on: [.done]))
+        #expect(app.phone.registrations == 1)
+    }
+
+    @Test func withAllTurnedOffTheUserIsntAsked() async throws {
+        let app = try App()
+        app.phone.allowed = .notAsked
+        await app.looked()
+        app.online(try app.add(app.macKey, "Mac mini"))
+        await app.settle()
+        #expect(!app.model.notifications.toAsk)
     }
 
     @Test func aGroupTurnedOnReachesTheMacAndTheExtension() async throws {

@@ -184,8 +184,8 @@ public struct PairedHost: Codable, Sendable {
     public internal(set) var notifies: Bool?
     /// The host, as a hub, passes on the notifications of other Macs (`host.hub_notify`).
     public internal(set) var hubNotifies = false
-    /// The notifications the user wants of this host.
-    public var notifyOn: Set<NotifyGroup> = []
+    /// The notifications the user wants of this host: all, until they turn one off.
+    public var notifyOn = Set(NotifyGroup.allCases)
     /// The ones the host was last told of, in this enrollment. Until it is told anew, it goes
     /// by these.
     public var notifyTold: Set<NotifyGroup> = []
@@ -361,11 +361,11 @@ public struct PairedHost: Codable, Sendable {
         hubLinkOff = try c.decodeIfPresent(Bool.self, forKey: .hubLinkOff) ?? false
         notifies = try c.decodeIfPresent(Bool.self, forKey: .notifies)
         hubNotifies = try c.decodeIfPresent(Bool.self, forKey: .hubNotifies) ?? false
-        func groups(_ key: CodingKeys) -> Set<NotifyGroup> {
-            Set(((try? c.decodeIfPresent([String].self, forKey: key)) ?? []).compactMap(NotifyGroup.init))
+        func groups(_ key: CodingKeys) -> Set<NotifyGroup>? {
+            (try? c.decodeIfPresent([String].self, forKey: key)).map { Set($0.compactMap(NotifyGroup.init)) }
         }
-        notifyOn = groups(.notifyOn)
-        notifyTold = groups(.notifyTold)
+        notifyOn = groups(.notifyOn) ?? Set(NotifyGroup.allCases)
+        notifyTold = groups(.notifyTold) ?? []
         guard KeyID(publicKey: key) == id else {
             throw DecodingError.dataCorruptedError(forKey: .id, in: c, debugDescription: "id does not match key")
         }
@@ -392,7 +392,7 @@ public struct PairedHost: Codable, Sendable {
         if hubLinkOff { try c.encode(true, forKey: .hubLinkOff) }
         try c.encodeIfPresent(notifies, forKey: .notifies)
         if hubNotifies { try c.encode(true, forKey: .hubNotifies) }
-        if !notifyOn.isEmpty { try c.encode(notifyOn.inOrder, forKey: .notifyOn) }
+        if notifyOn != Set(NotifyGroup.allCases) { try c.encode(notifyOn.inOrder, forKey: .notifyOn) }
         if !notifyTold.isEmpty { try c.encode(notifyTold.inOrder, forKey: .notifyTold) }
     }
 }
