@@ -51,12 +51,12 @@ export interface Relayed {
   message: string;
 }
 
-function isUnixTime(x: unknown): x is number {
+export function isUnixTime(x: unknown): x is number {
   return typeof x === "number" && Number.isSafeInteger(x) && x >= 0;
 }
 
 /** A P-256 key given as base64url SEC1 text, or a refusal naming `what`. */
-async function key(text: unknown, what: string): Promise<CryptoKey> {
+export async function key(text: unknown, what: string): Promise<CryptoKey> {
   if (typeof text !== "string") throw malformed(`${what}: not a string`);
   const raw = unb64url(text);
   const k = raw === null ? null : await p256PublicKey(raw);
@@ -64,7 +64,7 @@ async function key(text: unknown, what: string): Promise<CryptoKey> {
   return k;
 }
 
-function sig(text: string, what: string): Uint8Array {
+export function sig(text: string, what: string): Uint8Array {
   const raw = unb64url(text);
   if (raw === null || raw.length !== 64) throw malformed(`${what}: not a 64-byte signature`);
   return raw;

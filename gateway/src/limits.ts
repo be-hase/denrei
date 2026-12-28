@@ -1,5 +1,5 @@
-// Rate limits: every POST per client IP, with a Workers rate-limit binding. The relay's
-// per-sender budgets are the host objects' (src/room.ts).
+// Rate limits, with Workers rate-limit bindings: every POST per client IP, and notifications
+// per host and per token. The relay's per-sender budgets are the host objects' (src/room.ts).
 
 import { concat, hex, lp, utf8 } from "./bytes";
 import { hmac } from "./crypto";
@@ -76,4 +76,12 @@ function dottedTailToHex(ip: string): string | null {
   }
   const [a, b, c, d] = parts.map(Number) as [number, number, number, number];
   return `${ip.slice(0, at + 1)}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+}
+
+/** Notifications per host, and per token, a minute (cloudflare.config.ts holds the binding's numbers). */
+export const NOTIFY_LIMIT = { limit: 60, period: 60 };
+
+/** The name of a host's or a token's counter: an HMAC, so that it holds neither. */
+export async function counterName(limitKey: CryptoKey, what: "host" | "token", value: string): Promise<string> {
+  return hex(await hmac(limitKey, concat(utf8(`denrei-limit-${what}/1`), lp(value))));
 }

@@ -4,15 +4,17 @@
 //   node scripts/local-worker.mjs [--no-build]
 //
 // It builds the Worker as `cf build --mode development` does, and runs that bundle with the
-// bindings cloudflare.config.ts declares for the mode (the rate limit and the HostRoom
-// Durable Object, in memory) and a LIMIT_KEY made for the run. The Worker makes no outbound
-// requests; any it tried would be refused.
+// bindings cloudflare.config.ts declares for the mode (the rate limits and the HostRoom
+// Durable Object, in memory) and secrets made for the run. APNs is this script: it takes every
+// notification, prints it as a JSON line, {"apns": {"path", "topic", "replaces", "payload"}},
+// and sends nothing. Any other outbound request is refused.
 //
-// Once ready it prints one JSON line: {"url"}. It runs until stdin closes or it gets SIGTERM
+// Once ready it prints one JSON line: {"url", "notify_key"}, the latter the public key that
+// push tokens are sealed to. It runs until stdin closes or it gets SIGTERM
 // or SIGINT.
 
 import { spawnSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createECDH, generateKeyPairSync, randomBytes } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -51,8 +53,17 @@ for (const name of readdirSync(join(OUTPUT, "bundle"), { recursive: true })) {
 }
 if (!(mainModule in modules)) fail(`the bundle has no ${mainModule}`);
 
-// The run's secret.
-const secrets = { LIMIT_KEY: randomBytes(32).toString("base64url") };
+// The run's secrets.
+const notify = createECDH("prime256v1");
+notify.generateKeys();
+const secrets = {
+  LIMIT_KEY: randomBytes(32).toString("base64url"),
+  NOTIFY_KEY: Buffer.concat([Buffer.alloc(32), notify.getPrivateKey()]).subarray(-32).toString("base64url"),
+  APNS_KEY: generateKeyPairSync("ec", { namedCurve: "prime256v1" }).privateKey.export({ type: "pkcs8", format: "pem" }),
+  APNS_KEY_ID: "LOCALKEY00",
+  APNS_TEAM_ID: "LOCALTEAM0",
+  NOTIFY_APPS: "app.example",
+};
 const env = {};
 for (const [name, binding] of Object.entries(config.env ?? {})) {
   if (binding.type === "secret") {
@@ -66,9 +77,21 @@ for (const name of Object.keys(secrets)) {
   if (config.env?.[name]?.type !== "secret") fail(`the Worker's config doesn't declare the secret ${name}`);
 }
 
-/** Every outbound request: the Worker makes none. */
+/** Every outbound request. Those to APNs are printed, and taken. */
 async function outbound(request) {
-  return new Response(`local-worker: no outbound requests (${new URL(request.url).hostname})`, { status: 599 });
+  const url = new URL(request.url);
+  if (/^api\.(sandbox\.)?push\.apple\.com$/.test(url.hostname)) {
+    const { headers } = request;
+    const apns = {
+      path: url.pathname,
+      topic: headers.get("apns-topic"),
+      replaces: headers.get("apns-collapse-id"),
+      payload: await request.json(),
+    };
+    process.stdout.write(`${JSON.stringify({ apns })}\n`);
+    return new Response(null, { status: 200 });
+  }
+  return new Response(`local-worker: no requests to ${url.hostname}`, { status: 599 });
 }
 
 const mf = new Miniflare({
@@ -101,7 +124,7 @@ const url = await Promise.race([
   fail(String(e?.message ?? e));
 });
 clearTimeout(timer);
-process.stdout.write(`${JSON.stringify({ url: url.origin })}\n`);
+process.stdout.write(`${JSON.stringify({ url: url.origin, notify_key: notify.getPublicKey("base64url", "uncompressed") })}\n`);
 
 let stopping = false;
 async function stop() {

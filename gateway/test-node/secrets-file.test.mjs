@@ -1,11 +1,12 @@
 // scripts/secrets-file.mjs, run in Node.
 
 import { execFileSync, spawnSync } from "node:child_process";
+import { generateKeyPairSync } from "node:crypto";
 import { chmodSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
-import { SecretsError, USAGE, writeSecrets } from "../scripts/secrets-file.mjs";
+import { SecretsError, USAGE, publicKey, writeSecrets } from "../scripts/secrets-file.mjs";
 
 const script = new URL("../scripts/secrets-file.mjs", import.meta.url).pathname;
 let dir;
@@ -18,21 +19,25 @@ beforeEach(() => {
 });
 
 describe("secrets file", () => {
-  it("makes a LIMIT_KEY of 32 random bytes, and writes the file 0600", () => {
-    expect(writeSecrets({ mode: "sandbox", dir }).newKey).toBe(true);
+  it("makes both keys, and writes the file 0600", () => {
+    const r = writeSecrets({ mode: "sandbox", dir });
+    expect(r.newKeys).toEqual(["LIMIT_KEY", "NOTIFY_KEY"]);
+    expect(r.missing).toEqual(["APNS_KEY", "APNS_KEY_ID", "APNS_TEAM_ID", "NOTIFY_APPS"]);
     const s = read();
-    expect(Object.keys(s)).toEqual(["LIMIT_KEY"]);
-    expect(Buffer.from(s.LIMIT_KEY, "base64url").length).toBe(32);
-    expect(s.LIMIT_KEY).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    // Every declared secret: `cf deploy` refuses a file without one.
+    expect(s).toEqual({ ...s, APNS_KEY: "unset", APNS_KEY_ID: "unset", APNS_TEAM_ID: "unset", NOTIFY_APPS: "unset" });
+    for (const key of [s.LIMIT_KEY, s.NOTIFY_KEY]) expect(key).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(r.notifyPublic).toBe(publicKey(s.NOTIFY_KEY));
+    expect(Buffer.from(r.notifyPublic, "base64url")).toHaveLength(65);
     expect(mode()).toBe(0o600);
   });
 
-  it("keeps the LIMIT_KEY of an existing file, and makes the file 0600 again", () => {
+  it("keeps the keys of an existing file, and makes the file 0600 again", () => {
     writeSecrets({ mode: "sandbox", dir });
-    const key = read().LIMIT_KEY;
+    const before = read();
     chmodSync(file(), 0o644);
-    expect(writeSecrets({ mode: "sandbox", dir }).newKey).toBe(false);
-    expect(read()).toEqual({ LIMIT_KEY: key });
+    expect(writeSecrets({ mode: "sandbox", dir }).newKeys).toEqual([]);
+    expect(read()).toEqual(before);
     expect(mode()).toBe(0o600);
     expect(readdirSync(dir).filter((f) => f.endsWith(".tmp"))).toEqual([]);
   });
@@ -40,10 +45,44 @@ describe("secrets file", () => {
   it("replaces a LIMIT_KEY the Worker wouldn't take", () => {
     for (const bad of ["c2hvcnQ", `${Buffer.alloc(32, 1).toString("base64")}`, "not base64url!"]) {
       writeFileSync(file(), JSON.stringify({ LIMIT_KEY: bad }));
-      expect(writeSecrets({ mode: "sandbox", dir }).newKey).toBe(true);
+      expect(writeSecrets({ mode: "sandbox", dir }).newKeys).toContain("LIMIT_KEY");
       expect(read().LIMIT_KEY).not.toBe(bad);
       expect(Buffer.from(read().LIMIT_KEY, "base64url").length).toBe(32);
     }
+  });
+
+  it("stops at a NOTIFY_KEY the Worker wouldn't take, and leaves the file as it is", () => {
+    for (const bad of ["", 1, null, "c2hvcnQ", Buffer.alloc(32).toString("base64url"), `${"A".repeat(42)}F`]) {
+      const text = JSON.stringify({ NOTIFY_KEY: bad });
+      writeFileSync(file(), text);
+      expect(() => writeSecrets({ mode: "sandbox", dir })).toThrow(/NOTIFY_KEY .* isn't one the Worker takes/);
+      expect(readFileSync(file(), "utf8")).toBe(text);
+    }
+  });
+
+  it("takes what APNs needs from the options, and keeps it", () => {
+    const { privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+    const pem = privateKey.export({ type: "pkcs8", format: "pem" });
+    const apnsKey = join(dir, "AuthKey_ABCDE12345.p8");
+    writeFileSync(apnsKey, pem);
+    expect(writeSecrets({ mode: "sandbox", dir, apnsKey, team: "TEAM123456", apps: "app.example" }).missing).toEqual([]);
+    const all = read();
+    expect(all).toMatchObject({ APNS_KEY: pem, APNS_KEY_ID: "ABCDE12345", APNS_TEAM_ID: "TEAM123456", NOTIFY_APPS: "app.example" });
+    expect(writeSecrets({ mode: "sandbox", dir }).missing).toEqual([]);
+    expect(read()).toEqual(all);
+    // Another form of the key is written as the Worker takes it.
+    writeFileSync(apnsKey, privateKey.export({ type: "sec1", format: "pem" }));
+    writeSecrets({ mode: "sandbox", dir, apnsKey });
+    expect(read()).toEqual(all);
+    // Another name, no key, or a key of another curve.
+    const other = join(dir, "key.p8");
+    writeFileSync(other, pem);
+    expect(() => writeSecrets({ mode: "sandbox", dir, apnsKey: other })).toThrow(/the file's name/);
+    for (const text of ["secret", generateKeyPairSync("ec", { namedCurve: "secp384r1" }).privateKey.export({ type: "pkcs8", format: "pem" })]) {
+      writeFileSync(apnsKey, text);
+      expect(() => writeSecrets({ mode: "sandbox", dir, apnsKey })).toThrow("--apns-key: not a P-256 key that can be read");
+    }
+    expect(read()).toEqual(all);
   });
 
   it("refuses an unknown mode", () => {
@@ -74,8 +113,15 @@ describe("secrets file", () => {
     });
     expect(out).toBe("");
     expect(typeof read().LIMIT_KEY).toBe("string");
-    const bad = spawnSync(process.execPath, [script, "staging"], { cwd: dir, encoding: "utf8" });
-    expect(bad.status).toBe(2);
-    expect(bad.stderr.trim()).toBe(USAGE);
+    const { LIMIT_KEY, NOTIFY_KEY } = read();
+    const again = spawnSync(process.execPath, [script, "sandbox", "--team", "TEAM123456"], { cwd: dir, encoding: "utf8" });
+    expect(again.stderr).toContain(`the public notification key: ${publicKey(NOTIFY_KEY)}\n`);
+    expect(again.stderr).toContain("notifications also need: APNS_KEY, APNS_KEY_ID, NOTIFY_APPS\n");
+    for (const secret of [LIMIT_KEY, NOTIFY_KEY]) expect(again.stderr).not.toContain(secret);
+    for (const args of [["staging"], [], ["sandbox", "--nope"], ["sandbox", "production"]]) {
+      const bad = spawnSync(process.execPath, [script, ...args], { cwd: dir, encoding: "utf8" });
+      expect(bad.status).toBe(2);
+      expect(bad.stderr.trim()).toBe(USAGE);
+    }
   });
 });

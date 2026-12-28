@@ -729,7 +729,7 @@ Other paths answer `404`, and other methods `405`. `GET` and `HEAD /v1/healthz` 
 
 **The host's side.** The daemon handles each message in a task of its own, at most 16 at once; one beyond that gets an empty reply at once. A message not handled within 8 s of its arrival gets an empty reply, and its work goes on: a command runs to its end, and an attempt keeps its answer for a repeat. A reply still queued 10 s after its message arrived goes unsent, since the gateway no longer waits for it, and the write of one is bounded by the time left, plus 1 s. A reply is at most 8 KiB of text. Under a `peer` grant, the daemon takes only messages from the paired device whose signing key is the grant's `sender`; what it takes and replies is in [05-protocol](05-protocol.md#sealed-one-shot-messages). Under a `pair` grant, it takes only a `pair.offer` for the open ticket, while pairing over the internet is on, from a sender that is that ticket's pairing relay key ([Signaling](#signaling)).
 
-**Client address limit.** Every `POST /v1/relay` counts against its client address before the gateway reads the body or checks any signature.
+**Client address limit.** Every `POST` to `/v1/relay` or `/v1/notify` counts against its client address before the gateway reads the body or checks any signature.
 - **Limit.** The rate-limit binding `CLIENT_IP_LIMITER` allows 600 a minute, per address for IPv4 and per /64 for IPv6 (an IPv4 address written as IPv6 counts as the same 128 bits). Beyond it the gateway answers `429` with `Retry-After: 60`. Cloudflare's rate-limit binding counts per location, so the limit is approximate.
 - **Counter names.** The counters are named by `hex(HMAC-SHA-256(LIMIT_KEY, "denrei-limit-ip/1" || lp(address or /64)))`, so they hold no addresses.
 - **Why.** A request costs the gateway two P-256 verifications, so one address can't make it verify signatures at will. The limit leaves wide headroom for a household behind one address; the per-sender limits of the host's object stop a single sender long before it.
@@ -766,13 +766,13 @@ A deployment is configured in `gateway/cloudflare.config.ts` and `gateway/modes.
 | Secret | `LIMIT_KEY` | At least 32 random bytes, base64url: the key of the client address, host and token counters |
 | Secret | `NOTIFY_KEY` | The notification key: a P-256 private key, 32 bytes, base64url. The apps have its public key built in. Without it, or without the APNs secrets, `/v1/notify` answers `500` and the relay works as ever |
 | Secret | `APNS_KEY`, `APNS_KEY_ID`, `APNS_TEAM_ID` | The APNs signing key (PKCS#8 PEM), its id and the team's |
-| Variable | `NOTIFY_APPS` | The bundle identifiers of the deployment's apps |
+| Secret | `NOTIFY_APPS` | The bundle identifiers of the deployment's apps, separated by commas. Not secret in itself: it is given with the secrets so that the repository names no deployment's apps |
 | Rate limit | `NOTIFY_LIMITER` | 60 notifications a minute, counted for each host and for each token |
-| Rate limit | `CLIENT_IP_LIMITER` | 600 relay requests a minute per client address |
+| Rate limit | `CLIENT_IP_LIMITER` | 600 requests a minute per client address, `/v1/relay` and `/v1/notify` together |
 | Durable Object | `HostRoom` | One per host: its relay connection. Stores nothing |
 
 - **Modes.** `sandbox` serves development builds and `production` release builds. `test` (the tests) and `development` (`cf dev`) get a local Worker. Any other mode is refused, so a typo can't pick a deployment.
-- **Logs.** The gateway logs one line per relay request and per host connection request: its path and status, and the reason when the Worker itself refuses it (the host object's answers, such as `409`, `429`, `503` and `504`, log only their status). Health checks and other paths aren't logged, nor are keys, grants or messages. Only `sandbox` keeps them, in Workers Logs; `production` keeps no request logs and no traces ([08-setup-and-operations](08-setup-and-operations.md#privacy)).
+- **Logs.** The gateway logs one line per relay request, per notification and per host connection request: its path and status, and the reason when the Worker itself refuses it (the host object's answers, such as `409`, `429`, `503` and `504`, log only their status) or APNs doesn't take it. Health checks and other paths aren't logged, nor are keys, grants, addresses, tokens or messages. Only `sandbox` keeps them, in Workers Logs; `production` keeps no request logs and no traces ([08-setup-and-operations](08-setup-and-operations.md#privacy)).
 - **Gateway URL.** The daemon takes the gateway from `relay.gateway` in its config ([08-setup-and-operations](08-setup-and-operations.md#configuration)) or from the Mac app, which gives only an `https` URL to a public host name.
 
 ### What the gateway checks, and what it can do

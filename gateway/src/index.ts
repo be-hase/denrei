@@ -1,5 +1,5 @@
 // denrei gateway: a Cloudflare Worker that relays devices' sealed requests to the hosts that
-// granted them (docs/spec/04-transport.md#relay).
+// granted them, and hands hosts' notifications to APNs (docs/spec/04-transport.md).
 
 import type { Env } from "./config";
 import { defaultDeps, handle } from "./handlers";

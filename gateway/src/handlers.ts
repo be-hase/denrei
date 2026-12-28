@@ -1,14 +1,15 @@
 // The gateway's endpoints (docs/spec/04-transport.md#relay).
 
 import { fromUtf8, unb64url } from "./bytes";
-import { type Config, type Env, loadConfig } from "./config";
+import { type Config, type Env, loadConfig, loadNotify } from "./config";
 import { p256PublicKey } from "./crypto";
-import { Refusal, malformed, tooLarge } from "./errors";
-import { type ClientLimits, clientLimits, ipKey } from "./limits";
+import { Refusal, forbidden, malformed, tooLarge } from "./errors";
+import { type ClientLimits, NOTIFY_LIMIT, clientLimits, counterName, ipKey } from "./limits";
+import { type NotifyConfig, checkNotify, deliver } from "./notify";
 import { checkRelay, roomName } from "./relay";
 import type { HostRoom } from "./room";
 
-/** The largest relay request body: a 6 KiB message, base64url again in the signed body. */
+/** The largest request body: a relay request's 6 KiB message, base64url again in the signed body. */
 export const MAX_BODY = 12 * 1024;
 
 export interface Deps {
@@ -17,6 +18,8 @@ export interface Deps {
   /** Every POST per client IP, before its body is read. */
   clientLimits: ClientLimits;
   log(entry: Record<string, unknown>): void;
+  /** Asks APNs. */
+  fetch: typeof fetch;
   /** The hosts' relay objects. */
   rooms: DurableObjectNamespace<HostRoom>;
 }
@@ -27,6 +30,7 @@ export function defaultDeps(env: Env, rooms: DurableObjectNamespace<HostRoom>): 
     now: () => Math.floor(Date.now() / 1000),
     clientLimits: clientLimits(env.CLIENT_IP_LIMITER),
     log: (entry) => console.log(JSON.stringify(entry)),
+    fetch: (...args) => fetch(...args),
   };
 }
 
@@ -69,7 +73,7 @@ async function readBody(req: Request, max = MAX_BODY): Promise<string> {
   }
 }
 
-/** Logged facts about one request; never keys, grants or messages. */
+/** Logged facts about one request; never keys, grants, addresses, tokens or messages. */
 type Facts = Record<string, unknown>;
 
 export async function handle(req: Request, env: Env, deps: Deps): Promise<Response> {
@@ -77,6 +81,7 @@ export async function handle(req: Request, env: Env, deps: Deps): Promise<Respon
   const facts: Facts = { path };
   const routes: Record<string, (cfg: Config, ip: string) => Promise<Response>> = {
     "/v1/relay": async () => relay(await readBody(req), deps),
+    "/v1/notify": async (cfg) => notify(await readBody(req), env, cfg, deps, facts),
   };
 
   if (path === "/v1/healthz") {
@@ -142,4 +147,37 @@ async function relay(text: string, deps: Deps): Promise<Response> {
   const answer = await deps.rooms.get(deps.rooms.idFromName(roomName(r.host))).relay(r);
   const retry = answer.body.retry_after;
   return json(answer.status, answer.body, typeof retry === "number" ? { "retry-after": String(retry) } : {});
+}
+
+/** `POST /v1/notify`: a host's request to notify a device that gave it its address. */
+async function notify(text: string, env: Env, cfg: Config, deps: Deps, facts: Facts): Promise<Response> {
+  let config: NotifyConfig;
+  try {
+    config = await loadNotify(env);
+  } catch (e) {
+    facts.config = e instanceof Error ? e.message : String(e);
+    throw new Refusal(500, "misconfigured");
+  }
+  const now = deps.now();
+  const n = await checkNotify(text, now);
+  if (!config.apps.includes(n.app)) throw forbidden("app");
+  const take = async (what: "host" | "token", value: string) => {
+    const { success } = await env.NOTIFY_LIMITER.limit({ key: await counterName(cfg.limitKey, what, value) });
+    if (!success) throw new Refusal(429, "rate limited", NOTIFY_LIMIT.period);
+  };
+  await take("host", n.host);
+  const r = await deliver(n, config, now, deps.fetch, (token) => take("token", token));
+  switch (r.is) {
+    case "sent":
+      return json(200, { sent: true });
+    case "gone":
+      facts.apns = r.reason;
+      return json(410, { error: "gone" });
+    case "later":
+      facts.apns = r.reason;
+      return json(503, { error: "push service", retry_after: r.retryAfter }, { "retry-after": String(r.retryAfter) });
+    case "refused":
+      facts.apns = r.reason;
+      throw new Refusal(500, "misconfigured");
+  }
 }

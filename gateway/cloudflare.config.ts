@@ -25,6 +25,14 @@ export default defineConfig(({ mode }) => {
       },
       env: {
         LIMIT_KEY: bindings.secret(),
+        // Notifications. `cf deploy` wants a value for each. With one that is "unset" the
+        // relay works, and /v1/notify answers 500.
+        NOTIFY_KEY: bindings.secret(),
+        APNS_KEY: bindings.secret(),
+        APNS_KEY_ID: bindings.secret(),
+        APNS_TEAM_ID: bindings.secret(),
+        /** The apps' bundle identifiers: no secret, but each deployment's own. */
+        NOTIFY_APPS: bindings.secret(),
         /**
          * 600 POSTs per minute per client IP (/64 for IPv6), before the body is read or any
          * signature is checked. Counted per Cloudflare location.
@@ -32,6 +40,11 @@ export default defineConfig(({ mode }) => {
         CLIENT_IP_LIMITER: bindings.rateLimit({
           namespace: d.clientNamespace,
           simple: { limit: 600, period: 60 },
+        }),
+        /** 60 notifications per minute per host, and per token. Counted per location too. */
+        NOTIFY_LIMITER: bindings.rateLimit({
+          namespace: d.notifyNamespace,
+          simple: { limit: 60, period: 60 },
         }),
       },
       exports: {

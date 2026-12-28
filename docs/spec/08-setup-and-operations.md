@@ -336,13 +336,13 @@ Debug builds are signed for development and use the development gateway: these a
 
 ### Deploy your gateway
 
-The gateway is a Cloudflare Worker, deployed with the `cf` CLI that `npm ci` installs. `gateway/modes.ts` has a mode for each kind of build: `sandbox` for Debug builds and `production` for Release builds. Each mode has a Worker name, a rate-limit namespace ID (`clientNamespace`), which must be unique among your account's rate limiters (change it if it collides), and whether Workers Logs keep its logs.
+The gateway is a Cloudflare Worker, deployed with the `cf` CLI that `npm ci` installs. `gateway/modes.ts` has a mode for each kind of build: `sandbox` for Debug builds and `production` for Release builds. Each mode has a Worker name, two rate-limit namespace IDs (`clientNamespace`, `notifyNamespace`), which must be unique among your account's rate limiters (change one that collides), and whether Workers Logs keep its logs.
 
 ```sh
 cd gateway
 npm ci
 npx cf auth login --mode sandbox   # every cf command here needs a mode
-npm run secrets -- sandbox         # writes secrets.sandbox.json (ignored by git, mode 0600), with a new LIMIT_KEY
+npm run secrets -- sandbox --apns-key ~/AuthKey_<id>.p8 --team <Team ID> --apps <bundle ID>   # writes secrets.sandbox.json (ignored by git, mode 0600)
 npx cf deploy --mode sandbox --secrets-file secrets.sandbox.json
 curl https://denrei-gateway-sandbox.<your-subdomain>.workers.dev/v1/healthz   # ok
 cd ..
@@ -352,9 +352,13 @@ The Worker is served under your account's workers.dev subdomain, with the mode's
 
 Every `cf` command run in `gateway/` evaluates `cloudflare.config.ts`, so each one needs `--mode`, `cf auth login` included. The configuration refuses a mode other than `sandbox`, `production`, `test` and `development`. `cf build` and `cf deploy` without `--mode` use Vite's default mode, `production`, which the configuration can't tell from an explicit one: always pass it. The package scripts (`npm run deploy:sandbox`, `npm run deploy:production`) do.
 
-The gateway's one secret is `LIMIT_KEY`, the key that names its per-IP rate-limit counters. The counters last a minute, so replacing the key costs nothing, and the file needs no backup: `npm run secrets -- <sandbox|production>` keeps the key of an existing file and makes a new one otherwise. The first deploy needs `--secrets-file`; later deploys (`npm run deploy:sandbox`) keep the secret.
+The secrets file has two keys and what notifications need. `npm run secrets -- <sandbox|production>` keeps what an existing file has, and makes the keys otherwise. The first deploy needs `--secrets-file`; later deploys (`npm run deploy:sandbox`) keep the secrets. `cf deploy` refuses a Worker that lacks a secret the configuration declares: one that has only some of them takes `--secrets-file` once more.
 
-The sandbox gateway keeps Workers Logs: `npx cf observability tail --mode sandbox --worker denrei-gateway-sandbox` follows them, one line per relay request or host connection, with the Worker's reason when it refuses one. [gateway/README.md](../../gateway/README.md) describes the endpoints, the configuration and the rate limits.
+- **`LIMIT_KEY`** names the rate-limit counters. They last a minute, so replacing the key costs nothing.
+- **`NOTIFY_KEY`** is the key that the apps seal their push tokens to. The script prints its public key, which goes into `ios/Config/Local.xcconfig` ([Local settings](#local-settings)). Back the file up: with a new key there are no notifications until the app is built and installed again.
+- **The APNs key** is made in the developer portal (Certificates, Identifiers & Profiles > Keys, with Apple Push Notifications service on), and its `.p8` file can be downloaded once. Give the script the file, your Team ID and the iOS app's bundle ID. Without them everything but notifications works: the file says `unset` for each.
+
+The sandbox gateway keeps Workers Logs: `npx cf observability tail --mode sandbox --worker denrei-gateway-sandbox` follows them, one line per relay request, notification or host connection, with the Worker's reason when it refuses one. [gateway/README.md](../../gateway/README.md) describes the endpoints, the configuration and the rate limits.
 
 ### Local settings
 
@@ -369,6 +373,7 @@ cp mac/Config/Local.xcconfig.example mac/Config/Local.xcconfig
 | --- | --- | --- |
 | both | `DEVELOPMENT_TEAM` | Your Team ID |
 | both | `DENREI_GATEWAY_URL_DEVELOPMENT`, `DENREI_GATEWAY_URL_PRODUCTION` | Your gateways, written `https:/$()/host` (`$()` keeps `//` from starting a comment). Debug builds use the development one, Release builds the production one. Empty (the default in `Base.xcconfig`) means none: the iOS app then works on the local network only, and so does the Mac app unless its daemon's `relay.gateway` names one. The Mac app's gateway must be `https` to a public host name, which workers.dev is |
+| `ios/` | `DENREI_NOTIFY_KEY_DEVELOPMENT`, `DENREI_NOTIFY_KEY_PRODUCTION` | Optional: your gateways' public notification keys, as `npm run secrets` prints them. Empty: the app has no notifications |
 | `ios/` | `DENREI_BUNDLE_PREFIX` | The iOS app's bundle ID; the extensions, App Groups and keychain group follow from it |
 | `mac/` | `DENREI_MAC_BUNDLE_ID` | The Mac app's bundle ID |
 | `mac/` | `CODE_SIGN_IDENTITY` | `Apple Development` for Debug builds signed by your team |
@@ -551,7 +556,7 @@ The official builds ([ADR-0011](../adr/0011-official-builds-and-push-gateway.md)
 
    ```sh
    cd gateway
-   npm run secrets -- production
+   npm run secrets -- production --apns-key ~/AuthKey_<id>.p8 --team <Team ID> --apps <bundle ID>
    npx cf deploy --mode production --secrets-file secrets.production.json
    curl https://denrei-gateway.<your-subdomain>.workers.dev/v1/healthz        # ok
    cd ..
@@ -559,7 +564,7 @@ The official builds ([ADR-0011](../adr/0011-official-builds-and-push-gateway.md)
 
    The production gateway keeps no request logs, for the App Privacy answer [below](#privacy): `cloudflare.config.ts` turns its Workers Logs, traces and Logpush off on every deploy (`logs` in `gateway/modes.ts`). After the first deploy, check in the Cloudflare dashboard that the Worker's Workers Logs are off and that no Logpush job takes its requests. The dashboard's live view shows live logs without keeping them; `npx cf observability tail` needs Workers Logs, so it works only for the sandbox gateway.
 
-   Its one secret, `LIMIT_KEY`, is in `secrets.production.json` (ignored by git, mode `0600`) and in Cloudflare. It needs no backup: a new one costs nothing ([Deploy your gateway](#deploy-your-gateway)). Later deploys (`npm run deploy:production`) keep it.
+   Its secrets are in `secrets.production.json` (ignored by git, mode `0600`) and in Cloudflare, which doesn't show them again. Back the file up: released apps have the public half of its `NOTIFY_KEY` built in ([Deploy your gateway](#deploy-your-gateway)). Later deploys (`npm run deploy:production`) keep them.
 6. The update signing key, for the Mac app's in-app updates ([The update signing key](#the-update-signing-key)), on the Mac that publishes releases:
 
    ```sh

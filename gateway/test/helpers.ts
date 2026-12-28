@@ -43,8 +43,33 @@ export async function newPair(): Promise<KeyPair> {
   return { priv: k.privateKey, pub: k.publicKey, raw: b64url(raw) };
 }
 
+let apns: { pem: string; pub: CryptoKey } | undefined;
+
+/** An APNs signing key made for the tests, as Apple's file has it, and what checks it. */
+export async function apnsPair(): Promise<{ pem: string; pub: CryptoKey }> {
+  if (apns === undefined) {
+    const k = (await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"])) as CryptoKeyPair;
+    const der = new Uint8Array((await crypto.subtle.exportKey("pkcs8", k.privateKey)) as ArrayBuffer);
+    const lines = btoa(String.fromCharCode(...der)).match(/.{1,64}/g)!;
+    apns = { pem: `-----BEGIN PRIVATE KEY-----\n${lines.join("\n")}\n-----END PRIVATE KEY-----\n`, pub: k.publicKey };
+  }
+  return apns;
+}
+
+const apnsKey = async () => (await apnsPair()).pem;
+
 export async function testEnv(overrides: Partial<Env> = {}): Promise<Env> {
-  return { LIMIT_KEY, CLIENT_IP_LIMITER: workerEnv.CLIENT_IP_LIMITER, ...overrides };
+  return {
+    LIMIT_KEY,
+    NOTIFY_KEY: b64url(unhex(vectors.notify.gateway_secret)),
+    APNS_KEY: await apnsKey(),
+    APNS_KEY_ID: "KEY1234567",
+    APNS_TEAM_ID: "TEAM123456",
+    NOTIFY_APPS: "app.other, app.example",
+    CLIENT_IP_LIMITER: workerEnv.CLIENT_IP_LIMITER,
+    NOTIFY_LIMITER: { limit: async () => ({ success: true }) } as RateLimit,
+    ...overrides,
+  };
 }
 
 /** In-memory client limits: `limit` requests per client IP key. */
@@ -70,6 +95,9 @@ export function testDeps(over: Partial<Deps> = {}): Deps & { logs: Record<string
     clientLimits: openClientLimits,
     log: (e) => logs.push(e),
     rooms: workerExports.HostRoom,
+    fetch: async () => {
+      throw new Error("no requests in this test");
+    },
     ...over,
     logs,
   };

@@ -1,8 +1,9 @@
 """The gateway Worker itself, run locally for the end-to-end scripts.
 
 `LocalWorker` runs gateway/scripts/local-worker.mjs, which builds the Worker and runs it in
-workerd through Miniflare, with a LIMIT_KEY made for the run. `url` is the Worker's
-address.
+workerd through Miniflare, with secrets made for the run. `url` is the Worker's address,
+`notify_key` the public key that push tokens are sealed to, and `pushes` a queue of what it
+sent to APNs, which the script stands in for.
 
 Needs Node.js and the gateway's packages (`npm ci` in gateway/).
 """
@@ -24,6 +25,7 @@ class LocalWorker:
     def __init__(self):
         self.proc = None
         self._stderr = []
+        self.pushes = queue.Queue()
         try:
             self._start()
         except BaseException:
@@ -39,14 +41,26 @@ class LocalWorker:
             start_new_session=True)
         threading.Thread(target=self._drain_stderr, daemon=True).start()
         lines = queue.Queue()
-        threading.Thread(target=lambda: lines.put(self.proc.stdout.readline()), daemon=True).start()
+        threading.Thread(target=self._read_stdout, args=(lines,), daemon=True).start()
         try:
             line = lines.get(timeout=STARTUP)
         except queue.Empty:
             line = ""
         if not line:
             raise SystemExit("the local Worker didn't start:\n" + "".join(self._stderr[-40:]))
-        self.url = json.loads(line)["url"]
+        ready = json.loads(line)
+        self.url, self.notify_key = ready["url"], ready["notify_key"]
+
+    def _read_stdout(self, first):
+        first.put(self.proc.stdout.readline())
+        for line in self.proc.stdout:
+            # The Worker's own log lines come here too.
+            try:
+                push = json.loads(line).get("apns")
+            except (ValueError, AttributeError):
+                continue
+            if isinstance(push, dict) and "payload" in push:
+                self.pushes.put(push)
 
     def _drain_stderr(self):
         for line in self.proc.stderr:

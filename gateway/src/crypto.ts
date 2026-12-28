@@ -1,4 +1,7 @@
-// Signatures and MACs: P-256 ECDSA for hosts and senders, HMAC-SHA-256 for naming counters.
+// Signatures and MACs: P-256 ECDSA for hosts, senders and the APNs provider token,
+// HMAC-SHA-256 for naming counters. And what is sealed to the gateway: HPKE.
+
+import { Aes256Gcm, CipherSuite, DhkemP256HkdfSha256, HkdfSha256 } from "@hpke/core";
 
 const P256 = { name: "ECDSA", namedCurve: "P-256" } as const;
 const ECDSA_SHA256 = { name: "ECDSA", hash: "SHA-256" } as const;
@@ -40,4 +43,33 @@ export async function hmacKey(raw: Uint8Array): Promise<CryptoKey> {
 
 export async function hmac(key: CryptoKey, message: Uint8Array): Promise<Uint8Array> {
   return new Uint8Array(await crypto.subtle.sign("HMAC", key, message));
+}
+
+/** Imports the key that signs APNs provider tokens: a PKCS#8 key in PEM, Apple's `.p8` file. */
+export async function p256SigningKey(pem: string): Promise<CryptoKey> {
+  const der = Uint8Array.from(atob(pem.replace(/-----(BEGIN|END) [A-Z ]+-----|\s/g, "")), (c) => c.charCodeAt(0));
+  return crypto.subtle.importKey("pkcs8", der, P256, false, ["sign"]);
+}
+
+export async function p256Sign(key: CryptoKey, message: Uint8Array): Promise<Uint8Array> {
+  return new Uint8Array(await crypto.subtle.sign(ECDSA_SHA256, key, message));
+}
+
+/** The suite of everything that is sealed (docs/spec/06-security.md#sealed-messages). */
+const suite = new CipherSuite({ kem: new DhkemP256HkdfSha256(), kdf: new HkdfSha256(), aead: new Aes256Gcm() });
+
+/** Imports a P-256 private key for `hpkeOpen`: the 32-byte scalar. */
+export async function hpkePrivateKey(raw: Uint8Array): Promise<CryptoKey> {
+  return suite.kem.deserializePrivateKey(raw);
+}
+
+/** Opens `enc (65) || ciphertext`, sealed in HPKE's base mode under `info`. Null when it doesn't open. */
+export async function hpkeOpen(key: CryptoKey, info: Uint8Array, sealed: Uint8Array): Promise<Uint8Array | null> {
+  if (sealed.length < 65 + 16 || sealed[0] !== 0x04) return null;
+  try {
+    const opened = await suite.open({ recipientKey: key, enc: sealed.slice(0, 65), info }, sealed.slice(65));
+    return new Uint8Array(opened);
+  } catch {
+    return null;
+  }
 }

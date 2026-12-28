@@ -1,29 +1,62 @@
 // Writes secrets.<mode>.json, the gateway's secrets for `cf deploy --secrets-file`:
-//   npm run secrets -- <sandbox|production>
+//   npm run secrets -- <sandbox|production> [--apns-key AuthKey_<id>.p8] [--team <id>] [--apps <id>,<id>]
 //
-// The one secret is LIMIT_KEY, 32 random bytes that name the client IPs' rate-limit counters.
-// The script keeps the key of an existing file and makes one otherwise, or in place of one the
-// Worker wouldn't take. Replacing it costs nothing: the counters last a minute. The file is ignored by git and written with mode 0600.
-import { randomBytes } from "node:crypto";
+// LIMIT_KEY, 32 random bytes, names the rate-limit counters. Replacing it costs nothing: the
+// counters last a minute. NOTIFY_KEY is the private key that the apps seal their push tokens
+// to, and the apps have its public key built in: losing it takes new app builds, so back the
+// file up. The rest is what sending through APNs needs, from the options. `cf deploy` refuses
+// a file without a secret the configuration declares, so one not given yet is written as
+// "unset", which the Worker reads as missing.
+//
+// The script keeps what an existing file has, and makes the two keys otherwise. A LIMIT_KEY the
+// Worker wouldn't take is replaced; for a NOTIFY_KEY the script stops instead. It prints the
+// public notification key, for the app's DENREI_NOTIFY_KEY settings, and no secret. The file is
+// ignored by git and written with mode 0600.
+import { createECDH, createPrivateKey, randomBytes } from "node:crypto";
 import { chmodSync, closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { parseArgs } from "node:util";
 
-export const USAGE = "usage: npm run secrets -- <sandbox|production>";
+export const USAGE =
+  "usage: npm run secrets -- <sandbox|production> [--apns-key AuthKey_<id>.p8] [--team <id>] [--apps <id>,<id>]";
 
 /** A failure whose message is safe to print: it never holds secret values. */
 export class SecretsError extends Error {}
 
+/** What stands for a value not given yet (src/config.ts). */
+export const UNSET = "unset";
+
 /** Whether `key` is a LIMIT_KEY the Worker takes: at least 32 bytes in base64url, unpadded. */
 export function validKey(key) {
-  return /^[A-Za-z0-9_-]+$/.test(key) && key.length % 4 !== 1 && Buffer.from(key, "base64url").length >= 32;
+  const raw = Buffer.from(key, "base64url");
+  return raw.length >= 32 && raw.toString("base64url") === key;
 }
 
-/**
- * Reads the LIMIT_KEY of an existing secrets file, without ever printing its contents;
- * `undefined` for none, or for one the Worker wouldn't take.
- */
-function existingKey(path) {
+/** The public key of a NOTIFY_KEY, base64url of the SEC1 point; `undefined` for one the Worker wouldn't take. */
+export function publicKey(key) {
+  if (typeof key !== "string") return undefined;
+  const raw = Buffer.from(key.trim(), "base64url");
+  // As the Worker reads it: the one text for these 32 bytes.
+  if (raw.length !== 32 || raw.toString("base64url") !== key.trim()) return undefined;
+  try {
+    const ecdh = createECDH("prime256v1");
+    ecdh.setPrivateKey(raw);
+    return ecdh.getPublicKey("base64url", "uncompressed");
+  } catch {
+    return undefined;
+  }
+}
+
+function newNotifyKey() {
+  const ecdh = createECDH("prime256v1");
+  ecdh.generateKeys();
+  // The scalar without the leading zeros that Node leaves out.
+  return Buffer.concat([Buffer.alloc(32), ecdh.getPrivateKey()]).subarray(-32).toString("base64url");
+}
+
+/** Reads an existing secrets file, without ever printing its contents. */
+function readSecrets(path) {
   let text;
   try {
     text = readFileSync(path, "utf8");
@@ -37,8 +70,22 @@ function existingKey(path) {
     // The parser's message quotes the text around the error, which may be a secret.
     throw new SecretsError(`${path} is not valid JSON`);
   }
-  const key = value !== null && typeof value === "object" ? value.LIMIT_KEY : undefined;
-  return typeof key === "string" && validKey(key.trim()) ? key.trim() : undefined;
+  if (value === null || typeof value !== "object" || Array.isArray(value)) throw new SecretsError(`${path} isn't a JSON object`);
+  return value;
+}
+
+/** Apple's `.p8` file, whose name has the key's id. */
+function readApnsKey(path) {
+  const id = /^AuthKey_([A-Z0-9]{10})\.p8$/.exec(basename(path))?.[1];
+  if (id === undefined) throw new SecretsError("--apns-key: the file's name isn't AuthKey_<10 characters>.p8, as Apple gives it");
+  try {
+    const key = createPrivateKey(readFileSync(path, "utf8"));
+    if (key.asymmetricKeyDetails?.namedCurve !== "prime256v1") throw new Error();
+    // The Worker takes PKCS#8 only.
+    return { APNS_KEY: key.export({ type: "pkcs8", format: "pem" }), APNS_KEY_ID: id };
+  } catch {
+    throw new SecretsError("--apns-key: not a P-256 key that can be read");
+  }
 }
 
 /** Writes `path` with mode 0600, through a temporary file renamed over it. */
@@ -61,20 +108,58 @@ function writePrivate(path, text) {
   }
 }
 
-/** Writes the secrets file of `mode` in `dir`. Returns its path and whether its key is new. */
-export function writeSecrets({ mode, dir = "." }) {
+/**
+ * Writes the secrets file of `mode` in `dir`. Returns its path, which keys are new, the public
+ * notification key, and what notifications still lack.
+ */
+export function writeSecrets({ mode, dir = ".", apnsKey, team, apps }) {
   if (mode !== "sandbox" && mode !== "production") throw new SecretsError(USAGE);
   const path = join(resolve(dir), `secrets.${mode}.json`);
-  const existing = existsSync(path) ? existingKey(path) : undefined;
-  const secrets = { LIMIT_KEY: existing ?? randomBytes(32).toString("base64url") };
+  const old = existsSync(path) ? readSecrets(path) : {};
+  const newKeys = [];
+  let limitKey = typeof old.LIMIT_KEY === "string" ? old.LIMIT_KEY.trim() : "";
+  if (!validKey(limitKey)) {
+    limitKey = randomBytes(32).toString("base64url");
+    newKeys.push("LIMIT_KEY");
+  }
+  let notifyKey = old.NOTIFY_KEY;
+  if (notifyKey === undefined) {
+    notifyKey = newNotifyKey();
+    newKeys.push("NOTIFY_KEY");
+  }
+  const notifyPublic = publicKey(notifyKey);
+  if (notifyPublic === undefined) {
+    throw new SecretsError(`the NOTIFY_KEY in ${path} isn't one the Worker takes: put the right one back, or remove it to make a new one, which needs new app builds`);
+  }
+  const secrets = {
+    LIMIT_KEY: limitKey,
+    NOTIFY_KEY: notifyKey,
+    APNS_KEY: old.APNS_KEY,
+    APNS_KEY_ID: old.APNS_KEY_ID,
+    ...(apnsKey === undefined ? {} : readApnsKey(apnsKey)),
+    APNS_TEAM_ID: team ?? old.APNS_TEAM_ID,
+    NOTIFY_APPS: apps ?? old.NOTIFY_APPS,
+  };
+  const missing = Object.keys(secrets).filter((name) => typeof secrets[name] !== "string" || ["", UNSET].includes(secrets[name].trim()));
+  for (const name of missing) secrets[name] = UNSET;
   writePrivate(path, `${JSON.stringify(secrets, null, 2)}\n`);
-  return { path, newKey: existing === undefined };
+  return { path, newKeys, notifyPublic, missing };
 }
 
 function main(argv) {
-  if (argv.length !== 1) throw new SecretsError(USAGE);
-  const { path, newKey } = writeSecrets({ mode: argv[0] });
-  console.error(newKey ? `wrote ${path} with a new LIMIT_KEY` : `wrote ${path} (kept its LIMIT_KEY)`);
+  let parsed;
+  try {
+    const text = { type: "string" };
+    parsed = parseArgs({ args: argv, allowPositionals: true, options: { "apns-key": text, team: text, apps: text } });
+  } catch {
+    throw new SecretsError(USAGE);
+  }
+  const { values, positionals } = parsed;
+  if (positionals.length !== 1) throw new SecretsError(USAGE);
+  const r = writeSecrets({ mode: positionals[0], apnsKey: values["apns-key"], team: values.team, apps: values.apps });
+  console.error(`wrote ${r.path} ${r.newKeys.length > 0 ? `with a new ${r.newKeys.join(" and ")}` : "(kept its keys)"}`);
+  console.error(`the public notification key: ${r.notifyPublic}`);
+  if (r.missing.length > 0) console.error(`notifications also need: ${r.missing.join(", ")}`);
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {

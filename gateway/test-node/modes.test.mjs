@@ -11,8 +11,8 @@ describe("modes", () => {
     expect(deploymentFor("development").name).toBe("denrei-gateway-dev");
   });
 
-  it("give the rate limiter of every mode a namespace of its own", () => {
-    const all = [...Object.values(deployments), deploymentFor("test")].map((d) => d.clientNamespace);
+  it("give the rate limiters of every mode a namespace of their own", () => {
+    const all = [...Object.values(deployments), deploymentFor("test")].flatMap((d) => [d.clientNamespace, d.notifyNamespace]);
     expect(all.every((n) => /^[0-9]+$/.test(n))).toBe(true);
     expect(new Set(all).size).toBe(all.length);
   });

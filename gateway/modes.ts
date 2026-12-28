@@ -7,6 +7,8 @@ export interface Deployment {
   name: string;
   /** The rate-limit namespace ID: any integer unique among your account's rate limiters. */
   clientNamespace: string;
+  /** The same, for the notifications' limiter. */
+  notifyNamespace: string;
   /**
    * Whether Workers Logs take the Worker's logs, kept by Cloudflare and streamed by
    * `cf observability tail`. Off for production, which keeps no request logs
@@ -16,11 +18,16 @@ export interface Deployment {
 }
 
 export const deployments: Record<string, Deployment> = {
-  sandbox: { name: "denrei-gateway-sandbox", clientNamespace: "4721", logs: true },
-  production: { name: "denrei-gateway", clientNamespace: "4722", logs: false },
+  sandbox: { name: "denrei-gateway-sandbox", clientNamespace: "4721", notifyNamespace: "4724", logs: true },
+  production: { name: "denrei-gateway", clientNamespace: "4722", notifyNamespace: "4725", logs: false },
 };
 
-const local: Deployment = { name: "denrei-gateway-dev", clientNamespace: "4720", logs: false };
+const local: Deployment = {
+  name: "denrei-gateway-dev",
+  clientNamespace: "4720",
+  notifyNamespace: "4723",
+  logs: false,
+};
 
 const modes: Record<string, Deployment> = { ...deployments, test: local, development: local };
 
