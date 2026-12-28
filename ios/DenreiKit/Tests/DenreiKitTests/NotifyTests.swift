@@ -88,7 +88,7 @@ import Testing
     /// A message of this Mac's.
     private func sealed(_ json: String, by signer: P256.Signing.PrivateKey? = nil) throws -> String {
         Base64URL.encode(try Sealed.seal(
-            .notify, hostID: KeyID(publicKey: host.publicKey), deviceID: KeyID(publicKey: device.publicKey), signer: signer ?? host,
+            hostID: KeyID(publicKey: host.publicKey), deviceID: KeyID(publicKey: device.publicKey), signer: signer ?? host,
             recipient: .init(x963Representation: v.content.notify_public), payload: Data(json.utf8)))
     }
 
@@ -97,10 +97,31 @@ import Testing
     }
 
     @Test func aMessageOpensToWhatTheMacWrote() throws {
-        #expect(Sealed.info(.notify, hostID: KeyID(publicKey: host.publicKey), deviceID: KeyID(publicKey: device.publicKey)) == v.content.info)
+        #expect(Sealed.info(hostID: KeyID(publicKey: host.publicKey), deviceID: KeyID(publicKey: device.publicKey)) == v.content.info)
         let content = try keys().open(try #require(arrived()))
         #expect(content.event == "j5qZdF7ve7kK5TnLPr3AQA" && content.t == v.now && content.reason == .approval)
         #expect(content.session == "claude:6f1e2a3b-0000-4000-8000-000000000000" && content.title == "Fix the “login” tests")
+    }
+
+    @Test func aSealedMessageIsCheckedWhole() throws {
+        let (hostID, deviceID) = (KeyID(publicKey: host.publicKey), KeyID(publicKey: device.publicKey))
+        let key = try P256.KeyAgreement.PrivateKey(rawRepresentation: v.content.notify_secret)
+        func open(_ sealed: Data, host: KeyID? = nil, sender: P256.Signing.PublicKey? = nil) throws -> Data {
+            try Sealed.open(
+                hostID: host ?? hostID, deviceID: deviceID, sender: sender ?? self.host.publicKey, recipient: key, sealed: sealed)
+        }
+        let sealed = try Base64URL.decode(v.content.message)
+        #expect(try open(sealed) == Data(v.content.json.utf8))
+        #expect(throws: DenreiError.badSignature) { try open(sealed, sender: device.publicKey) }
+        #expect(throws: DenreiError.crypto, "bound to the ids") { try open(sealed, host: deviceID, sender: device.publicKey) }
+        var tampered = sealed
+        tampered[tampered.count - 1] ^= 1
+        #expect(throws: DenreiError.crypto) { try open(tampered) }
+        // `enc` is an uncompressed point: a hybrid prefix is refused before anything else.
+        var hybrid = sealed
+        hybrid[0] = 0x06
+        #expect(throws: DenreiError.malformed("enc")) { try open(hybrid) }
+        #expect(throws: DenreiError.malformed("sealed")) { try open(sealed.prefix(80)) }
     }
 
     @Test func onlyThePairedMacsWordOpens() throws {
@@ -214,9 +235,5 @@ import Testing
         host.notifyTold = [.answer]
         let stored = try JSONDecoder().decode(PairedHost.self, from: JSONEncoder().encode(host))
         #expect(stored.notifies == true && stored.hubNotifies && stored.notifyOn == [.done] && stored.notifyTold == [.answer])
-        let again = stored.pairedAgain(as: PairedHost(key: host.key, name: "Mac", boxKey: host.boxKey, discoveryKey: nil, enrollment: 6))
-        #expect(again.notifyOn == [.done] && again.notifyTold.isEmpty)
-        _ = host.update(enrollment: 9)
-        #expect(host.notifyTold.isEmpty && host.notifyOn == [.done])
     }
 }

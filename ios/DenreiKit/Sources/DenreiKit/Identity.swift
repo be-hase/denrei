@@ -44,8 +44,6 @@ extension SecureEnclave.P256.Signing.PrivateKey: MessageSigner {
 }
 
 extension MessageSigner {
-    var id: KeyID { KeyID(publicKey: publicKey) }
-
     func signature(over message: Data) throws(DenreiError) -> Data {
         do { return try sign(message) } catch { throw .crypto }
     }
@@ -81,10 +79,4 @@ extension P256.KeyAgreement.PublicKey {
         guard bytes.count == 65, bytes.first == 0x04 else { throw .encoding("public key") }
         do { try self.init(x963Representation: bytes) } catch { throw .encoding("public key") }
     }
-}
-
-func sha256(_ parts: Data...) -> Data {
-    var h = SHA256()
-    for p in parts { h.update(data: p) }
-    return Data(h.finalize())
 }

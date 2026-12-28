@@ -1,6 +1,6 @@
 [package]
 name = "denrei-rtc"
-description = "denrei internet path: WebRTC data channels on str0m, with sockets, gathering and a C ABI"
+description = "denrei internet path: WebRTC data channels on str0m, with sockets and gathering"
 version.workspace = true
 edition.workspace = true
 repository.workspace = true

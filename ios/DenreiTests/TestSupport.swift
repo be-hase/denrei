@@ -220,12 +220,12 @@ nonisolated final class LoopbackDaemon: Sendable {
             channels.withLock { $0[index].ended = true }
         }
         do {
-            let h = try HostHandshake.respond(hostKey: hostKey, m1: try await frame(nw))
+            let h = try MacHandshake(hostKey: hostKey, m1: try await frame(nw))
             send(nw, h.m2)
-            let channel = try h.finish(m3: try await frame(nw), check: .key(device))
+            let channel = try h.finish(m3: try await frame(nw), device: device)
             while true {
-                guard let plain = try channel.open(try await frame(nw)), !plain.isEmpty,
-                      let message = try? JSONDecoder().decode([String: JSONValue].self, from: plain)
+                let plain = try channel.open(try await frame(nw))
+                guard !plain.isEmpty, let message = try? JSONDecoder().decode([String: JSONValue].self, from: plain)
                 else { continue }
                 channels.withLock { $0[index].messages.append(message) }
                 // A revoked device's channel: `unpaired` in place of welcome, and nothing more.
@@ -259,7 +259,7 @@ nonisolated final class LoopbackDaemon: Sendable {
 
     private static func frame(_ nw: NWConnection) async throws -> Data {
         let header = try await read(nw, 4)
-        let length = try LocalFrame.length(header: header)
+        let length = Int(header.reduce(UInt32(0)) { $0 << 8 | UInt32($1) })
         return length == 0 ? Data() : try await read(nw, length)
     }
 
@@ -276,7 +276,8 @@ nonisolated final class LoopbackDaemon: Sendable {
     }
 
     private static func send(_ nw: NWConnection, _ payload: Data) {
-        nw.send(content: try? LocalFrame.encode(payload), completion: .idempotent)
+        let length = withUnsafeBytes(of: UInt32(payload.count).bigEndian) { Data($0) }
+        nw.send(content: length + payload, completion: .idempotent)
     }
 
     /// The channels so far.

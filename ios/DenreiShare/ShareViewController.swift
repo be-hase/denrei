@@ -218,7 +218,7 @@ struct ShareView: View {
             // As the app will keep it: one that no channel takes is refused now.
             let command = Command(.promptSend(session: target.session, text: text))
             let entry = try? OutboxEntry(command: command, host: target.host, session: target.session, summary: OutboxEntry.sharedSummary)
-            guard let entry, entry.json.count <= Channel.maxPlaintext else {
+            guard let entry, entry.json.count <= DenreiKit.Command.maxBytes else {
                 problem = String(localized: "Too long to send.")
                 return
             }

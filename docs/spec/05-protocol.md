@@ -13,7 +13,7 @@ This document defines what the daemon and its devices say to each other: the rec
 | Handshake | `denrei-hs/1`: creates a channel and its keys; resumption moves a channel to another transport | [06-security](06-security.md#channel-handshake) |
 | Frames | On the local path, `u32` length-prefixed frames on a TCP connection; on the internet path, frames split into data channel messages | [04-transport](04-transport.md#framing), [04-transport](04-transport.md#ice) |
 
-The message formats are defined here. The Rust types are in `denrei-proto` (`daemon/crates/denrei-proto/src/lib.rs`; the pairing messages are in `denrei-daemon/src/pairing.rs`), and the Swift types in DenreiKit (`Messages.swift`, `SealedMessages.swift`, `Relay.swift`). What both sides must agree on byte for byte is in `protocol/`: the test vectors `protocol/vectors/denrei-1.json` ([Test vectors](#test-vectors)) and the 256 fingerprint words `protocol/fingerprint-words.txt`, one per byte value, from which both sides build the fingerprint words shown during pairing ([06-security](06-security.md#pairing)). `denrei-proto`, DenreiKit and the gateway's tests check their code against the vectors, and `denrei-app`, which reads for the apps what the Mac says of sessions and launches, does too.
+The message formats are defined here. The Rust types are in `denrei-proto` (`daemon/crates/denrei-proto/src/lib.rs`; the pairing messages are in `denrei-daemon/src/pairing.rs`), and the device's side of them in `denrei-device`, with the commands as the iPhone app writes them in DenreiKit (`Messages.swift`). What both sides must agree on byte for byte is in `protocol/`: the test vectors `protocol/vectors/denrei-1.json` ([Test vectors](#test-vectors)) and the 256 fingerprint words `protocol/fingerprint-words.txt`, one per byte value, from which both sides build the fingerprint words shown during pairing ([06-security](06-security.md#pairing)). `denrei-proto`, DenreiKit and the gateway's tests check their code against the vectors, and `denrei-app`, which reads for the apps what the Mac says of sessions and launches, does too. DenreiKit has the parts that the iPhone app reads and writes itself.
 
 Protocol identifier: `denrei/1`.
 
@@ -1528,7 +1528,7 @@ The application messages have a **revision**, an integer. This document describe
 - An absent (or null) `rev` is 1. An absent `min_rev` is the side's `rev`, and a `min_rev` above `rev` reads as `rev`. Either one that isn't an integer from 0 to 2^32 − 1 makes the message malformed.
 - Two sides fit when each one's `rev` is at least the other's `min_rev`. They then speak the lower of the two `rev`s. Otherwise the side whose `rev` is below the other's `min_rev` is too old.
 - **The window.** The revision changes only with a breaking change; releases that only add things keep it, so any two of them work together. A side keeps speaking older revisions for as long as it can: it raises `min_rev` only when keeping a revision costs more than it is worth, and never above the revision before its own. So an app and a Mac one revision apart always work together, whichever is newer, and further apart they do too while `min_rev` allows.
-- Today `rev` and `min_rev` are both 1 on both sides: `denrei-proto` (`revision.rs`) and DenreiKit (`Revision.swift`), checked against the `revisions` test vectors.
+- Today `rev` and `min_rev` are both 1 on both sides, which take them from `denrei-proto` (`revision.rs`), checked against the `revisions` test vectors.
 
 ### What changes without a new revision
 

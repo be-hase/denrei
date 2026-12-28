@@ -1,10 +1,5 @@
 // swift-tools-version: 6.2
-import Foundation
 import PackageDescription
-
-/// denrei-ios, the internet path and the app's core in one static library: built by scripts/build-rtc-xcframework.sh.
-/// DENREI_RTC_XCFRAMEWORK (relative to this directory) points to a test build of it instead.
-let rtc = ProcessInfo.processInfo.environment["DENREI_RTC_XCFRAMEWORK"] ?? "../build/DenreiRtc.xcframework"
 
 let package = Package(
     name: "DenreiKit",
@@ -16,14 +11,15 @@ let package = Package(
         .executable(name: "denrei-swift-dev", targets: ["denrei-swift-dev"]),
     ],
     targets: [
-        .binaryTarget(name: "DenreiRtc", path: rtc),
+        // denrei-ios, the app's Rust code in one static library: built by scripts/build-rtc-xcframework.sh.
+        .binaryTarget(name: "DenreiRtc", path: "../build/DenreiRtc.xcframework"),
         // Localizable.xcstrings: the kit's text for the user (UserText.swift), in English and Japanese.
-        .target(name: "DenreiKit", dependencies: ["DenreiRtc"], resources: [.process("Localizable.xcstrings")]),
-        // The app's core in the same library. Apart from DenreiKit: the app's extensions don't need it,
-        // and what isn't called isn't linked.
+        .target(name: "DenreiKit", resources: [.process("Localizable.xcstrings")]),
+        // The app's core and the device's, in Rust. Apart from DenreiKit: the app's extensions don't
+        // need them.
         .target(name: "DenreiAppCore", dependencies: ["DenreiRtc"]),
-        // A terminal device client for checking DenreiKit against the daemon (macOS only).
-        .executableTarget(name: "denrei-swift-dev", dependencies: ["DenreiKit"]),
+        // The app's Swift code in a terminal, for checking it against the daemon (macOS only).
+        .executableTarget(name: "denrei-swift-dev", dependencies: ["DenreiKit", "DenreiAppCore"]),
         .testTarget(name: "DenreiKitTests", dependencies: ["DenreiKit"]),
         .testTarget(name: "DenreiAppCoreTests", dependencies: ["DenreiAppCore", "DenreiKit"]),
     ]

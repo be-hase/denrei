@@ -423,11 +423,10 @@ cd ..
 
 The device must be connected (by cable, or on the same network after the first connection) and unlocked. `xcrun devicectl list devices` lists the devices and their names. Instead of the last two commands, you can run the `Denrei` scheme on the device from Xcode.
 
-The package DenreiKit links the app's Rust library, `denrei-ios`, as the binary target `DenreiRtc`. It has the device core (`denrei-device`), the internet path (`denrei-rtc`) and what an app makes of the Mac's messages (`denrei-app`) in one, since two Rust static libraries in an app clash. It is an xcframework with a slice for iOS devices, one for the simulator and one for macOS (arm64), which `swift test` and `denrei-swift-dev` use.
+The package DenreiKit has the app's Rust library, `denrei-ios`, as the binary target `DenreiRtc`, which its `DenreiAppCore` links. It has the device core (`denrei-device`), the internet path (`denrei-rtc`) and what an app makes of the Mac's messages (`denrei-app`) in one, since two Rust static libraries in an app clash. It is an xcframework with a slice for iOS devices, one for the simulator and one for macOS (arm64), which `swift test` and `denrei-swift-dev` use.
 
 - **When to build it.** Before `swift build`, `swift test`, `xcodegen` or `xcodebuild`, and again after `denrei-device`, `denrei-rtc`, `denrei-app` or `denrei-ios` changes.
-- **Size.** The library is built for size with full LTO, but for the app's core and `serde_json`, which every message of a Mac goes through and which are built for speed. It adds about 2.9 MB to the app's executable as installed: about 1.8 MB for the internet path and 1.1 MB for the app's core, which the extensions don't link (stripped, as an archive build does; a plain `xcodebuild build` keeps the symbols, which about doubles the difference).
-- **Another build.** `DENREI_RTC_XCFRAMEWORK` points DenreiKit at another xcframework, relative to `ios/DenreiKit` (the end-to-end test build below uses it).
+- **Size.** The library is built for size with full LTO, but for the app's core and `serde_json`, which every message of a Mac goes through and which are built for speed. It is about 3.5 MB of the app's executable as installed, which has about 8.8 MB (stripped, as an archive build does; a plain `xcodebuild build` keeps the symbols, which about doubles it). The extensions don't link it.
 
 ### Build and install the Android app
 
@@ -480,11 +479,11 @@ Without `--device`, `denrei dev-client` talks to the daemon over the local contr
 
 ### End-to-end checks
 
-The scripts in `scripts/` run a daemon in a temporary directory, and never touch your own Denrei, Claude Code or Codex setup. Each one's header says how to build what it needs. Those that play the device with `denrei dev-client` (`local-e2e.py`, `attach-e2e.py`, `launch-e2e.py`, `transcript-e2e.py`, `notify-e2e.py`), and `local-e2e.py --swift`, which starts a session as a local client, need a build with `--features dev-client`, and stop with that advice when the binary lacks it; the `e2e-unsignaled-classes` build of `internet-e2e.py` includes the feature.
+The scripts in `scripts/` run a daemon in a temporary directory, and never touch your own Denrei, Claude Code or Codex setup. Each one's header says how to build what it needs. Those that play the device with `denrei dev-client` (`local-e2e.py`, `attach-e2e.py`, `launch-e2e.py`, `transcript-e2e.py`, `notify-e2e.py`) need a build with `--features dev-client`, and stop with that advice when the binary lacks it; the `e2e-unsignaled-classes` build of `internet-e2e.py` includes the feature.
 
 | Script | Checks |
 | --- | --- |
-| `local-e2e.py` | Pairing and connecting over the local path, resuming a channel after a broken connection, revoking a device (which is told so on its next connection), and a device unpairing itself; with `--swift`, also a device that forgets the Mac while the daemon is stopped, and tells it on a channel opened only for that once the daemon is back |
+| `local-e2e.py` | Pairing and connecting over the local path, resuming a channel after a broken connection, revoking a device (which is told so on its next connection), and a device unpairing itself |
 | `attach-e2e.py`, `attach-e2e-swift.py` | Images: uploads, their paths in instructions, reads allowed and refused, and the agent's images. `attach-e2e.py` also opens a page that a reply names, with its image |
 | `launch-e2e.py`, `launch-e2e-swift.py` | Launching sessions from a device, with fake `claude` and `codex` commands; `launch-e2e.py` also drives a launched Claude session through the daemon's stream-json process (its `initialize` and the `PreToolUse` hook it calls back, an approval allowed for the session, settings in place, a stop, a command that goes on in the background over one, read and then ended, the idle release and the resume after it, `session.release` at once, after a turn and with an interrupt, each said done only once the process has exited, the conversation opened at the Mac while released and during a turn, shown in the Claude desktop app and answered there, a terminal closed for the device while idle, once done and for a resume, one that doesn't go and one that comes back, `denrei resume` listing it and opening it in its directory with the daemon's Claude directory, during a turn only with `--interrupt`, a daemon killed mid-turn); it lists a session's slash commands (Claude Code's and Codex's), sends one for the model, runs `/context`, `/usage`, `/btw` and `/compact`, asks in a side chat of each agent during a turn, and drives launched Codex sessions as threads on a fake resident app-server (`codex app-server proxy`, over its WebSocket): instructions queued during a turn, approvals decided on the device and answered at the Mac first, a stop and the end of the command the turn waited for, a command left in the background read and ended, settings and modes per turn, Codex's `/diff`, `/review` and `/compact`, a daemon restart mid-turn, End during a turn with a command running, a thread another app has open refused and gone on with in a copy, a thread the Codex app holds; it takes an ended Codex session off the list (`session.close`), lists the past conversations of a directory and resumes a closed session of each agent (`launch.history`, `launch.start` with `resume`), and reads Claude Code's models from it |
 | `transcript-e2e.py` | A conversation open at the Mac: what is said there reaches the device as the transcript is written, the final reply once, and an instruction sent meanwhile is delivered once it is closed there |
@@ -493,28 +492,23 @@ The scripts in `scripts/` run a daemon in a temporary directory, and never touch
 | `device-e2e.py` | The apps' device core (`denrei-device`), in a terminal client: pairing, a cancel, connections broken while events stream, a kept channel, a Mac forgotten while it is away, a revocation; with `--internet`, pairing and connecting over the internet path, and moving between the paths |
 | `check-release-build.sh` | That a `denrei` binary has no test switch: neither the `e2e-unsignaled-classes` nor the `dev-client` feature |
 
-The `-swift` variants, and the scripts given `--swift <path>`, play the device with `denrei-swift-dev`, a terminal client built on the app's Swift package, so the client code of the iOS app is checked against the daemon as well. `scripts/local-e2e.py` runs the steps of [Trying it without the app](#trying-it-without-the-app) this way, and also checks that revoking the device ends its live connection.
+The `-swift` variants play the device with `denrei-swift-dev`, a terminal client built on the app's Swift package and the device core in it, so the iOS app's commands, its images and its way into the core are checked against the daemon as well. `scripts/local-e2e.py` runs the steps of [Trying it without the app](#trying-it-without-the-app) with `denrei dev-client`, and also checks that revoking the device ends its live connection.
 
 `scripts/internet-e2e.py` checks the internet path on one machine, through the gateway's relay. It runs the gateway Worker itself in workerd (`scripts/real_gateway.py` starts `gateway/scripts/local-worker.mjs` and gives its URL; it needs Node.js and `npm ci` in `gateway/`), and a daemon that keeps its relay connection to it.
 
 - **The offer.** The device pairs over the local path, which gives it its grant. Its `rtc.offer` then goes through the relay, the daemon's `rtc.answer` comes back as the reply, and the data channel opens over loopback and carries the channel handshake to a `welcome`.
 - **Status.** The daemon's status and `denrei status` report the relay, and `denrei doctor` the internet path's last attempt.
 - **Moving a channel.** While events stream, the channel moves from the internet path to the local one, and after a broken connection back to a new data channel, each time without a handshake; every event arrives once, in order.
-- **Offline.** With the Rust development client, once the daemon has stopped, the relay answers that the Mac is offline.
+- **Offline.** Once the daemon has stopped, the relay answers that the Mac is offline.
 
-Loopback candidates are refused outside test builds, so the daemon and the device's library are built with the `e2e-unsignaled-classes` feature, apart from the usual outputs:
+Loopback candidates are refused outside test builds, so the daemon and the device are built with the `e2e-unsignaled-classes` feature, apart from the usual outputs:
 
 ```sh
 cargo build --manifest-path daemon/Cargo.toml --features e2e-unsignaled-classes --target-dir daemon/target/e2e
 python3 scripts/internet-e2e.py daemon/target/e2e/debug/denrei            # the device is denrei dev-client
-
-DENREI_RTC_FEATURES=e2e-unsignaled-classes scripts/build-rtc-xcframework.sh ios/build/e2e/DenreiRtc.xcframework
-DENREI_RTC_XCFRAMEWORK=../build/e2e/DenreiRtc.xcframework \
-  swift build --package-path ios/DenreiKit --scratch-path ios/DenreiKit/.build-e2e
-python3 scripts/internet-e2e.py daemon/target/e2e/debug/denrei --swift ios/DenreiKit/.build-e2e/debug/denrei-swift-dev
+cargo build --manifest-path daemon/Cargo.toml -p denrei-device --example device --features e2e-unsignaled-classes --target-dir daemon/target/e2e
+python3 scripts/device-e2e.py daemon/target/e2e/debug --internet          # the device is the apps' core
 ```
-
-`DENREI_RTC_FEATURES` needs an output of its own, so the xcframework the app links never has the feature. With `--swift`, `denrei-swift-dev` plays the device. `--pair-over-internet` also pairs it over the internet path, with a `pair.offer` under the link's pairing grant, which needs a daemon that answers pairing offers.
 
 ### The two apps against each other
 
@@ -595,7 +589,6 @@ DEVELOPMENT_TEAM=<team ID> DENREI_EXPORT_OPTIONS=<path>/ExportOptions.plist DENR
 
 Before archiving, the script refuses:
 
-- a `DENREI_RTC_XCFRAMEWORK`, even an empty one (release builds link `ios/build/DenreiRtc.xcframework`);
 - a Rust library with the end-to-end switch;
 - a Rust library built from another `daemon/Cargo.lock` or other manifests than the checkout's: `scripts/build-rtc-xcframework.sh` writes their digest, with the Rust toolchain's version, next to the XCFramework (`ios/build/DenreiRtc.inputs.sha256`), so the library has the crates the [third-party notices](#third-party-notices) list;
 - a Release configuration with `DEBUG` or testability;
@@ -622,7 +615,7 @@ Each bundle (the app and its three extensions) has a `PrivacyInfo.xcprivacy`:
   - file timestamps, `C617.1`: the sizes and modification dates of files in the app's container and its App Groups (caches, queues and lock files), read to age and bound them;
   - user defaults, `CA92.1` (the app's own settings) and `1C8F.1` (the App Group suites the app shares with its own extensions).
 
-  Every target links DenreiKit and the Rust library in it, so each one declares the same. In the Rust library, `fstat` comes from Rust's standard library: Denrei's own code reads no file's metadata, and the standard library's backtrace printer, which reads the loaded images, runs only on a panic while another panic unwinds, or with `RUST_BACKTRACE` set, which the apps never set.
+  Every target links DenreiKit, so each one declares the same. In the Rust library, which only the app links, `fstat` comes from Rust's standard library: Denrei's own code reads no file's metadata, and the standard library's backtrace printer, which reads the loaded images, runs only on a panic while another panic unwinds, or with `RUST_BACKTRACE` set, which the apps never set.
 - The automatic recognition language follows the keyboard last used in the app (the notification iOS posts when it changes). It doesn't read the list of active keyboards, an API that needs a reason.
 
 The App Privacy answer in App Store Connect, and the manifests' `NSPrivacyCollectedDataTypes`, must match each other and what the gateway keeps. The facts:
@@ -638,7 +631,7 @@ The usage strings: the camera (scanning the pairing QR code, and photos to send)
 
 ### Export compliance
 
-The app's use of encryption is declared in App Store Connect, for each build: `ITSAppUsesNonExemptEncryption` isn't in its `Info.plist`. `YES` needs an `ITSEncryptionExportComplianceCode`, which Apple issues only for approved documentation, and an upload without one is refused; `NO` would say that it has no encryption to declare. Besides Apple's CryptoKit (the handshake, the channel, sealed messages: P-256 ECDH and ECDSA, HKDF-SHA256, AES-256-GCM, HPKE), it contains encryption of its own: denrei-rtc implements DTLS for the internet path's data channel, with its own ciphers. All of it uses standard algorithms, for the app's own communication.
+The app's use of encryption is declared in App Store Connect, for each build: `ITSAppUsesNonExemptEncryption` isn't in its `Info.plist`. `YES` needs an `ITSEncryptionExportComplianceCode`, which Apple issues only for approved documentation, and an upload without one is refused; `NO` would say that it has no encryption to declare. Besides Apple's CryptoKit (the device's keys, notifications), it contains encryption of its own: the device core has the handshake, the channel and the sealed messages (P-256 ECDH and ECDSA, HKDF-SHA256, AES-256-GCM, HPKE), and denrei-rtc implements DTLS for the internet path's data channel, with its own ciphers. All of it uses standard algorithms, for the app's own communication.
 
 The answers in App Store Connect:
 

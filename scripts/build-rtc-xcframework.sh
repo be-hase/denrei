@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Builds the Rust code of the iPhone's app, denrei-rtc, denrei-app and denrei-device in one static library
+# Builds the Rust code of the iPhone's app, denrei-app and denrei-device, in one static library
 # (daemon/crates/denrei-ios), for iOS devices, the simulator and macOS (arm64), and wraps them in an
 # xcframework with their C headers (docs/adr/0012-webrtc-with-str0m.md,
-# docs/adr/0033-one-app-core-in-rust.md). DenreiKit links it as the binary target DenreiRtc
-# (ios/DenreiKit/Package.swift): the app takes the iOS slices, and `swift test` and
+# docs/adr/0033-one-app-core-in-rust.md). DenreiKit's DenreiAppCore links it as the binary
+# target DenreiRtc (ios/DenreiKit/Package.swift): the app takes the iOS slices, and `swift test` and
 # denrei-swift-dev on the Mac take the macOS one.
 #
 #   scripts/build-rtc-xcframework.sh [output.xcframework]
@@ -14,9 +14,7 @@
 # optimized for size and keeps panic = "unwind", because panics are caught at the ABI.
 # DENREI_RTC_OPT_LEVEL=s trades about 0.4 MB for speed. denrei-app and the JSON it reads and
 # writes have "s" already: every message of a Mac goes through them, and that halves the time they
-# take for about 0.3 MB. DENREI_RTC_FEATURES passes Cargo features to every slice, for test builds
-# only (scripts/internet-e2e.py says which): it needs an output of its own, so the default output,
-# the one the app links, never has them. Cargo builds into CARGO_TARGET_DIR if it is set,
+# take for about 0.3 MB. Cargo builds into CARGO_TARGET_DIR if it is set,
 # daemon/target otherwise; the script passes that directory to Cargo explicitly and packages only
 # archives that this run built. Next to the output it writes <name>.inputs.sha256, the digest of
 # the toolchain, daemon/Cargo.lock and the manifests it was built from
@@ -29,14 +27,6 @@ target_dir=${CARGO_TARGET_DIR:-"$root/daemon/target"}
 work="$target_dir/rtc-xcframework"
 stamp="${out%.xcframework}.inputs.sha256"
 targets=(aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-darwin)
-features=()
-if [[ -n "${DENREI_RTC_FEATURES:-}" ]]; then
-  if [[ $# -eq 0 ]]; then
-    echo "error: DENREI_RTC_FEATURES is for test builds: give them an output of their own" >&2
-    exit 1
-  fi
-  features=(--features "$DENREI_RTC_FEATURES")
-fi
 
 export IPHONEOS_DEPLOYMENT_TARGET=${IPHONEOS_DEPLOYMENT_TARGET:-26.0}
 export MACOSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:-26.0}
@@ -56,8 +46,7 @@ for t in "${targets[@]}"; do
   # A stale archive must not survive a failed or redirected build.
   rm -f "$(archive "$t")"
   cargo rustc --manifest-path "$root/daemon/Cargo.toml" --target-dir "$target_dir" --locked \
-    -p denrei-ios --release --lib --crate-type staticlib --target "$t" "${core[@]}" \
-    ${features[@]+"${features[@]}"}
+    -p denrei-ios --release --lib --crate-type staticlib --target "$t" "${core[@]}"
   if [[ ! -s "$(archive "$t")" ]]; then
     echo "error: cargo didn't produce $(archive "$t")" >&2
     exit 1
@@ -66,10 +55,9 @@ done
 
 rm -rf "$work" "$out"
 mkdir -p "$work/include"
-cp "$root/daemon/crates/denrei-rtc/include/denrei_rtc.h" "$root"/daemon/crates/denrei-ios/include/*.h "$work/include/"
+cp "$root"/daemon/crates/denrei-ios/include/*.h "$work/include/"
 cat > "$work/include/module.modulemap" <<'MAP'
 module DenreiRtc {
-    header "denrei_rtc.h"
     header "denrei_app.h"
     header "denrei_device.h"
     export *

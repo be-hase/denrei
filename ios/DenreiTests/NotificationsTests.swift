@@ -371,7 +371,7 @@ struct NotificationsTests {
         let host = KeyID(publicKey: app.macKey.publicKey)
         let json = #"{"event":"e","t":\#(unixNow()),"enrollment":\#(enrollment),"s":"\#(session)","reason":"done"}"#
         let message = try Sealed.seal(
-            .notify, hostID: host, deviceID: app.device.deviceKeys.id, signer: signer ?? app.macKey,
+            hostID: host, deviceID: app.device.deviceKeys.id, signer: signer ?? app.macKey,
             recipient: P256.KeyAgreement.PrivateKey(rawRepresentation: keys.key).publicKey, payload: Data(json.utf8))
         return try #require(NotifyPayload(["denrei": ["host": host.text, "message": Base64URL.encode(message)]]))
     }
@@ -390,7 +390,7 @@ struct NotificationsTests {
         func shown(_ reason: String, event: String) throws -> UNNotificationContent {
             let json = #"{"event":"\#(event)","t":\#(unixNow()),"enrollment":5,"s":"codex:1","title":"Fix it","reason":"\#(reason)"}"#
             let message = try Sealed.seal(
-                .notify, hostID: host, deviceID: device, signer: mac, recipient: key.publicKey, payload: Data(json.utf8))
+                hostID: host, deviceID: device, signer: mac, recipient: key.publicKey, payload: Data(json.utf8))
             let came = UNMutableNotificationContent()
             came.body = "as it came"
             came.sound = .default

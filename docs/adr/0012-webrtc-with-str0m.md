@@ -1,6 +1,6 @@
 # ADR-0012: WebRTC with str0m on both sides, behind one Rust crate
 
-- Status: Accepted
+- Status: Accepted, amended by [ADR-0035](0035-the-iphone-app-on-the-device-core.md): the app reaches `denrei-rtc` through the device core, so it has no C ABI of its own and no `FrameTransport`
 - Date: 2026-12-15
 - Resolves: [Q7](../open-questions.md#q7-webrtc-libraries)
 - Amends: [ADR-0003](0003-rust-host.md) (the host's WebRTC library)

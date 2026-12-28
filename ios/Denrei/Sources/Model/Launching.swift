@@ -399,7 +399,7 @@ extension HostConnection {
     /// Whether `request` fits in one channel message.
     static func fits(_ request: LaunchRequest) -> Bool {
         let json = try? JSONEncoder().encode(Command(command(request)))
-        return (json?.count ?? .max) <= Channel.maxPlaintext
+        return (json?.count ?? .max) <= DenreiKit.Command.maxBytes
     }
 
     /// Starts `request`; the launch id. What happens next arrives as `launch.updated`

@@ -1,5 +1,5 @@
-//! Instance configuration: the STUN servers and the interface settings. The C ABI takes it as
-//! JSON; nothing in it comes from a signaling message.
+//! Instance configuration: the STUN servers and the interface settings. The apps' device core
+//! takes it as JSON; nothing in it comes from a signaling message.
 
 use serde::Deserialize;
 

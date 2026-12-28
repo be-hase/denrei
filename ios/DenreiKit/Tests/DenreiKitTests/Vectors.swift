@@ -12,145 +12,7 @@ struct Vectors: Decodable {
         let id: String
     }
 
-    struct Record: Decodable {
-        let dir: String
-        let seq: UInt64
-        let ack: UInt64
-        let plaintext: Data
-        let record: Data
-    }
-
-    struct Resumption: Decodable {
-        struct Lost: Decodable {
-            let dir: String
-            let plaintext: Data
-            let record: Data
-        }
-
-        struct Expect: Decodable {
-            let record: Data
-            let expect: String
-            let closes: String
-        }
-
-        let lost: [Lost]
-        let nD: Data
-        let nH: Data
-        let next_h: UInt64
-        let next_d: UInt64
-        let r1: Data
-        let r2: Data
-        let r3: Data
-        let r4: Data
-        let tr2: Data
-        let macH: Data
-        let macD: Data
-        let macA: Data
-        let resent_d2h: [Data]
-        let resent_h2d: [Data]
-        let gap_d2h: Expect
-        let forged_gap_d2h: Expect
-    }
-
-    /// Answers to the device handshake's M1 that the device must accept or refuse, keys every
-    /// receiver refuses, and a record reflected to its sender.
-    struct Rejected: Decodable {
-        struct Accept: Decodable {
-            let m2: Data
-            let th3: Data
-            let why: String
-        }
-
-        struct Key: Decodable {
-            let key: Data
-            let why: String
-        }
-
-        struct BadEH: Decodable {
-            let m2: Data
-            let why: String
-        }
-
-        struct ChangedM1: Decodable {
-            let field: String
-            let m1: Data
-            let m2: Data
-        }
-
-        struct Reject: Decodable {
-            let bad_eH: [BadEH]
-            let changed_m1: [ChangedM1]
-            let other_host: Data
-        }
-
-        struct Reflected: Decodable {
-            let record: Data
-        }
-
-        let accept: [Accept]
-        let invalid_keys: [Key]
-        let reflected_h2d: Reflected
-        let reject: Reject
-    }
-
-    struct Handshake: Decodable {
-        let mode: UInt8
-        let name: String
-        let eD_secret: Data
-        let nD: Data
-        let eH_secret: Data
-        let nH: Data
-        let m1: Data
-        let m2: Data
-        let m3: Data
-        let th2: Data
-        let th3: Data
-        let ecdh: Data
-        let k_d2h: Data
-        let k_h2d: Data
-        let channel_id: Data
-        let resume: Data
-        let fingerprint: [String]
-        let records: [Record]
-        let ticket: Data?
-        let pairing_tag: String?
-        let pairing_proof: Data?
-        let resumption: Resumption?
-        let rejected: Rejected?
-    }
-
-    struct Sealed: Decodable {
-        let kind: String
-        let info: Data
-        let sender: String
-        let recipient_box_secret: Data
-        let recipient_box_public: Data
-        let payload: Data
-        let sealed: Data
-    }
-
-    struct Local: Decodable {
-        struct Tag: Decodable {
-            let day: Int64
-            let tag: String
-        }
-
-        struct Frame: Decodable {
-            let payload: Data
-            let frame: Data
-        }
-
-        let discovery_key: Data
-        let tags: [Tag]
-        let frames: [Frame]
-        let max_frame: Int
-        let invalid_headers: [Data]
-    }
-
     let keys: [Key]
-    let handshakes: [Handshake]
-    let sealed: [Sealed]
-    let local: Local
     /// Messages as the Mac and devices write them, by name.
     let messages: [String: JSONValue]
 
@@ -168,26 +30,6 @@ struct Vectors: Decodable {
     }
 
     let texts: [Text]
-
-    /// How a side fits a peer by their revisions: `ours` and `peer` as messages give them,
-    /// and `fit`, `{"speaks": n}`, `"peer_too_old"` or `"peer_too_new"`.
-    struct Revision: Decodable {
-        struct Side: Decodable {
-            let rev: Int64?
-            let minRev: Int64?
-
-            enum CodingKeys: String, CodingKey {
-                case rev
-                case minRev = "min_rev"
-            }
-        }
-
-        let ours: Side
-        let peer: Side
-        let fit: JSONValue
-    }
-
-    let revisions: [Revision]
 
     /// The notification objects.
     struct Notify: Decodable {
@@ -249,11 +91,4 @@ extension Data {
         }
         self = out
     }
-}
-
-/// Returns a fixed signature, so the host side can reproduce a vector's M2 exactly.
-struct FixedSigner: MessageSigner {
-    let publicKey: P256.Signing.PublicKey
-    let signature: Data
-    func sign(_ message: Data) throws -> Data { signature }
 }

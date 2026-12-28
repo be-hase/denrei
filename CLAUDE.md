@@ -11,10 +11,10 @@ Remote control for Claude Code and Codex from an iPhone or an Android phone: the
 | `daemon/` | Cargo workspace: `denrei` (binary: daemon, CLI), `denrei-daemon`, `denrei-proto` (wire protocol), `denrei-rtc` (internet path), `denrei-device` (the device side, for both apps), `denrei-app` (what an app makes of the Mac's messages; both apps are on it), `denrei-ios` (`denrei-device`, `denrei-rtc` and `denrei-app` as the one library the iOS app links). `vendor/` holds changed copies of str0m crates | Rust |
 | `.claude-plugin/`, `.agents/plugins/` | Marketplaces with no plugin in them, for Macs that still have them configured. Keep both ([ADR-0025](docs/adr/0025-no-agent-plugins.md)) | JSON |
 | `mac/` | Denrei for Mac, the menu bar app that bundles and runs the daemon; `DenreiControl/` is its control socket package | Swift |
-| `ios/` | The iOS app and its extensions; `DenreiKit/` is the protocol package shared with them | Swift |
+| `ios/` | The iOS app and its extensions; `DenreiKit/` is the package they share: messages, keys, shared files, and the way into the Rust library | Swift |
 | `android/` | The Android app; it builds and loads `denrei-device`, with `denrei-app` in it ([README](android/README.md)) | Kotlin |
 | `gateway/` | The gateway and its relay, a Cloudflare Worker | TypeScript |
-| `protocol/` | Test vectors (`vectors/denrei-1.json`, used by Rust, Swift and TypeScript), the scenarios both apps play in their tests ([README](protocol/scenarios/README.md)) and the fingerprint word list (Rust and Swift) | JSON, text |
+| `protocol/` | Test vectors (`vectors/denrei-1.json`, used by Rust, Swift and TypeScript), the scenarios both apps play in their tests ([README](protocol/scenarios/README.md)) and the fingerprint word list | JSON, text |
 | `docs/spec/`, `docs/adr/`, `docs/model/` | Specification, decision records, formal models (Quint and ProVerif; the Kani proofs are in the crates) | Markdown, Quint, ProVerif |
 | `scripts/` | End-to-end checks, the build of the iOS app's Rust library (an xcframework), the release build check, third-party notices | Python, shell |
 | `site/` | The website on GitHub Pages, with the Mac app's Sparkle appcast | HTML |

@@ -30,142 +30,189 @@ import Testing
     }
 }
 
-@Suite struct ChannelTests {
-    let host = P256.Signing.PrivateKey()
-    let device = P256.Signing.PrivateKey()
-
-    func connect(mode: HandshakeMode = .device) throws -> (device: Channel, host: Channel) {
-        let deviceID = KeyID(publicKey: device.publicKey)
-        let d = DeviceHandshake.start(mode: mode, hostKey: host.publicKey, deviceID: deviceID)
-        let h = try HostHandshake.respond(hostKey: host, m1: d.m1)
-        let ticket = Data(repeating: 9, count: 32)
-        let (m3, dc) = try d.finish(m2: h.m2, auth: mode == .device ? .key(device) : .ticket(ticket))
-        let hc = try h.finish(m3: m3, check: mode == .device ? .key(device.publicKey) : .ticket(ticket))
-        #expect(dc.channelID == hc.channelID && dc.th3 == hc.th3 && dc.resume == hc.resume)
-        #expect(dc.fingerprint == hc.fingerprint)
-        return (dc, hc)
+@Suite struct MessageTests {
+    func json(_ value: some Encodable) throws -> [String: Any] {
+        try JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as! [String: Any]
     }
 
-    /// How the device's `finish` goes against a fresh host. A handshake is consumed by
-    /// `finish`, so it can't be finished inside an `#expect` closure.
-    func deviceFinish(
-        mode: HandshakeMode = .device, pinned: P256.Signing.PublicKey? = nil, auth: DeviceAuth,
-        m2 edit: (Data) -> Data = { $0 }
-    ) throws -> DenreiError? {
-        let d = DeviceHandshake.start(
-            mode: mode, hostKey: pinned ?? host.publicKey, deviceID: KeyID(publicKey: device.publicKey))
-        let h = try HostHandshake.respond(hostKey: host, m1: d.m1)
-        do {
-            _ = try d.finish(m2: edit(h.m2), auth: auth)
-            return nil
-        } catch {
-            return error
+    func decode(_ text: String) throws -> ServerMessage { try ServerMessage(json: Data(text.utf8)) }
+
+    @Test func commandEncoding() throws {
+        let at = Date(timeIntervalSince1970: 5)
+        let c = Command(.approvalDecide(session: "claude:x", n: 2, decision: .allowSession), id: "1", commandID: "c1", sentAt: at)
+        let j = try json(c)
+        #expect(j as NSDictionary == [
+            "t": "cmd", "id": "1", "command_id": "c1", "sent_at": 5000, "op": "approval.decide",
+            "s": "claude:x", "n": 2, "decision": "allow_session",
+        ] as NSDictionary)
+        let p = try json(Command(.promptSend(session: "codex:y", text: "hi"), id: nil, commandID: "c2", sentAt: at))
+        #expect(p as NSDictionary == [
+            "t": "cmd", "command_id": "c2", "sent_at": 5000, "op": "prompt.send", "s": "codex:y", "text": "hi",
+        ] as NSDictionary)
+        #expect(try json(Command(.turnStop(session: "s")))["op"] as? String == "turn.stop")
+        #expect(try json(Command(.sessionRcOff(session: "s")))["op"] as? String == "session.rc_off")
+        #expect(try json(Command(.sessionRename(session: "s", label: "l")))["label"] as? String == "l")
+    }
+
+    @Test func commandIDsAreUUIDv7() throws {
+        let at = Date(timeIntervalSince1970: 1765700000.123)
+        let id = UUIDv7.make(at: at)
+        #expect(UUID(uuidString: id) != nil && id == id.lowercased())
+        let hex = id.replacingOccurrences(of: "-", with: "")
+        #expect(UInt64(hex.prefix(12), radix: 16) == 1765700000123)
+        #expect(hex[hex.index(hex.startIndex, offsetBy: 12)] == "7")
+        #expect("89ab".contains(hex[hex.index(hex.startIndex, offsetBy: 16)]))
+        #expect(UUIDv7.make() != UUIDv7.make())
+    }
+
+    @Test func welcome() throws {
+        let msg = try decode("""
+            {"t":"welcome","host":{"name":"mac","version":"0.1.0","agents":{"claude":"2.1"}},"clock":7,
+             "sessions":[{"id":"claude:a","agent":"claude","cwd":"/w","surface":"terminal","rc":true,
+                          "status":"active","turn":"awaiting_approval","synced":true,"queue":1,"last_seq":9,
+                          "launch":{"attach_hint":"claude attach a"},"future":1},
+                         {"agent":"claude"}],
+             "gaps":{"claude:a":"truncated"},"later":true}
+            """)
+        guard case .welcome(let w) = msg else { Issue.record("not welcome"); return }
+        #expect(w.host.name == "mac" && w.host.agents == ["claude": "2.1"] && w.clock == 7)
+    }
+
+    @Test func commandsOfASession() throws {
+        let at = Date(timeIntervalSince1970: 5)
+        #expect(try json(Command(.sessionCommand(session: "claude:x", name: "usage"), id: "1", commandID: "c", sentAt: at))
+            as NSDictionary == ["t": "cmd", "id": "1", "command_id": "c", "sent_at": 5000, "op": "session.command",
+                                "s": "claude:x", "name": "usage"] as NSDictionary)
+        let sent = try json(Command(.promptSend(session: "claude:x", text: "/a", command: PromptCommand(name: "a")),
+                                    id: "1", commandID: "c", sentAt: at))
+        #expect(sent["command"] as? NSDictionary == ["name": "a"] as NSDictionary)
+        #expect(Command.Op.commandsList(session: "claude:x").channelOnly)
+        #expect(Command.Op.sessionCommand(session: "claude:x", name: "usage").channelOnly)
+        #expect(Command.channelOnlyOps.isSuperset(of: ["commands.list", "session.command", "session.close"]))
+        #expect(Command.Op.taskStop(session: "claude:x").channelOnly && Command.Op.scheduleCancel(session: "s", task: "t").channelOnly)
+        #expect(Command.channelOnlyOps.isSuperset(of: ["tasks.list", "task.output", "task.stop", "schedule.cancel"]))
+        #expect(Command.Op.sessionClose(session: "s").channelOnly)
+        #expect(!Command.Op.promptSend(session: "claude:x", text: "/a", command: PromptCommand(name: "a")).channelOnly)
+    }
+
+    @Test func launchCommands() throws {
+        let at = Date(timeIntervalSince1970: 5)
+        #expect(try json(Command(.launchCandidates(agent: .codex), id: "1", commandID: "c", sentAt: at)) as NSDictionary == [
+            "t": "cmd", "id": "1", "command_id": "c", "sent_at": 5000, "op": "launch.candidates", "agent": "codex",
+        ] as NSDictionary)
+        let page = try json(Command(.launchCandidates(agent: .claude, query: "rc", cursor: "50")))
+        #expect(page["query"] as? String == "rc" && page["cursor"] as? String == "50")
+        #expect(try json(Command(.launchStart(agent: .claude, path: "/w/r"), id: "2", commandID: "d", sentAt: at)) as NSDictionary == [
+            "t": "cmd", "id": "2", "command_id": "d", "sent_at": 5000, "op": "launch.start", "agent": "claude", "path": "/w/r",
+        ] as NSDictionary)
+        let start = try json(Command(.launchStart(agent: .codex, path: "/w/r", worktree: true, prompt: "go")))
+        #expect(start["worktree"] as? Bool == true && start["prompt"] as? String == "go")
+        let end = try json(Command(.sessionEnd(.launch("k3"))))
+        #expect(end["op"] as? String == "session.end" && end["launch"] as? String == "k3" && end["s"] == nil)
+        #expect(try json(Command(.sessionEnd(.session("claude:n"))))["s"] as? String == "claude:n")
+        #expect(Command.Op.launchStart(agent: .claude, path: "/").channelOnly)
+        #expect(Command.Op.launchSettings(session: "claude:n", settings: LaunchSettings()).channelOnly)
+        #expect(Command.channelOnlyOps.contains("launch.settings"))
+        // All defaults: nothing but the session.
+        let defaults = try json(Command(.launchSettings(session: "claude:n", settings: LaunchSettings())))
+        #expect(defaults["op"] as? String == "launch.settings" && defaults["s"] as? String == "claude:n")
+        #expect(defaults["model"] == nil && defaults["effort"] == nil && defaults["mode"] == nil)
+        #expect(Command.Op.launchCandidates(agent: .claude).channelOnly && Command.Op.sessionEnd(.launch("k")).channelOnly)
+        #expect(!Command.Op.turnStop(session: "s").channelOnly)
+        #expect(Command.Op.launchModels(agent: .codex).channelOnly && Command.channelOnlyOps.contains("launch.models"))
+        // Never in the outbox: it goes only on a channel.
+        #expect(throws: OutboxEntry.ChannelOnly.self) {
+            try OutboxEntry(command: Command(.sessionEnd(.session("claude:n"))), host: "h", session: "claude:n", summary: "End")
         }
     }
 
-    /// How the host's `finish` goes after a device that proved itself with `auth`.
-    func hostFinish(mode: HandshakeMode = .device, auth: DeviceAuth, check: HostCheck) throws -> DenreiError? {
-        let d = DeviceHandshake.start(mode: mode, hostKey: host.publicKey, deviceID: KeyID(publicKey: device.publicKey))
-        let h = try HostHandshake.respond(hostKey: host, m1: d.m1)
-        let (m3, _) = try d.finish(m2: h.m2, auth: auth)
-        do {
-            _ = try h.finish(m3: m3, check: check)
-            return nil
-        } catch {
-            return error
+    @Test func jsonValuesKeepIntegersExact() throws {
+        let text = #"{"big":9007199254740993,"neg":-9223372036854775808,"frac":1.5,"huge":1e300,"t":true}"#
+        let v = try JSONDecoder().decode(JSONValue.self, from: Data(text.utf8))
+        #expect(v == .object([
+            "big": .integer(9_007_199_254_740_993), "neg": .integer(.min), "frac": .number(1.5),
+            "huge": .number(1e300), "t": .bool(true),
+        ]))
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let back = String(decoding: try encoder.encode(v), as: UTF8.self)
+        #expect(back.contains(#""big":9007199254740993"#) && back.contains(#""neg":-9223372036854775808"#))
+        #expect(back.contains(#""frac":1.5"#))
+    }
+
+    @Test func resultsAndUnknownTypes() throws {
+        guard case .result(let r) = try decode(#"{"t":"result","id":"1","command_id":"c","ok":false,"code":"no_session","message":"unknown session"}"#)
+        else { Issue.record("result"); return }
+        #expect(r.id == "1" && r.commandID == "c" && !r.ok && r.code == "no_session" && r.data == nil)
+        guard case .unknown(type: "rtc.offer") = try decode(#"{"t":"rtc.offer","sdp":""}"#) else {
+            Issue.record("unknown"); return
         }
+        // An entry of a log is the core's to read, once it is one.
+        guard case .event = try decode(#"{"t":"event","s":"x","seq":1,"kind":"future.kind"}"#) else {
+            Issue.record("event"); return
+        }
+        for part in [#""s":"x""#, #""s":"x","seq":1"#, #""seq":1,"kind":"notice""#] {
+            #expect(throws: (any Error).self) { try decode(#"{"t":"event","# + part + "}") }
+        }
+        #expect(throws: (any Error).self) { try decode(#"{"t":"side.partial","s":"x","side":"y","command_id":"c"}"#) }
     }
 
-    @Test(arguments: [HandshakeMode.device, .pairing])
-    func recordsFlowAndAcknowledge(mode: HandshakeMode) throws {
-        let (dc, hc) = try connect(mode: mode)
-        let r0 = try dc.seal(Data("hello".utf8))
-        let r1 = try dc.seal(Data("world".utf8))
-        #expect(try hc.open(r0) == Data("hello".utf8))
-        #expect(try hc.open(r0) == nil, "duplicate dropped")
-        #expect(try hc.open(r1) == Data("world".utf8))
-        #expect(try dc.open(hc.seal(Data())) == Data())
-        #expect(dc.peerAck == 2)
+    /// What a newer Mac adds without a new revision: fields, and result codes, which read
+    /// as they came (docs/spec/05-protocol.md#versions-and-compatibility).
+    @Test func aNewerMacsAdditionsAreRead() throws {
+        guard case .welcome(let w) = try decode(
+            #"{"t":"welcome","host":{"name":"mac","version":"9.0.0","new":{"x":1}},"clock":1,"sessions":[],"new":[1],"rev":1}"#)
+        else { Issue.record("welcome"); return }
+        #expect(w.host.name == "mac")
+        guard case .result(let r) = try decode(
+            #"{"t":"result","command_id":"c","ok":false,"code":"brand_new","message":"something new","detail":{"code":"brand_new"},"new":true}"#)
+        else { Issue.record("result"); return }
+        #expect(r.code == "brand_new" && r.message?.userText == "something new")
+    }
+}
+
+@Suite struct StoredTests {
+    @Test func storedIdentitiesRoundTrip() throws {
+        let keys = SoftwareDeviceKeys()
+        let back = try JSONDecoder().decode(SoftwareDeviceKeys.self, from: JSONEncoder().encode(keys))
+        #expect(back.signing.rawRepresentation == keys.signing.rawRepresentation)
+        #expect(back.box.rawRepresentation == keys.box.rawRepresentation)
+        let hostKey = P256.Signing.PrivateKey().publicKey
+        let host = PairedHost(
+            key: hostKey, name: "mac", boxKey: P256.KeyAgreement.PrivateKey().publicKey,
+            discoveryKey: DiscoveryKey(key: Data(repeating: 9, count: 32), epoch: 4), lastAddress: "[fe80::1%en0]:7400", enrollment: 1_765_600_000_000)
+        let data = try JSONEncoder().encode(host)
+        let h = try JSONDecoder().decode(PairedHost.self, from: data)
+        #expect(h.id == host.id && h.id == KeyID(publicKey: hostKey))
+        #expect(h.key.sec1 == hostKey.sec1 && h.name == "mac" && h.discoveryKey == host.discoveryKey)
+        #expect(h.discoveryEpoch == 4)
+        #expect(h.lastAddress == "[fe80::1%en0]:7400")
+        let object = try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        var wrong = object
+        wrong["id"] = KeyID(publicKey: P256.Signing.PrivateKey().publicKey).text
+        var short = object
+        short["discovery_key"] = Base64URL.encode(Data(count: 31))
+        for bad in [wrong, short] {
+            #expect(throws: (any Error).self) {
+                try JSONDecoder().decode(PairedHost.self, from: JSONSerialization.data(withJSONObject: bad))
+            }
+        }
+        // A host stored without a discovery key still loads (it can only be reached at an
+        // address), and fields this version doesn't know are ignored.
+        var bare = object
+        bare["discovery_key"] = nil
+        bare["unknown"] = 1
+        let reloaded = try JSONDecoder().decode(PairedHost.self, from: JSONSerialization.data(withJSONObject: bare))
+        #expect(reloaded.discoveryKey == nil && reloaded.discoveryEpoch == 0)
+        // One stored without its epoch reads as epoch 0.
+        var old = object
+        old["discovery_epoch"] = nil
+        let first = try JSONDecoder().decode(PairedHost.self, from: JSONSerialization.data(withJSONObject: old))
+        #expect(first.discoveryKey == host.discoveryKey && first.discoveryEpoch == 0)
     }
 
-    @Test func rejectsBadRecords() throws {
-        let (dc, hc) = try connect()
-        _ = try dc.seal(Data("skipped".utf8))
-        let gap = try dc.seal(Data("x".utf8))
-        #expect(throws: DenreiError.outOfOrder) { try hc.open(gap) }
-
-        let (dc2, hc2) = try connect()
-        var tampered = try dc2.seal(Data("x".utf8))
-        tampered[tampered.count - 1] ^= 1
-        #expect(throws: DenreiError.crypto) { try hc2.open(tampered) }
-        #expect(throws: DenreiError.malformed("record")) { try dc2.open(Handshake.abort(reason: "forged")) }
-        #expect(throws: DenreiError.tooLarge) { try dc2.seal(Data(count: Channel.maxPlaintext + 1)) }
-        _ = try dc2.seal(Data(count: Channel.maxPlaintext))
-    }
-
-    @Test func rejectsAcksBeyondWhatWasSent() throws {
-        let (dc, hc) = try connect()
-        // The host claims to have received a record the device never sent.
-        hc.recvNext = 1
-        let r = try hc.seal(Data("x".utf8))
-        #expect(throws: DenreiError.malformed("ack")) { try dc.open(r) }
-        var big = r
-        big.append(Data(count: Channel.maxPlaintext + 1))
-        #expect(throws: DenreiError.tooLarge) { try dc.open(big) }
-    }
-
-    @Test func enforcesLimits() throws {
-        let (dc, _) = try connect()
-        dc.sendSeq = Channel.maxRecords
-        #expect(throws: DenreiError.exhausted) { try dc.seal(Data()) }
-        dc.sendSeq = 0
-        dc.sentBytes = Channel.maxKeyBytes
-        #expect(throws: DenreiError.exhausted) { try dc.seal(Data([1])) }
-    }
-
-    @Test func capsInboundBytes() throws {
-        let (dc, hc) = try connect()
-        // The host has received all but two bytes of the key's limit.
-        hc.recvBytes = Channel.maxKeyBytes - 2
-        #expect(try hc.open(dc.seal(Data([1, 2]))) == Data([1, 2]))
-        #expect(hc.recvBytes == Channel.maxKeyBytes)
-        #expect(try hc.open(dc.seal(Data())) == Data())
-        let over = try dc.seal(Data([3]))
-        #expect(throws: DenreiError.exhausted) { try hc.open(over) }
-        #expect(hc.recvNext == 2, "the rejected record isn't counted")
-    }
-
-    @Test func handshakeFailures() throws {
-        let other = P256.Signing.PrivateKey()
-        let ticket = Data(repeating: 9, count: 32)
-
-        // The device pinned a different host key.
-        #expect(try deviceFinish(pinned: other.publicKey, auth: .key(device)) == .badSignature)
-        // The device signs with a key the host doesn't have.
-        #expect(try hostFinish(auth: .key(other), check: .key(device.publicKey)) == .badSignature)
-        // A valid signature from a key that isn't behind the claimed device id.
-        #expect(try hostFinish(auth: .key(other), check: .key(other.publicKey)) == .badSignature)
-        #expect(try deviceFinish(auth: .ticket(ticket)) == .malformed("auth does not match mode"))
-        #expect(try hostFinish(auth: .key(device), check: .ticket(ticket)) == .malformed("check does not match mode"))
-        #expect(try hostFinish(auth: .key(device), check: .key(device.publicKey)) == nil)
-
-        // A wrong pairing ticket.
-        #expect(try hostFinish(mode: .pairing, auth: .ticket(Data(repeating: 1, count: 32)), check: .ticket(ticket))
-            == .badSignature)
-        #expect(try hostFinish(mode: .pairing, auth: .ticket(ticket), check: .ticket(ticket)) == nil)
-
-        // Aborts, versions and malformed messages.
-        #expect(try deviceFinish(mode: .pairing, auth: .ticket(ticket), m2: { _ in Handshake.abort(reason: "update the app") })
-            == .aborted("update the app"))
-        #expect(try deviceFinish(mode: .pairing, auth: .ticket(ticket), m2: { $0.dropLast() }) == .malformed("m2"))
-        let m1 = DeviceHandshake.start(
-            mode: .device, hostKey: host.publicKey, deviceID: KeyID(publicKey: device.publicKey)).m1
-        var v2 = m1
-        v2[1] = 2
-        #expect(throws: DenreiError.unsupportedVersion(2)) { try HostHandshake.peek(m1: v2) }
-        var badMode = m1
-        badMode[2] = 2
-        #expect(throws: DenreiError.malformed("mode")) { try HostHandshake.peek(m1: badMode) }
-        #expect(throws: DenreiError.malformed("m1")) { try HostHandshake.peek(m1: m1.dropLast()) }
+    @Test func jsonTextEscapesAsSerdeDoes() {
+        let text = JSONText.object([("a", .string("q\"\\/\n\u{01}é")), ("b", .uint(.max)), ("c", .bool(false))])
+        #expect(text.serialized == #"{"a":"q\"\\/\n\u0001é","b":18446744073709551615,"c":false}"#)
     }
 }

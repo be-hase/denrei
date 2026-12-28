@@ -10,16 +10,6 @@ candidates, so build one apart from the usual target directory:
     cargo build --manifest-path daemon/Cargo.toml --features e2e-unsignaled-classes --target-dir daemon/target/e2e
     python3 scripts/internet-e2e.py daemon/target/e2e/debug/denrei
 
-With `--swift <path>`, the device is `denrei-swift-dev`, the Swift client of ios/DenreiKit, on its
-own `denrei-rtc` (the static library, with the same feature, in an xcframework of its own):
-
-    DENREI_RTC_FEATURES=e2e-unsignaled-classes scripts/build-rtc-xcframework.sh ios/build/e2e/DenreiRtc.xcframework
-    DENREI_RTC_XCFRAMEWORK=../build/e2e/DenreiRtc.xcframework swift build --package-path ios/DenreiKit --scratch-path ios/DenreiKit/.build-e2e
-    python3 scripts/internet-e2e.py daemon/target/e2e/debug/denrei --swift ios/DenreiKit/.build-e2e/debug/denrei-swift-dev
-
-With `--pair-over-internet` as well, it also pairs over the internet path (a `pair.offer`
-under the link's pairing grant), which needs a daemon that answers pairing offers.
-
 It waits for the daemon's relay connection, pairs the device over the local path (its answer
 carries the device's grant), then checks that the device's `rtc.offer`, sent through the
 relay, gets an `rtc.answer` back as the reply, that the data channel opens and carries the
@@ -49,18 +39,8 @@ from fake_agents import Feed, owned_gone, use_fakes
 
 parser = argparse.ArgumentParser(description="End-to-end check of the internet path.")
 parser.add_argument("denrei", help="a denrei binary built with --features e2e-unsignaled-classes")
-parser.add_argument("--swift", metavar="PATH", help="use this denrei-swift-dev as the device")
-parser.add_argument("--pair-over-internet", action="store_true",
-                    help="with --swift: pair over the internet path too (the daemon must answer pair.offer)")
 ARGS = parser.parse_args()
 DENREI = os.path.abspath(ARGS.denrei)
-SWIFT = ARGS.swift and os.path.abspath(ARGS.swift)
-if ARGS.pair_over_internet and not SWIFT:
-    parser.error("--pair-over-internet needs --swift")
-# denrei-rtc on loopback, which only a test build allows.
-RTC_CONFIG = json.dumps({"stun": [], "interfaces": ["lo0"], "e2e_allow_unsignaled_classes": True})
-
-
 
 STDIN = threading.Lock()
 
@@ -72,11 +52,10 @@ def write_line(proc, line):
         proc.stdin.flush()
 
 
-def confirm_pairing(pair, dev, prefix):
+def confirm_pairing(pair, dev):
     """Compares the words at both ends, then confirms at `denrei pair`."""
     words_mac = read_until(pair, lambda l: l.startswith("Words:"), "the words").split(":", 1)[1].strip()
-    words_dev = read_until(dev, lambda l: l.startswith(prefix), "the device words", seconds=40)
-    words_dev = words_dev.split(":", 1)[1].strip() if prefix.startswith("Words") else words_dev.strip()
+    words_dev = read_until(dev, lambda l: l.startswith("    "), "the device words", seconds=40).strip()
     assert words_mac == words_dev, (words_mac, words_dev)
     pair.stdin.write("y\n")
     pair.stdin.flush()
@@ -93,7 +72,7 @@ def dev_client(work, daemon, gateway, feed):
     link = read_until(pair, lambda l: l.startswith("denrei://pair"), "the link").strip()
     assert "&g=" in link, f"the link has no pairing grant: {link}"
     dev = spawn([DENREI, "dev-client", "--pair", link, "--addr", daemon.addr, "--name", "e2e-device"], dev_env)
-    confirm_pairing(pair, dev, "    ")
+    confirm_pairing(pair, dev)
     with open(os.path.join(work, "dev", "dev-device.json")) as f:
         assert json.load(f).get("host_grant"), "the pairing answer carried no grant"
     print("paired over the local path; the answer carried the device's grant")
@@ -166,43 +145,6 @@ def move_mid_stream(daemon, client, handshakes, feed):
           "each once, in order, with no new handshake")
 
 
-def swift_device(work, daemon, gateway, feed):
-    env = dict(os.environ, NO_PROXY="127.0.0.1,localhost")
-    d = os.path.join(work, "swift-device")
-    pair = spawn([DENREI, "pair"], daemon.env)
-    link = read_until(pair, lambda l: l.startswith("denrei://pair"), "the link").strip()
-    if ARGS.pair_over_internet:
-        assert "&g=" in link, f"the link has no pairing grant: {link}"
-        dev = spawn([SWIFT, "pair", link, "--internet", "--gateway", gateway, "--rtc-config", RTC_CONFIG,
-                     "--dir", d, "--name", "e2e-swift"], env)
-        confirm_pairing(pair, dev, "Words:")
-        print("paired over the internet path: pair.offer, its answer, and the pairing handshake on the data channel")
-        status = daemon.control({"type": "app", "cmd": "status"})["output"]["internet"]
-        assert status["last"]["mode"] == "pairing" and status["last"]["result"] == "connected", status
-    else:
-        dev = spawn([SWIFT, "pair", link, "--addr", daemon.addr, "--dir", d, "--name", "e2e-swift"], env)
-        confirm_pairing(pair, dev, "Words:")
-        print("paired over the local path")
-
-    client = spawn([SWIFT, "connect", "--internet", "--dir", d, "--gateway", gateway,
-                    "--rtc-config", RTC_CONFIG], env)
-    read_until(client, lambda l: '"offer.sent"' in l, "the offer")
-    print("the device's rtc.offer went through the relay to the daemon")
-    opened = read_until(client, lambda l: l.startswith('{"open"'), "the data channel", seconds=30)
-    print(f"the daemon's answer came back as the reply, and the data channel opened ({json.loads(opened)['open']})")
-    welcome = json.loads(read_until(client, lambda l: '"t":"welcome"' in l, "the welcome"))
-    assert welcome["t"] == "welcome", welcome
-    assert client.wait(timeout=10) == 0, client.stdout.read()
-    print("the channel handshake ran on the data channel, and the device got its welcome")
-
-    handshakes = daemon.log_text().count("device connected")
-    client = spawn([SWIFT, "connect", "--internet", "--dir", d, "--gateway", gateway,
-                    "--rtc-config", RTC_CONFIG, "--switch", "--addr", daemon.addr], env)
-    read_until(client, lambda l: '"t":"welcome"' in l, "the welcome", seconds=40)
-    move_mid_stream(daemon, client, handshakes, feed)
-    return None
-
-
 def main(work):
     from real_gateway import LocalWorker
     work = os.path.realpath(work)
@@ -227,8 +169,7 @@ def main(work):
         assert status["internet"]["enabled"] is True, status["internet"]
         print("the daemon proved its key to the gateway: the relay is connected, the internet path is on")
 
-        device = swift_device if SWIFT else dev_client
-        dev_env = device(work, daemon, gateway, lambda: Feed(daemon, work, log, project))
+        dev_env = dev_client(work, daemon, gateway, lambda: Feed(daemon, work, log, project))
 
         internet = daemon.control({"type": "app", "cmd": "status"})["output"]["internet"]
         assert internet["last"]["result"] == "connected" and internet["last"]["mode"] == "device", internet
@@ -237,14 +178,13 @@ def main(work):
         assert "relay: connected" in daemon.run(["status"]).stdout
         print("the status and denrei doctor report the relay and the attempt")
 
-        if dev_env:
-            # With the daemon gone, the relay answers at once that the Mac is offline.
-            daemon.stop()
-            client = spawn([DENREI, "dev-client", "--internet", "--gateway", gateway], dev_env)
-            line = read_until(client, lambda l: l.startswith('{"relayed"'), "the offline answer")
-            assert json.loads(line)["status"] == 503, line
-            client.wait(timeout=10)
-            print("with the daemon stopped, the relay answered that the Mac is offline")
+        # With the daemon gone, the relay answers at once that the Mac is offline.
+        daemon.stop()
+        client = spawn([DENREI, "dev-client", "--internet", "--gateway", gateway], dev_env)
+        line = read_until(client, lambda l: l.startswith('{"relayed"'), "the offline answer")
+        assert json.loads(line)["status"] == 503, line
+        client.wait(timeout=10)
+        print("with the daemon stopped, the relay answered that the Mac is offline")
         print("internet e2e: ok")
     finally:
         worker.close()

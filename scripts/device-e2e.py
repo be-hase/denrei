@@ -5,8 +5,9 @@ A daemon and `device`, a terminal client on that crate, on one machine. Pairs ov
 path and the words match; connects; breaks the connection while events of a session (a fake
 `claude`, fake_agents.py) stream, and the channel goes on with no event lost or repeated;
 forgets the Mac while the daemon is stopped, and tells it once it is back; is told of a
-revocation. With `--internet`, the gateway Worker runs locally too (as in internet-e2e.py), and
-the device pairs and connects over the internet path, and moves to the local network and back.
+revocation; and gives pairings up before, after and as the Mac confirms. With `--internet`, the
+gateway Worker runs locally too (as in internet-e2e.py), and the device pairs and connects over
+the internet path, and moves to the local network and back.
 
     cargo build --manifest-path daemon/Cargo.toml --features dev-client
     cargo build --manifest-path daemon/Cargo.toml -p denrei-device --example device
@@ -52,11 +53,13 @@ def tag(key, *parts):
 
 
 class Proxy:
-    """A TCP proxy to the daemon whose connections can be broken."""
+    """A TCP proxy to the daemon whose connections can be broken, and what the daemon says held back."""
 
     def __init__(self, addr):
         self.target = addr
         self.open = []
+        self.passing = threading.Event()  # cleared: what the daemon says waits
+        self.passing.set()
         self.listener = socket.create_server(("127.0.0.1", 0))
         self.addr = "127.0.0.1:%d" % self.listener.getsockname()[1]
         threading.Thread(target=self._run, daemon=True).start()
@@ -72,12 +75,13 @@ class Proxy:
                 continue
             self.open.append((near, far))
             for a, b in ((near, far), (far, near)):
-                threading.Thread(target=self._copy, args=(a, b), daemon=True).start()
+                threading.Thread(target=self._copy, args=(a, b, a is far), daemon=True).start()
 
-    @staticmethod
-    def _copy(a, b):
+    def _copy(self, a, b, held):
         try:
             while data := a.recv(65536):
+                if held:
+                    self.passing.wait()
                 b.sendall(data)
         except OSError:
             pass
@@ -270,12 +274,38 @@ def local(work, daemon, feed):
         out = mac.stdout.read()
         assert mac.wait() != 0 and "ancel" in out, out
     print("a cancel on the device ended the pairing at the Mac")
+
+    # A cancel that crosses the Mac's confirmation: the Mac paired, and is told that it isn't.
+    mac = spawn([DENREI, "pair"], daemon.env)
+    link = read_until(mac, lambda l: l.startswith("denrei://pair"), "the link").strip()
+    ticket = unb64(urllib.parse.parse_qs(urllib.parse.urlparse(link).query)["t"][0])
+    device.do("services", services=[{"name": tag(ticket, b"denrei-local-pair/1"), "addrs": [proxy.addr]}])
+    device.do("pair", link=link, name="e2e-core", model="e2e")
+    words = device.until("pair.words")
+    proxy.passing.clear()
+    device.do("answer_pairing", pairing=words["pairing"], matches=True)
+    mac.stdin.write("y\n")
+    mac.stdin.flush()
+    with deadline(20, "the Mac to pair", mac):
+        assert mac.wait() == 0, mac.stdout.read()
+    assert "e2e-core" in daemon.run(["devices"]).stdout
+    device.do("answer_pairing", pairing=words["pairing"], matches=False)
+    time.sleep(0.5)
+    proxy.passing.set()
+    given = device.until("pair.given_up")
+    assert given["spent"] and given["host"]["id"] == host["id"] and given["host"]["enrollment"], given
+    device.do("services", services=discovery(given["host"], proxy.addr))
+    assert device.until("untold", seconds=60) == {"how": "told", "enrollment": given["host"]["enrollment"]}
+    assert "e2e-core" not in daemon.run(["devices"]).stdout
+    print("a cancel that crossed the Mac's confirmation unpaired it again")
     device.quit()
 
 
 def internet(work, daemon, gateway, feed):
     device = Device(os.path.join(work, "device"), "--gateway", gateway, "--rtc-config", RTC_CONFIG)
     host = pair(daemon, device, "e2e-core")
+    last = daemon.control({"type": "app", "cmd": "status"})["output"]["internet"]["last"]
+    assert last["mode"] == "pairing" and last["result"] == "connected", last
     print("paired over the internet path")
     device.do("connect", host=host["id"])
     device.state("online", path="internet")

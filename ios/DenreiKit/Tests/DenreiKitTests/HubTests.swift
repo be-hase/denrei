@@ -1,22 +1,17 @@
 import CryptoKit
 import Foundation
-import Synchronization
 import Testing
 
 @testable import DenreiKit
 
 @Suite struct HubLinkTests {
-    let device = SoftwareDeviceKeys()
-
     func host(
-        _ name: String, at address: String?, hub: Bool = false, localOnly: Bool = false, enrollment: Int64? = 1,
-        grantFor sender: P256.Signing.PublicKey? = nil, expires: UInt64 = unixNow() + 86_400
+        _ name: String, at address: String?, hub: Bool = false, localOnly: Bool = false, enrollment: Int64? = 1
     ) throws -> PairedHost {
         let key = P256.Signing.PrivateKey()
-        let g = try grant(host: key, sender: sender ?? device.signing.publicKey, expires: expires)
         var h = PairedHost(
             key: key.publicKey, name: name, boxKey: P256.KeyAgreement.PrivateKey().publicKey, discoveryKey: nil,
-            lastAddress: address, grant: g, enrollment: enrollment)
+            lastAddress: address, enrollment: enrollment)
         _ = h.update(hub: hub)
         _ = h.update(localOnly: localOnly)
         return h
@@ -79,12 +74,10 @@ import Testing
         ] {
             #expect(HubLink.hub(for: target, among: [h]) == nil, "\(h.name)")
         }
-        // A grant that lapsed, or no enrollment yet, doesn't move the link to another hub:
-        // the attempt through it needs them, as for any Mac.
-        let expired = try host("expired", at: "192.168.1.3:7300", hub: true, expires: unixNow() - 1)
+        // No grant, or no enrollment yet, doesn't move the link to another hub: the attempt
+        // through it needs them, as for any Mac.
         let unenrolled = try host("unenrolled", at: "192.168.1.3:7300", hub: true, enrollment: nil)
         let next = try host("next", at: "192.168.1.4:7300", hub: true)
-        #expect(HubLink.hub(for: target, among: [expired, next])?.id == expired.id)
         #expect(HubLink.hub(for: target, among: [unenrolled, next])?.id == unenrolled.id)
         // Not itself, even if it says it's a hub.
         var both = target
@@ -149,10 +142,6 @@ import Testing
 
         let back = try JSONDecoder().decode(PairedHost.self, from: try JSONEncoder().encode(h))
         #expect(back.addresses == h.addresses)
-        // Paired again: kept unless the answer has its own.
-        let again = PairedHost(
-            key: h.key, name: h.name, boxKey: h.boxKey, discoveryKey: nil, lastAddress: nil, grant: h.grant, enrollment: 2)
-        #expect(h.pairedAgain(as: again).addresses == h.addresses)
     }
 
     @Test func theLinkSwitchAndTheHubFlagAreKept() throws {
@@ -172,275 +161,5 @@ import Testing
         #expect(hub.host.hub)
         let plain = try JSONDecoder().decode(Welcome.self, from: Data(#"{"t":"welcome","host":{"name":"m","version":"1"},"clock":1,"sessions":[]}"#.utf8))
         #expect(!plain.host.hub)
-    }
-}
-
-/// The internet path through a hub: the hub's relay and keys carry the offer, the target's
-/// key pins the channel.
-@Suite(.timeLimit(.minutes(1))) struct HubPathTests {
-    let deviceKeys = SoftwareDeviceKeys()
-    let hubSign = P256.Signing.PrivateKey()
-    let hubBox = P256.KeyAgreement.PrivateKey()
-    let macSign = P256.Signing.PrivateKey()
-    let ice = try! Ice(json: Data(RtcVectors.shared.iceJSON.utf8))
-    let hubEnrollment: Int64 = 1_765_600_000_000
-    let macEnrollment: Int64 = 1_765_700_000_000
-
-    func hub() throws -> PairedHost {
-        let g = try grant(host: hubSign, sender: deviceKeys.signing.publicKey, expires: unixNow() + 86_400)
-        var h = PairedHost(
-            key: hubSign.publicKey, name: "home", boxKey: hubBox.publicKey, discoveryKey: nil,
-            lastAddress: "192.168.1.3:7300", grant: g, enrollment: hubEnrollment)
-        _ = h.update(hub: true)
-        return h
-    }
-
-    /// The local-only Mac behind the hub: no grant of its own reaches the relay.
-    func mac(at address: String? = "192.168.1.20:7300") -> PairedHost {
-        var h = PairedHost(
-            key: macSign.publicKey, name: "work", boxKey: P256.KeyAgreement.PrivateKey().publicKey,
-            discoveryKey: nil, lastAddress: address, enrollment: macEnrollment)
-        _ = h.update(localOnly: true)
-        return h
-    }
-
-    /// The hub's relay: it opens offers with the hub's box key and seals replies with its key.
-    func relay() -> FakeRelay { FakeRelay(hostSign: hubSign, hostBox: hubBox, device: deviceKeys, ice: ice) }
-
-    func timing() -> InternetTiming {
-        var t = InternetTiming()
-        t.noAnswer = .seconds(20)
-        t.again = .milliseconds(50)
-        t.retry = .milliseconds(100)
-        t.maxRetry = .milliseconds(400)
-        return t
-    }
-
-    func hello() -> Hello { Hello(app: .init(version: "t")) }
-
-    /// The target Mac's side of the channel, as the hub forwards it.
-    func serve(_ wire: MemoryTransport, as signer: P256.Signing.PrivateKey) async throws {
-        let h = try HostHandshake.respond(hostKey: signer, m1: try await wire.next())
-        wire.push(h.m2)
-        let channel = try h.finish(m3: try await wire.next(), check: .key(deviceKeys.signing.publicKey))
-        _ = try channel.open(try await wire.next())  // hello
-        let welcome = #"{"t":"welcome","host":{"name":"work","version":"1","internet":false},"clock":1,"sessions":[]}"#
-        wire.push(try channel.seal(Data(welcome.utf8)))
-    }
-
-    @Test func theOfferIsTheHubsAndTheChannelTheMacs() async throws {
-        let (rtc, relay) = (FakeRtc(ice: ice), relay())
-        relay.reply(.answer)
-        let path = InternetPath(rtc: rtc, timing: timing(), send: relay.send)
-        let (hub, mac) = (try hub(), mac())
-        async let connected = path.connect(to: mac, via: hub, keys: deviceKeys.deviceKeys, hello: hello())
-
-        // FakeRelay opened it with the hub's box key: sealed to the hub.
-        let request = try await relay.requests.next()
-        #expect(request.grant == hub.grant)
-        let offer = request.fields
-        #expect(offer["t"] as? String == "rtc.offer")
-        #expect(offer["enrollment"] as? Int64 == hubEnrollment)
-        #expect(offer["forward"] as? String == "192.168.1.20:7300")
-
-        let fake = try await rtc.begun.next()
-        try await fake.waitApplied()
-        fake.open.append("host 8.8.8.8:1 -> host 8.8.4.4:2")
-        try await serve(fake.wire, as: macSign)
-        let c = try await connected
-        #expect(c.path == .internet("host 8.8.8.8:1 -> host 8.8.4.4:2"))
-        #expect(try JSONDecoder().decode(Welcome.self, from: c.welcome).host.name == "work")
-        await c.session.close()
-    }
-
-    @Test func theChannelPinsTheMacNotTheHub() async throws {
-        let (rtc, relay) = (FakeRtc(ice: ice), relay())
-        relay.reply(.answer)
-        let path = InternetPath(rtc: rtc, timing: timing(), send: relay.send)
-        let (hub, mac) = (try hub(), mac())
-        let keys = deviceKeys.deviceKeys
-        let connected = Task { () async throws(ConnectionError) in
-            try await path.connect(to: mac, via: hub, keys: keys, hello: hello())
-        }
-        let fake = try await rtc.begun.next()
-        try await fake.waitApplied()
-        fake.open.append("pair")
-        // The hub answering the handshake itself is not the Mac.
-        let serving = Task { try await serve(fake.wire, as: hubSign) }
-        await #expect(throws: ConnectionError.self) { try await connected.value }
-        serving.cancel()
-    }
-
-    @Test func anAnswerSealedByTheMacIsntTheHubs() async throws {
-        let (rtc, relay) = (FakeRtc(ice: ice), relay())
-        // Only the hub's key reads replies, even the target's own.
-        relay.reply(.answerBy(macSign), .answer)
-        let path = InternetPath(rtc: rtc, timing: timing(), send: relay.send)
-        let (hub, mac) = (try hub(), mac())
-        async let connected = path.connect(to: mac, via: hub, keys: deviceKeys.deviceKeys, hello: hello())
-        let fake = try await rtc.begun.next()
-        try await fake.waitApplied()
-        fake.open.append("pair")
-        try await serve(fake.wire, as: macSign)
-        _ = try await connected
-        #expect(relay.count == 2, "the answer sealed by the Mac was dropped")
-    }
-
-    @Test func aHubThatCantReachTheMacSaysSo() async throws {
-        let (rtc, relay) = (FakeRtc(ice: ice), relay())
-        relay.reply(.reject("unreachable"))
-        let path = InternetPath(rtc: rtc, timing: timing(), send: relay.send)
-        let (hub, mac) = (try hub(), mac())
-        await #expect(throws: ConnectionError.hubUnreachable(hub: "home", mac: "work")) {
-            try await path.connect(to: mac, via: hub, keys: deviceKeys.deviceKeys, hello: hello())
-        }
-        #expect(relay.count == 1)
-        #expect(
-            ConnectionError.hubUnreachable(hub: "home", mac: "work").userText
-                == "home couldn't reach work. Connect to work on its network once, so the app learns its address.")
-    }
-
-    @Test(arguments: [FakeRelay.Reply.reject("revoked"), .unpaired(1_765_600_000_000)])
-    func theHubRemovingThisDeviceIsntTheMacs(reply: FakeRelay.Reply) async throws {
-        let (rtc, relay) = (FakeRtc(ice: ice), relay())
-        relay.reply(reply)
-        let path = InternetPath(rtc: rtc, timing: timing(), send: relay.send)
-        let (hub, mac) = (try hub(), mac())
-        await #expect(throws: ConnectionError.network(ConnectionError.Reason.hubRemoved)) {
-            try await path.connect(to: mac, via: hub, keys: deviceKeys.deviceKeys, hello: hello())
-        }
-    }
-
-    @Test func withoutAnAddressToForwardToNoOfferGoes() async throws {
-        let (rtc, relay) = (FakeRtc(ice: ice), relay())
-        let path = InternetPath(rtc: rtc, timing: timing(), send: relay.send)
-        let hub = try hub()
-        for address in [nil, "[fe80::1%en0]:7300"] as [String?] {
-            await #expect(throws: ConnectionError.hubUnreachable(hub: "home", mac: "work")) {
-                try await path.connect(to: mac(at: address), via: hub, keys: deviceKeys.deviceKeys, hello: hello())
-            }
-        }
-        #expect(relay.count == 0)
-    }
-
-    @Test func anOfferWithoutAHubHasNoForward() throws {
-        let plain = try JSONSerialization.jsonObject(
-            with: SignalMessage.rtcOffer(attempt: Data(count: 16), ice: ice, expires: 1)) as! [String: Any]
-        #expect(plain["forward"] == nil)
-        let through = try JSONSerialization.jsonObject(
-            with: SignalMessage.rtcOffer(attempt: Data(count: 16), ice: ice, expires: 1, forward: "[fd00::1]:7300"))
-            as! [String: Any]
-        #expect(through["forward"] as? String == "[fd00::1]:7300")
-    }
-
-    /// `unreachable` is a hub's word: on a direct attempt, a code like any other unknown.
-    @Test func aDirectAttemptDoesntTakeUnreachable() async throws {
-        let (rtc, relay) = (FakeRtc(ice: ice), relay())
-        relay.reply(.reject("unreachable"), .answer)
-        let path = InternetPath(rtc: rtc, timing: timing(), send: relay.send)
-        // The hub reached directly, as any Mac.
-        async let connected = path.connect(to: try hub(), keys: deviceKeys.deviceKeys, hello: hello())
-        let fake = try await rtc.begun.next()
-        try await fake.waitApplied()
-        fake.open.append("pair")
-        try await serve(fake.wire, as: hubSign)
-        _ = try await connected
-        #expect(relay.count == 2)
-    }
-
-    /// The link turned off (or the hub forgotten) after the try began: no offer goes.
-    @Test func noOfferGoesOnceTheLinkIsOff() async throws {
-        let (rtc, relay) = (FakeRtc(ice: ice), relay())
-        relay.reply(.none, .none, .none)
-        let path = InternetPath(rtc: rtc, timing: timing(), send: relay.send)
-        let (hub, mac) = (try hub(), mac())
-        let on = Mutex(true)
-        let linked: HubLink.Check = { on.withLock { $0 } }
-        let keys = deviceKeys.deviceKeys
-        let connected = Task { () async throws(ConnectionError) in
-            try await path.connect(to: mac, via: hub, linked: linked, keys: keys, hello: hello())
-        }
-        _ = try await relay.requests.next()
-        on.withLock { $0 = false }
-        await #expect(throws: ConnectionError.hubUnlinked) { try await connected.value }
-        let sent = relay.count
-        #expect(sent >= 1)
-        try await Task.sleep(for: .milliseconds(200))
-        #expect(relay.count == sent)
-
-        // Off from the start: none at all.
-        let (rtc2, relay2) = (FakeRtc(ice: ice), self.relay())
-        let path2 = InternetPath(rtc: rtc2, timing: timing(), send: relay2.send)
-        await #expect(throws: ConnectionError.hubUnlinked) {
-            try await path2.connect(to: mac, via: hub, linked: { false }, keys: keys, hello: hello())
-        }
-        #expect(relay2.count == 0)
-    }
-
-    /// An answer to an offer that left before the link was turned off isn't applied.
-    @Test func anAnswerAfterTheLinkIsOffIsDropped() async throws {
-        let (rtc, relay) = (FakeRtc(ice: ice), relay())
-        relay.reply(.late(.milliseconds(300)))
-        let path = InternetPath(rtc: rtc, timing: timing(), send: relay.send)
-        let (hub, mac) = (try hub(), mac())
-        let on = Mutex(true)
-        let keys = deviceKeys.deviceKeys
-        let connected = Task { () async throws(ConnectionError) in
-            try await path.connect(to: mac, via: hub, linked: { on.withLock { $0 } }, keys: keys, hello: hello())
-        }
-        _ = try await relay.requests.next()
-        on.withLock { $0 = false }
-        await #expect(throws: ConnectionError.hubUnlinked) { try await connected.value }
-        let fake = try await rtc.begun.next()
-        #expect(fake.applied.withLock { $0 } == nil)
-        #expect(relay.count == 1)
-    }
-
-    @Test func aBusyHubIsNamed() async throws {
-        let (rtc, relay) = (FakeRtc(ice: ice), relay())
-        relay.reply(.reject("busy"))
-        let path = InternetPath(rtc: rtc, timing: timing(), send: relay.send)
-        let (hub, mac) = (try hub(), mac())
-        await #expect(throws: ConnectionError.hubBusy(hub: "home")) {
-            try await path.connect(to: mac, via: hub, keys: deviceKeys.deviceKeys, hello: hello())
-        }
-        #expect(ConnectionError.hubBusy(hub: "home").userText == "home is busy with other connections.")
-    }
-
-    /// Through a hub, the hub's failure is the one shown, not the local path's.
-    @Test func theHubsFailureIsShown() {
-        let local = ConnectionError.network("no route")
-        #expect(PathChoice.best(local: local, internet: .noAnswer) == local)
-        #expect(PathChoice.best(local: local, internet: .noAnswer, throughHub: true) == .noAnswer)
-        #expect(PathChoice.best(local: local, internet: .closed, throughHub: true) == local)
-        #expect(PathChoice.best(local: local, internet: nil, throughHub: true) == local)
-        // A link that no longer stands is no answer of the hub's: the local path's shows.
-        #expect(PathChoice.best(local: local, internet: .hubUnlinked, throughHub: true) == local)
-        #expect(PathChoice.best(local: .notFound, internet: .hubUnlinked, throughHub: true) == .notFound)
-    }
-
-    /// `reconnect` takes the internet path through the hub when the Mac has none of its own.
-    @Test func reconnectGoesThroughTheHub() async throws {
-        let (rtc, relay) = (FakeRtc(ice: ice), relay())
-        relay.reply(.answer)
-        let path = InternetPath(rtc: rtc, timing: timing(), send: relay.send)
-        var hub = try hub()
-        _ = hub.update(addresses: ["192.0.2.3:7300"])
-        let mac = mac(at: "192.0.2.20:7300")
-        async let reconnection = ChannelSession.reconnect(
-            to: mac, via: hub, keys: deviceKeys.deviceKeys, hello: hello(), internet: path, kept: nil,
-            browsing: .milliseconds(200), internetAfter: .zero)
-        let request = try await relay.requests.next()
-        #expect(request.fields["forward"] as? String == "192.0.2.20:7300")
-        let fake = try await rtc.begun.next()
-        try await fake.waitApplied()
-        fake.open.append("pair")
-        try await serve(fake.wire, as: macSign)
-        guard case .connected(let c) = try await reconnection else {
-            Issue.record("resumed")
-            return
-        }
-        #expect(c.path == .internet("pair"))
-        await c.session.close()
     }
 }

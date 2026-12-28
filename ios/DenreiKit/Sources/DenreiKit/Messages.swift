@@ -261,57 +261,12 @@ extension KeyedEncodingContainer where K == JSONKey {
 
 // MARK: - Device to daemon
 
-/// The first message on every device channel.
-public struct Hello: Encodable, Sendable {
-    public struct App: Codable, Sendable {
-        public var version: String
-        public var build: Int?
-        public init(version: String, build: Int? = nil) {
-            self.version = version
-            self.build = build
-        }
-    }
-
-    /// The last event sequence numbers the device has, so the daemon sends only newer ones.
-    public struct Resume: Codable, Sendable {
-        /// Host-wide events (session id `""`).
-        public var host: Int64?
-        public var sessions: [String: Int64]
-        public init(host: Int64? = nil, sessions: [String: Int64] = [:]) {
-            self.host = host
-            self.sessions = sessions
-        }
-    }
-
-    public var app: App
-    /// Device clock, ms since the Unix epoch.
-    public var clock: Int64
-    public var resume: Resume
-    /// For each session without a cursor: how many of its latest events to replay
-    /// (the daemon caps it at 1000).
-    public var history: Int
-
-    public init(app: App, resume: Resume = Resume(), history: Int = 0, clock: Date = .now) {
-        self.app = app
-        self.resume = resume
-        self.history = history
-        self.clock = clock.unixMilliseconds
-    }
-
-    public func encode(to encoder: any Encoder) throws {
-        var c = encoder.container(keyedBy: JSONKey.self)
-        try c.put("hello", "t")
-        try c.put(app, "app")
-        try c.put(clock, "clock")
-        try c.put(resume, "resume")
-        try c.put(["history": history], "want")
-        try Revisions.ours.encode(into: &c)
-    }
-}
-
 /// A command (docs/spec/05-protocol.md#commands-device--daemon). `commandID` stays the same
 /// when the command is sent again; `id` pairs one attempt with its result.
 public struct Command: Encodable, Sendable {
+    /// The largest message a channel carries, in bytes of JSON.
+    public static let maxBytes = 256 * 1024
+
     public var id: String?
     public var commandID: String
     /// Device clock when the user acted, ms since the Unix epoch.
@@ -686,23 +641,17 @@ public struct Command: Encodable, Sendable {
 
 // MARK: - Daemon to device
 
-/// A message from the daemon on a device channel.
+/// A message from the daemon on a device channel. Those about the channel itself, the device core
+/// reads (daemon/crates/denrei-device).
 public enum ServerMessage: Decodable, Sendable {
     case welcome(Welcome)
     /// The replay after `welcome` is complete. Events before it are history: they fill the
     /// timeline but don't change a session's state, which `welcome` gave. Later ones are live.
     case caughtUp
-    /// Host details that changed while the channel is open.
-    case host(HostUpdate)
     /// An entry of a session's event log, or of the Mac's own: what it says is the app core's to
     /// read (daemon/crates/denrei-app).
     case event
     case result(CommandResult)
-    /// The answer to the device's `{"t":"unpaired"}`: the Mac removed it, as of the
-    /// enrollment named.
-    case unpairedAck(enrollment: Int64?)
-    /// In place of `welcome`: the daemon doesn't serve this device, and says why.
-    case refused(Refused)
     /// The answer to a side question so far, which the app core reads too.
     case sidePartial
     /// A message type this version doesn't know.
@@ -717,13 +666,10 @@ public enum ServerMessage: Decodable, Sendable {
         switch try c.req("t") as String {
         case "welcome": self = .welcome(try Welcome(from: decoder))
         case "caught_up": self = .caughtUp
-        case "host": self = .host(try HostUpdate(from: decoder))
         case "event":
             _ = (try c.req("s") as String, try c.req("seq") as Int64, try c.req("kind") as String)
             self = .event
         case "result": self = .result(try CommandResult(from: decoder))
-        case "unpaired.ack": self = .unpairedAck(enrollment: try c.decodeIfPresent(Int64.self, forKey: JSONKey("enrollment")))
-        case "refused": self = .refused(try Refused(from: decoder))
         case "side.partial":
             for field in ["s", "side", "command_id", "text"] { _ = try c.req(field) as String }
             self = .sidePartial
@@ -732,52 +678,9 @@ public enum ServerMessage: Decodable, Sendable {
     }
 }
 
-/// Why the daemon doesn't serve a device channel (docs/spec/05-protocol.md#hello).
-public struct Refused: Decodable, Sendable, Equatable {
-    /// `outdated`: one side is too old for the other, which `message` says by its code.
-    public var code: String
-    public var message: MacText
-    /// The revisions the daemon speaks.
-    public var revisions: Revisions
-
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: JSONKey.self)
-        code = c.get("code", "")
-        message = MacText(c.get("message", ""), detail: c.opt("detail"))
-        revisions = try Revisions(c)
-    }
-
-    /// What the refusal means for this device.
-    var error: ConnectionError {
-        Refused.error(code: code, message: message, name: nil)
-    }
-
-    /// The error of a refusal with `code` and `message`: which side is too old when the code
-    /// says so, else the Mac's words. `name` is the Mac's, if known.
-    static func error(code: String?, message: MacText, name: String?) -> ConnectionError {
-        guard code == "outdated" else { return .macRefused(message) }
-        switch message.code {
-        case "app_too_old": return .outdated(.app)
-        case "mac_too_old": return .outdated(.mac(name: name))
-        default: return .macRefused(message)
-        }
-    }
-}
-
-/// Host details that changed; absent fields are unchanged.
-public struct HostUpdate: Decodable, Sendable {
-    /// The host's current discovery key with its epoch. `nil` when either is absent or
-    /// invalid.
-    public var discoveryKey: DiscoveryKey?
-    public init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: JSONKey.self)
-        discoveryKey = DiscoveryKey(c)
-    }
-}
-
-/// A discovery key with its epoch, as messages carry them. The host counts its keys from 1,
-/// one more each time it replaces the key; a device keeps the key of the highest epoch it
-/// has seen (`PairedHost.update(discoveryKey:)`), so no message can bring an older key back.
+/// A discovery key with its epoch. The host counts its keys from 1, one more each time it
+/// replaces the key; a device keeps the key of the highest epoch it has seen, so no message can
+/// bring an older key back.
 public struct DiscoveryKey: Sendable, Equatable {
     /// 32 bytes.
     public var key: Data
@@ -787,19 +690,6 @@ public struct DiscoveryKey: Sendable, Equatable {
     public init(key: Data, epoch: UInt64) {
         self.key = key
         self.epoch = epoch
-    }
-
-    /// From a message's `discovery_key` (base64url) and `discovery_epoch`: `nil` unless the
-    /// key is 32 bytes and the epoch a positive integer.
-    public init?(key text: String?, epoch: UInt64?) {
-        guard let text, let key = try? Base64URL.decode(text), key.count == 32, let epoch, epoch > 0 else { return nil }
-        self.init(key: key, epoch: epoch)
-    }
-
-    /// From the `discovery_key` and `discovery_epoch` fields of a message. One that can't be
-    /// read is ignored: the device keeps the key it has.
-    init?(_ c: KeyedDecodingContainer<JSONKey>) {
-        self.init(key: c.opt("discovery_key"), epoch: c.opt("discovery_epoch"))
     }
 }
 
@@ -811,15 +701,6 @@ public struct Welcome: Decodable, Sendable {
         public var version: String
         /// Agent versions, by agent.
         public var agents: [String: String]
-        /// The host's current discovery key with its epoch, which the device keeps
-        /// (`PairedHost.update(discoveryKey:)`). `nil` when either is absent or invalid.
-        public var discoveryKey: DiscoveryKey?
-        /// The device's grant for the relay, issued anew on every `welcome`
-        /// (`PairedHost.update(grant:)` checks it). `nil` when absent or malformed.
-        public var grant: Signed?
-        /// The device's current enrollment (its `added_at`, ms), which its sealed messages
-        /// carry (`PairedHost.update(enrollment:)`). `nil` when absent or invalid.
-        public var enrollment: Int64?
         /// False when the Mac uses the local network only: the device then doesn't try the
         /// internet path (`PairedHost.update(localOnly:)`). Absent: true.
         public var internet: Bool
@@ -844,9 +725,6 @@ public struct Welcome: Decodable, Sendable {
             name = c.get("name", "")
             version = c.get("version", "")
             agents = c.get("agents", [:])
-            discoveryKey = DiscoveryKey(c)
-            grant = c.opt("grant")
-            enrollment = c.opt("enrollment")
             internet = c.get("internet", true)
             hub = c.get("hub", false)
             // One that isn't a string is skipped.
@@ -861,14 +739,11 @@ public struct Welcome: Decodable, Sendable {
     public var host: Host
     /// Daemon clock, ms since the Unix epoch.
     public var clock: Int64
-    /// The revisions the daemon speaks.
-    public var revisions: Revisions
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: JSONKey.self)
         host = try c.req("host")
         clock = c.get("clock", 0)
-        revisions = try Revisions(c)
     }
 }
 
@@ -1125,118 +1000,6 @@ public struct CommandResult: Decodable, Sendable {
         code = c.opt("code")
         message = (c.opt("message") as String?).map { MacText($0, detail: c.opt("detail")) }
         data = c.opt("data")
-    }
-}
-
-// MARK: - Pairing channels
-
-/// The device's request on a pairing channel (docs/spec/05-protocol.md#pairing-messages).
-struct PairRequest: Encodable, Sendable {
-    var name: String
-    var model: String
-    /// Uncompressed SEC1 keys, base64url.
-    var signKey: String
-    var boxKey: String
-    /// `Sign(sign_key, "denrei-pair/1" || TH3)`, base64url.
-    var proof: String
-
-    func encode(to encoder: any Encoder) throws {
-        var c = encoder.container(keyedBy: JSONKey.self)
-        try c.put("pair", "t")
-        try c.put(name, "name")
-        try c.put(model, "model")
-        try c.put(signKey, "sign_key")
-        try c.put(boxKey, "box_key")
-        try c.put(proof, "proof")
-        try Revisions.ours.encode(into: &c)
-    }
-}
-
-/// The daemon's first message on a pairing channel once the request checks out: the Mac
-/// shows the words now, under its name.
-struct PairHost: Decodable, Sendable {
-    var name: String
-    /// The revisions the daemon speaks.
-    var revisions: Revisions
-
-    init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: JSONKey.self)
-        guard try c.req("t") as String == "pair.host" else {
-            throw DecodingError.dataCorruptedError(forKey: JSONKey("t"), in: c, debugDescription: "expected pair.host")
-        }
-        name = try c.req("name")
-        revisions = try Revisions(c)
-    }
-}
-
-/// The device's side of the decision: the user tapped Words match (`ok`), or cancelled. A
-/// cancel because the Mac's revisions don't fit this app's says which side is too old, so the
-/// Mac's pairing window can say which to update; a daemon that doesn't know it shows a plain
-/// cancel.
-struct PairConfirm: Encodable, Sendable {
-    var ok: Bool
-    var outdated: ConnectionError.Outdated? = nil
-
-    func encode(to encoder: any Encoder) throws {
-        var c = encoder.container(keyedBy: JSONKey.self)
-        try c.put("pair.confirm", "t")
-        try c.put(ok, "ok")
-        if let outdated, !ok {
-            try c.put("outdated", "code")
-            let side = switch outdated {
-            case .app: "app_too_old"
-            case .mac: "mac_too_old"
-            }
-            try c.put(["code": side], "detail")
-        }
-    }
-}
-
-/// The daemon's answer on a pairing channel.
-struct PairResponse: Decodable, Sendable {
-    struct Host: Decodable, Sendable {
-        var id: String
-        var name: String
-        var boxKey: String
-        var discoveryKey: String?
-        var discoveryEpoch: UInt64?
-        /// The device's grant for the relay; one that can't be read is left out.
-        var grant: Signed?
-        /// The new enrollment's `added_at` (ms), which the device's sealed messages carry.
-        var enrollment: Int64?
-
-        init(from decoder: any Decoder) throws {
-            let c = try decoder.container(keyedBy: JSONKey.self)
-            id = try c.req("id")
-            name = try c.req("name")
-            boxKey = try c.req("box_key")
-            // A value of the wrong type fails the answer rather than reading as absent.
-            discoveryKey = try c.decodeIfPresent(String.self, forKey: JSONKey("discovery_key"))
-            discoveryEpoch = try c.decodeIfPresent(UInt64.self, forKey: JSONKey("discovery_epoch"))
-            grant = c.opt("grant")
-            enrollment = try c.decodeIfPresent(Int64.self, forKey: JSONKey("enrollment"))
-        }
-    }
-
-    var ok: Bool
-    var host: Host?
-    /// Why it failed, when the daemon says: `cancelled` (at the Mac), `expired`, or
-    /// `outdated` (one side is too old for the other).
-    var code: String?
-    var message: MacText?
-    /// The revisions the daemon speaks: the same as in `pair.host`, which the app checked.
-    var revisions: Revisions
-
-    init(from decoder: any Decoder) throws {
-        let c = try decoder.container(keyedBy: JSONKey.self)
-        guard try c.req("t") as String == "paired" else {
-            throw DecodingError.dataCorruptedError(forKey: JSONKey("t"), in: c, debugDescription: "expected paired")
-        }
-        ok = try c.req("ok")
-        host = try c.decodeIfPresent(Host.self, forKey: JSONKey("host"))
-        code = c.opt("code")
-        message = (c.opt("message") as String?).map { MacText($0, detail: c.opt("detail")) }
-        revisions = try Revisions(c)
     }
 }
 

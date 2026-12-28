@@ -228,8 +228,7 @@ out=${1:-"$ios/build/release"}
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 
-# The Rust library the app links: the default one, without test features.
-[[ -z "${DENREI_RTC_XCFRAMEWORK+set}" ]] || fail "DENREI_RTC_XCFRAMEWORK is set: release builds link ios/build/DenreiRtc.xcframework"
+# The Rust library the app links, without test features.
 rtc="$ios/build/DenreiRtc.xcframework/ios-arm64/libdenrei_ios.a"
 [[ -s "$rtc" ]] || fail "no $rtc: run scripts/build-rtc-xcframework.sh"
 "$root/scripts/check-release-build.sh" "$rtc" >/dev/null || fail "$rtc was built with an end-to-end test feature"

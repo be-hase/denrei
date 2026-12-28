@@ -439,7 +439,7 @@ mac/                     Denrei for Mac: Xcode project (XcodeGen), bundles the d
 ios/                     Xcode project (generated from project.yml with XcodeGen)
   Denrei/                app
   DenreiShare/, DenreiWidgets/, DenreiNotify/   the share, widget and notification extensions
-  DenreiKit/             Swift package shared by the app and extensions: protocol, crypto, transport
+  DenreiKit/             Swift package shared by the app and extensions: messages, keys, notifications, shared files, the way into the Rust library
   DenreiTests/, DenreiScreens/   unit tests; screenshots and accessibility audits
 android/                 Gradle project
   app/                   the Android app (Kotlin); builds denrei-device for it, with denrei-app in it

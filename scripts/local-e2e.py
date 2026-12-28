@@ -6,18 +6,12 @@ over TCP, connects, breaks the connection while events of a session (a fake `cla
 fake_agents.py) stream and resumes the channel on a
 new one (no handshake, no event lost or repeated), then revokes the device and checks that
 its live connection ends and it can't reconnect but is told it was removed, and has the
-second device unpair itself. With the Swift client, a third device forgets the Mac while the
-daemon is stopped, and tells it once the daemon is back, on a channel opened only for that
-(found with Bonjour unless --no-bonjour).
+second device unpair itself.
 
     cargo build --manifest-path daemon/Cargo.toml --features dev-client
     python3 scripts/local-e2e.py daemon/target/debug/denrei
 
-The device side is `denrei dev-client` by default. With `--swift <path>`, it is the Swift
-client of ios/DenreiKit instead (built with `swift build --package-path ios/DenreiKit`, at
-ios/DenreiKit/.build/debug/denrei-swift-dev), which also sends a command and checks its result:
-
-    python3 scripts/local-e2e.py daemon/target/debug/denrei --swift ios/DenreiKit/.build/debug/denrei-swift-dev
+The device side is `denrei dev-client`. What the apps connect with, device-e2e.py checks.
 
 Everything lives in a temporary directory; nothing touches your own denrei setup.
 """
@@ -40,11 +34,9 @@ from fake_agents import Feed, owned_gone, use_fakes
 
 parser = argparse.ArgumentParser(description="End-to-end check of the local path.")
 parser.add_argument("denrei", help="the denrei binary")
-parser.add_argument("--swift", metavar="PATH", help="use this denrei-swift-dev as the device client")
 parser.add_argument("--no-bonjour", action="store_true", help="skip the Bonjour check")
 ARGS = parser.parse_args()
 DENREI = os.path.abspath(ARGS.denrei)
-# With the Swift client too: a local client starts the session whose events stream.
 require_dev_client(DENREI)
 
 
@@ -66,7 +58,7 @@ def bonjour_names(seconds=3):
     return {l.split()[-1] for l in out.splitlines() if " Add " in l}
 
 
-class RustDevice:
+class Device:
     """`denrei dev-client`, with its own DENREI_HOME."""
 
     def __init__(self, work, addr, name):
@@ -100,69 +92,6 @@ class RustDevice:
 
     def check_connection(self, client):
         client.stdin.write("/ls\n/quit\n")
-        client.stdin.flush()
-
-
-class SwiftDevice:
-    """denrei-swift-dev from ios/DenreiKit, keeping its identity in a directory."""
-
-    SESSION = "claude:00000000-0000-7000-8000-000000000000"
-
-    def __init__(self, work, path, addr, name):
-        self.addr = addr
-        self.name = name
-        self.path = os.path.abspath(path)
-        self.dir = os.path.join(work, f"swift-{name}")
-        self.env = dict(os.environ)
-
-    def pair(self, link):
-        return spawn([self.path, "pair", link, "--addr", self.addr, "--dir", self.dir,
-                      "--name", self.name], self.env)
-
-    @staticmethod
-    def host_changed(line):
-        try:
-            return json.loads(line).get("t") == "host"
-        except ValueError:
-            return False
-
-    @staticmethod
-    def welcomed(line):
-        try:
-            return json.loads(line).get("t") == "welcome"
-        except ValueError:
-            return False
-
-    @staticmethod
-    def words(line):
-        return line.split(":", 1)[1].strip() if line.startswith("Words:") else None
-
-    def connect_args(self):
-        return [self.path, "connect", "--addr", self.addr, "--dir", self.dir,
-                "--session", self.SESSION]
-
-    @staticmethod
-    def connected(line):
-        try:
-            return json.loads(line).get("t") == "welcome"
-        except ValueError:
-            return False
-
-    def check_connection(self, client):
-        # A prompt for a session the daemon doesn't know comes back as a failed result.
-        mode = os.stat(os.path.join(self.dir, "device.json")).st_mode & 0o777
-        assert mode == 0o600, oct(mode)
-        client.stdin.write("hello from the e2e check\n")
-        client.stdin.flush()
-        while True:
-            line = client.stdout.readline()
-            assert line, "the client ended before the result"
-            msg = json.loads(line)
-            if msg.get("t") == "result":
-                assert msg["ok"] is False and msg.get("code") == "no_session", msg
-                break
-        print("a command got its result")
-        client.stdin.write("/quit\n")
         client.stdin.flush()
 
 
@@ -225,40 +154,6 @@ def resume_mid_stream(daemon, device, feed):
     print(f"the channel moved to a new connection mid-stream: {len(seqs)} events, each once, in order")
 
 
-def forget_while_away(daemon, device, pair_device):
-    """A device forgets the Mac while the daemon is stopped: the unpairing stays pending until
-    the daemon is back, and then goes on a channel opened only for it."""
-    pair_device(device, False)
-    state = os.path.join(device.dir, "device.json")
-    away = daemon.addr
-    daemon.stop()
-    r = subprocess.run([device.path, "forget", "--dir", device.dir], capture_output=True, text=True, timeout=30)
-    assert r.returncode == 0 and '"forgotten"' in r.stdout, r.stdout + r.stderr
-    with open(state) as f:
-        kept = json.load(f)
-    assert "host" not in kept and kept["forgotten"]["discovery_key"], kept
-    # The Mac can't be reached: nothing is settled, and the unpairing stays.
-    r = subprocess.run([device.path, "unpair", "--dir", device.dir, "--addr", away],
-                       capture_output=True, text=True, timeout=60)
-    assert r.returncode != 0, r.stdout
-    with open(state) as f:
-        assert "forgotten" in json.load(f)
-    print("a Mac forgotten while it is away keeps its pending unpairing")
-    daemon.restart()
-    where = [] if not ARGS.no_bonjour else ["--addr", daemon.addr]
-    r = subprocess.run([device.path, "unpair", "--dir", device.dir] + where,
-                       capture_output=True, text=True, timeout=60)
-    assert r.returncode == 0 and json.loads(r.stdout.splitlines()[-1]) == {"t": "unpaired.ack"}, r.stdout + r.stderr
-    with open(state) as f:
-        assert "forgotten" not in json.load(f)
-    r = daemon.run(["devices"])
-    assert r.returncode == 0, r.stderr
-    assert device.name not in r.stdout, r.stdout
-    assert daemon.log_text().count("a device unpaired itself") == 2, daemon.log_text()
-    print("once back, the Mac is told" + (" (found with Bonjour)" if not ARGS.no_bonjour else "")
-          + ", and drops the device")
-
-
 def main(work: str) -> None:
     work = os.path.realpath(work)
     project = os.path.join(work, "project")
@@ -269,11 +164,6 @@ def main(work: str) -> None:
     try:
         addr = daemon.addr
         print(f"daemon listening on {addr}")
-        def make(name):
-            if ARGS.swift:
-                return SwiftDevice(work, ARGS.swift, addr, name)
-            return RustDevice(work, addr, name)
-
         def pair_device(device, check_bonjour):
             pair = spawn([DENREI, "pair"], host_env)
             link = read_until(pair, lambda l: l.startswith("denrei://pair"), "the link").strip()
@@ -291,11 +181,11 @@ def main(work: str) -> None:
             assert pair.wait(timeout=30) == 0, pair.stdout.read()
             assert dev.wait(timeout=30) == 0, dev.stdout.read()
 
-        device = make("e2e-device")
+        device = Device(work, addr, "e2e-device")
         pair_device(device, True)
         print("fingerprint words match")
         print("paired")
-        other = make("e2e-other")
+        other = Device(work, addr, "e2e-other")
         pair_device(other, False)
         print("a second device paired")
 
@@ -318,22 +208,19 @@ def main(work: str) -> None:
         read_until(watcher, other.welcomed, "the other device's welcome")
         r = daemon.run(["devices", "revoke", "e2e-device"])
         assert r.returncode == 0, r.stderr
-        if not ARGS.swift:
-            # The dev client keeps its channel for a resumption, which is refused.
-            read_until(live, lambda l: l.startswith("the connection closed"), "the end of the connection", 10)
-            live.stdin.write("/resume\n")
-            live.stdin.flush()
-            read_until(live, lambda l: l.startswith("resuming failed"), "the refused resumption", 10)
-            live.stdin.write("/quit\n")
-            live.stdin.flush()
+        # The dev client keeps its channel for a resumption, which is refused.
+        read_until(live, lambda l: l.startswith("the connection closed"), "the end of the connection", 10)
+        live.stdin.write("/resume\n")
+        live.stdin.flush()
+        read_until(live, lambda l: l.startswith("resuming failed"), "the refused resumption", 10)
+        live.stdin.write("/quit\n")
+        live.stdin.flush()
         try:
-            code = live.wait(timeout=10)
+            live.wait(timeout=10)
         except subprocess.TimeoutExpired:
             live.kill()
             raise SystemExit("the live connection survived the revocation")
-        if ARGS.swift:
-            assert code != 0, live.stdout.read()
-        print("revocation ended the live connection" + ("" if ARGS.swift else ", and its channel"))
+        print("revocation ended the live connection, and its channel")
         read_until(watcher, other.host_changed, "the new discovery key on the other device")
         watcher.stdin.write("/quit\n")
         watcher.stdin.flush()
@@ -356,22 +243,15 @@ def main(work: str) -> None:
             ack = json.loads(read_until(client, lambda l: '"unpaired.ack"' in l, "the unpairing's acknowledgement"))
             assert ack["t"] == "unpaired.ack" and ack["enrollment"] > 0, ack
             # The daemon ends the channel itself.
-            if ARGS.swift:
-                assert client.wait(timeout=10) != 0, client.stdout.read()
-            else:
-                read_until(client, lambda l: l.startswith("the connection closed"), "the end of the connection", 10)
-                client.stdin.write("/quit\n")
-                client.stdin.flush()
-                client.wait(timeout=10)
+            read_until(client, lambda l: l.startswith("the connection closed"), "the end of the connection", 10)
+            client.stdin.write("/quit\n")
+            client.stdin.flush()
+            client.wait(timeout=10)
         r = daemon.run(["devices"])
         assert r.returncode == 0, r.stderr
         assert "e2e-other" not in r.stdout, r.stdout
         assert "a device unpaired itself" in daemon.log_text(), daemon.log_text()
         print("a device unpaired itself: revoked and acknowledged")
-        if ARGS.swift:
-            forget_while_away(daemon, make("e2e-forgetful"), pair_device)
-        else:
-            print("(forgetting a Mac while it is away needs --swift)")
         print("local e2e: ok")
     finally:
         daemon.stop()

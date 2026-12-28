@@ -18,10 +18,10 @@ public enum Base64URL {
 
 /// Lowercase base32 (RFC 4648 alphabet) without padding, as used for ids. Decoding accepts
 /// either case and is otherwise strict.
-enum Base32 {
+public enum Base32 {
     private static let codec = RadixCodec(alphabet: "abcdefghijklmnopqrstuvwxyz234567", bits: 5)
 
-    static func encode(_ data: some DataProtocol) -> String {
+    public static func encode(_ data: some DataProtocol) -> String {
         codec.encode([UInt8](data))
     }
 

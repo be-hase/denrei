@@ -390,13 +390,7 @@ impl Internet {
                         Some(Reply::Answer(ice)) => break ice,
                         Some(Reply::Reject(code)) => return Err(rejected(&code, s.via_hub)),
                         Some(Reply::Unpaired(e)) if Some(e) == s.enrollment => {
-                            return Err(if s.via_hub {
-                                Fail::HubRemoved
-                            } else {
-                                Fail::Unpaired {
-                                    enrollment: Some(e),
-                                }
-                            });
+                            return Err(removed(Some(e), s.via_hub));
                         }
                         _ => AGAIN,
                     }
@@ -490,17 +484,31 @@ fn read(reply: &str, p: &Pending, s: &Signaling<'_>) -> Option<Reply> {
         "rtc.answer" if about() => Ice::from_value(&v["ice"]).ok().map(Reply::Answer),
         "rtc.reject" if about() => {
             let code = v["code"].as_str()?;
-            let fits = match code {
-                "busy" => true,
-                "revoked" => !s.pairing,
-                "pairing_closed" => s.pairing,
-                "unreachable" => s.via_hub,
-                _ => false,
-            };
-            fits.then(|| Reply::Reject(code.to_owned()))
+            fits(code, s.pairing, s.via_hub).then(|| Reply::Reject(code.to_owned()))
         }
         "unpaired" if !s.pairing => v["enrollment"].as_i64().map(Reply::Unpaired),
         _ => None,
+    }
+}
+
+/// Whether a `rtc.reject` may say `code` in this mode.
+fn fits(code: &str, pairing: bool, via_hub: bool) -> bool {
+    match code {
+        "busy" => true,
+        "revoked" => !pairing,
+        "pairing_closed" => pairing,
+        "unreachable" => via_hub,
+        _ => false,
+    }
+}
+
+/// The Mac that answers no longer has this device. A hub's word is about the hub alone: the Mac
+/// behind it stays paired.
+fn removed(enrollment: Option<i64>, via_hub: bool) -> Fail {
+    if via_hub {
+        Fail::HubRemoved
+    } else {
+        Fail::Unpaired { enrollment }
     }
 }
 
@@ -508,8 +516,7 @@ fn rejected(code: &str, via_hub: bool) -> Fail {
     match (code, via_hub) {
         ("busy", true) => Fail::HubBusy,
         ("busy", false) => Fail::MacBusy,
-        ("revoked", true) => Fail::HubRemoved,
-        ("revoked", false) => Fail::Unpaired { enrollment: None },
+        ("revoked", _) => removed(None, via_hub),
         ("unreachable", _) => Fail::HubUnreachable,
         _ => Fail::CodeClosed,
     }
@@ -541,5 +548,31 @@ fn drop_one(ice: &mut Ice) -> bool {
             true
         }
         None => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hub_that_removed_this_device_leaves_the_mac_behind_it_paired() {
+        assert_eq!(rejected("revoked", true), Fail::HubRemoved);
+        assert_eq!(removed(Some(7), true), Fail::HubRemoved);
+        // The Mac itself.
+        assert_eq!(
+            rejected("revoked", false),
+            Fail::Unpaired { enrollment: None }
+        );
+        let enrollment = Some(7);
+        assert_eq!(removed(enrollment, false), Fail::Unpaired { enrollment });
+    }
+
+    #[test]
+    fn a_refusal_counts_only_where_it_can_be_meant() {
+        assert!(fits("unreachable", false, true) && !fits("unreachable", false, false));
+        assert!(fits("revoked", false, false) && !fits("revoked", true, false));
+        assert!(fits("pairing_closed", true, false) && !fits("pairing_closed", false, false));
+        assert!(!fits("something_new", false, true));
     }
 }

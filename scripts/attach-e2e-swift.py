@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
-"""End-to-end check of images from the Swift client.
+"""End-to-end check of images from the iPhone app's Swift code.
 
-The same setup as attach-e2e.py (a daemon with a fake `claude`, fake_agents.py), driven by `denrei-swift-dev`, the Swift client of ios/DenreiKit, instead of `denrei dev-client`. The
-device starts a session, prepares a photo as the app does (its location and other metadata dropped) and
+The same setup as attach-e2e.py (a daemon with a fake `claude`, fake_agents.py), driven by
+`denrei-swift-dev` (ios/DenreiKit on the apps' device core) instead of `denrei dev-client`. The device
+starts a session, prepares a photo as the app does (its location and other metadata dropped) and
 uploads it; the same photo again resumes the same upload. An upload cut off mid-chunk (the
-connection dropped) goes on from what the Mac has, on the next connection; one discarded
-starts anew. It sends the photo with an
-instruction, which the session gets with the image's path, and the device sees
-it in message.user with a preview, and fetches it back whole; a sent upload can't be
-discarded. A file that isn't the image
-it claims to be, the same id twice in one instruction and an unknown id are refused. An
-image the session reads reaches the device in tool.finished, and the device fetches it.
+connection dropped) goes on from what the Mac has, on the next connection; one discarded starts
+anew. It sends the photo with an instruction, which the session gets with the image's path, and the
+device sees it in message.user with a preview, and fetches it back whole; a sent upload can't be
+discarded. A file that isn't the image it claims to be, the same id twice in one instruction and an
+unknown id are refused. An image the session reads reaches the device in tool.finished, and the
+device fetches it.
 Last, the device asks for the session's words for speech recognition.
 
     cargo build --manifest-path daemon/Cargo.toml
+    scripts/build-rtc-xcframework.sh
     swift build --package-path ios/DenreiKit
     python3 scripts/attach-e2e-swift.py daemon/target/debug/denrei ios/DenreiKit/.build/debug/denrei-swift-dev
 

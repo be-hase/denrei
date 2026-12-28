@@ -2,6 +2,7 @@
   "sourceLanguage" : "en",
   "strings" : {
     "%@ couldn't reach %@. Connect to %@ on its network once, so the app learns its address." : {
+      "extractionState" : "manual",
       "localizations" : {
         "en" : {
           "stringUnit" : {
@@ -18,6 +19,7 @@
       }
     },
     "%@ is busy with other connections." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -459,6 +461,7 @@
       }
     },
     "another device is pairing" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -602,16 +605,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "デバイスでキャンセルされました"
-          }
-        }
-      }
-    },
-    "Cancelled on the Mac." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macでキャンセルされました。"
           }
         }
       }
@@ -1118,16 +1111,6 @@
         }
       }
     },
-    "connect to the Mac on the local network once first" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "先にローカルネットワークでMacに一度接続してください"
-          }
-        }
-      }
-    },
     "delivering" : {
       "localizations" : {
         "ja" : {
@@ -1227,6 +1210,7 @@
       }
     },
     "Denrei for Mac is too old" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -1789,6 +1773,7 @@
       }
     },
     "local network access is off for Denrei" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -1810,6 +1795,7 @@
       }
     },
     "Network error: %@" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -1820,6 +1806,7 @@
       }
     },
     "no pairing is waiting" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -1929,17 +1916,8 @@
         }
       }
     },
-    "Not connected to the Mac." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macに接続していません。"
-          }
-        }
-      }
-    },
     "Not paired: %@" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -2030,6 +2008,7 @@
       }
     },
     "pairing was interrupted; start pairing again on the Mac and scan the new code" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -2327,6 +2306,7 @@
       }
     },
     "Something went wrong: %@" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -2506,26 +2486,6 @@
         }
       }
     },
-    "the connection ended in the middle of a message" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "メッセージの途中で接続が切れました"
-          }
-        }
-      }
-    },
-    "the connection is too slow to keep up" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "接続が遅すぎて追いつけません"
-          }
-        }
-      }
-    },
     "the connection to Codex's app-server was lost" : {
       "localizations" : {
         "ja" : {
@@ -2537,6 +2497,7 @@
       }
     },
     "The connection was closed." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -2547,6 +2508,7 @@
       }
     },
     "The connection was refused." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -2837,6 +2799,7 @@
       }
     },
     "The gateway asks to wait %@ before trying again." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -2847,51 +2810,12 @@
       }
     },
     "The gateway can't be reached." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "ゲートウェイに接続できません。"
-          }
-        }
-      }
-    },
-    "The gateway refused (%lld)." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ゲートウェイに拒否されました（%lld）。"
-          }
-        }
-      }
-    },
-    "The gateway refused a repeated request." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ゲートウェイに重複したリクエストとして拒否されました。"
-          }
-        }
-      }
-    },
-    "The gateway's answer couldn't be read." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ゲートウェイからの応答を読み取れませんでした。"
-          }
-        }
-      }
-    },
-    "The gateway's URL isn't valid." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "ゲートウェイのURLが正しくありません。"
           }
         }
       }
@@ -2937,26 +2861,6 @@
         }
       }
     },
-    "the internet path can't start" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "インターネット経由の接続を開始できません"
-          }
-        }
-      }
-    },
-    "the internet path was lost" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "インターネット経由の接続が切れました"
-          }
-        }
-      }
-    },
     "the launch couldn't be confirmed" : {
       "localizations" : {
         "ja" : {
@@ -2978,6 +2882,7 @@
       }
     },
     "The Mac closed the connection." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -2988,6 +2893,7 @@
       }
     },
     "The Mac didn't answer in time." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -2998,41 +2904,12 @@
       }
     },
     "The Mac didn't answer over the internet." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "インターネット経由でMacから応答がありませんでした。"
-          }
-        }
-      }
-    },
-    "The Mac didn't reply in time." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macから時間内に応答がありませんでした。"
-          }
-        }
-      }
-    },
-    "The Mac didn't take the connection up again." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macとの接続を再開できませんでした。"
-          }
-        }
-      }
-    },
-    "The Mac didn't take the connection up again: %@" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macとの接続を再開できませんでした：%@"
           }
         }
       }
@@ -3048,6 +2925,7 @@
       }
     },
     "the Mac is busy with other connections" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3068,6 +2946,7 @@
       }
     },
     "The Mac isn't reachable over the internet. Check that Denrei for Mac is running and the Mac is awake." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3078,6 +2957,7 @@
       }
     },
     "the Mac it's reached through removed this device" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3108,17 +2988,8 @@
         }
       }
     },
-    "The Mac refused: %@" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Macに拒否されました：%@"
-          }
-        }
-      }
-    },
     "the Mac said no" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3129,6 +3000,7 @@
       }
     },
     "The Mac wasn't found on the local network." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3150,6 +3022,7 @@
       }
     },
     "the network changed" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3180,6 +3053,7 @@
       }
     },
     "the pairing code has been used or has expired; show a new one" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3240,6 +3114,7 @@
       }
     },
     "The secure connection to the Mac failed." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3651,6 +3526,7 @@
       }
     },
     "this device couldn't store the Mac's details" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3661,6 +3537,7 @@
       }
     },
     "this device is not paired" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3671,6 +3548,7 @@
       }
     },
     "this device was removed at the Mac" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3681,6 +3559,7 @@
       }
     },
     "this device's keys can't be read" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3721,6 +3600,7 @@
       }
     },
     "this iPhone's Denrei is too old" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3741,6 +3621,7 @@
       }
     },
     "This is not a Denrei pairing link." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3750,17 +3631,8 @@
         }
       }
     },
-    "this Mac can't be found on the local network until it is paired again" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "もう一度ペアリングするまで、ローカルネットワークでこのMacを見つけられません"
-          }
-        }
-      }
-    },
     "This Mac is no longer reached through another Mac." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3771,6 +3643,7 @@
       }
     },
     "This Mac removed this device." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3781,6 +3654,7 @@
       }
     },
     "This network can't connect directly to the Mac." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3791,6 +3665,7 @@
       }
     },
     "this pairing code was already sent to the Mac; start pairing again on the Mac and scan the new code" : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3801,6 +3676,7 @@
       }
     },
     "This pairing link is damaged. Copy it again, or scan the QR code." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3811,6 +3687,7 @@
       }
     },
     "This pairing link is for a newer version of Denrei. Update the app." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3890,16 +3767,6 @@
         }
       }
     },
-    "Too large to send over the internet." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "大きすぎてインターネット経由では送信できません。"
-          }
-        }
-      }
-    },
     "Too large to send, even made smaller (at most 10 MB)." : {
       "localizations" : {
         "ja" : {
@@ -3911,6 +3778,7 @@
       }
     },
     "Too large to send." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {
@@ -3936,16 +3804,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このデバイスから送信待ちの画像が多すぎます"
-          }
-        }
-      }
-    },
-    "too many internet attempts at once" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "インターネット経由の接続の試行が同時に多すぎます"
           }
         }
       }
@@ -4047,36 +3905,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "安全でない権限モード"
-          }
-        }
-      }
-    },
-    "Update Denrei for Mac on %@." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@のDenrei for Macをアップデートしてください。"
-          }
-        }
-      }
-    },
-    "Update Denrei for Mac." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Denrei for Macをアップデートしてください。"
-          }
-        }
-      }
-    },
-    "Update Denrei on this iPhone." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "このiPhoneのDenreiをアップデートしてください。"
           }
         }
       }

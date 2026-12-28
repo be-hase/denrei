@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""End-to-end check of launching sessions from the Swift client, with fake agents.
+"""End-to-end check of launching sessions from the iPhone app's Swift code, with fake agents.
 
 The same setup as launch-e2e.py (its fake `claude` and `codex`, and a temporary Claude and
-Codex history), driven by `denrei-swift-dev`, the Swift client of ios/DenreiKit, instead of
-`denrei dev-client`. The device lists the candidates, is refused a Worktree for a directory
+Codex history), driven by `denrei-swift-dev` (ios/DenreiKit on the apps' device core)
+instead of `denrei dev-client`. The device lists the candidates, is refused a Worktree for a directory
 outside Git and a directory that isn't a candidate, launches Claude Code (seeing the
 launch's first update before the answer, the binding, the session it names and the fake
 getting its first instruction), ends it (and ends it again), is refused an unknown
 launch, then launches Codex in a worktree the daemon makes of the repository, and ends it.
 
     cargo build --manifest-path daemon/Cargo.toml
+    scripts/build-rtc-xcframework.sh
     swift build --package-path ios/DenreiKit
     python3 scripts/launch-e2e-swift.py daemon/target/debug/denrei ios/DenreiKit/.build/debug/denrei-swift-dev
 

@@ -248,7 +248,7 @@ struct LaunchTests {
         let dir = LaunchCandidate(name: "r", path: "/w/r", lastUsed: 5, git: false)
         #expect(HostConnection.fits(LaunchRequest(agent: .codex, candidate: dir, prompt: "go")))
         #expect(!HostConnection.fits(LaunchRequest(
-            agent: .claude, candidate: dir, prompt: String(repeating: "a", count: Channel.maxPlaintext))))
+            agent: .claude, candidate: dir, prompt: String(repeating: "a", count: DenreiKit.Command.maxBytes))))
     }
 
     @Test func refusalsReadClearly() {

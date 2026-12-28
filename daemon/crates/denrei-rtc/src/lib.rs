@@ -3,13 +3,11 @@
 //!
 //! An [`Rtc`] instance runs its attempts on one thread. Each attempt owns its UDP sockets,
 //! its gathering, one str0m session and its timers, and carries frames: the callers own the
-//! signaling and the channel on top. The daemon uses this crate directly; the iOS app links it
-//! as a static library through the C ABI in [`ffi`] (`include/denrei_rtc.h`).
+//! signaling and the channel on top: the daemon, and the apps' device core (`denrei-device`).
 
 mod attempt;
 mod config;
 mod dns;
-pub mod ffi;
 mod guard;
 mod iface;
 mod net;
@@ -158,7 +156,7 @@ impl Rtc {
     }
 
     /// [`Rtc::begin`], handing the id to `publish` first: no event for the attempt reaches the
-    /// sink until `publish` has returned, as the C ABI's `out_attempt` is written first.
+    /// sink until `publish` has returned.
     /// `publish` runs on the calling thread, under no lock of the instance. If it panics, the
     /// attempt is abandoned: it closes (`local`), no event for it is delivered, and the panic
     /// goes on to the caller.

@@ -1,8 +1,7 @@
 //! The Rust code of the iPhone's app, as one static library: two would each bring a copy of the
 //! standard library, and an app can't link both.
 //!
-//! It has the C ABI of `denrei-rtc` as it is (`denrei_rtc.h`), that of `denrei-device` in
-//! [`device`], and here that of `denrei-app`
+//! It has the C ABI of `denrei-device` in [`device`], and here that of `denrei-app`
 //! (`include/denrei_app.h`): the sessions of a paired Mac behind an id, and one function that takes
 //! JSON and gives JSON ([`denrei_app::Host::call`]).
 //!
@@ -19,8 +18,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 
 use denrei_app::Host;
-// Linked for its C ABI, which nothing here calls.
-extern crate denrei_rtc;
 
 pub mod device;
 

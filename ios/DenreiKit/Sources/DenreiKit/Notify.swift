@@ -188,7 +188,7 @@ public struct NotifyContent: Decodable, Equatable, Sendable {
         _ message: String, host: P256.Signing.PublicKey, device: KeyID, key: P256.KeyAgreement.PrivateKey
     ) throws(DenreiError) -> NotifyContent {
         let json = try Sealed.open(
-            .notify, hostID: KeyID(publicKey: host), deviceID: device, sender: host, recipient: key,
+            hostID: KeyID(publicKey: host), deviceID: device, sender: host, recipient: key,
             sealed: Base64URL.decode(message))
         do { return try JSONDecoder().decode(Self.self, from: json) } catch { throw .malformed("notification") }
     }

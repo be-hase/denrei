@@ -94,10 +94,14 @@ class HostStore(private val safe: Safe, private val now: () -> Long = System::cu
     @Synchronized
     fun tell(record: JsonObject): Boolean = save(lists.copy(untold = others(record.str("id")) + Untold(record, now())))
 
-    /** It was told, or isn't to be any more. */
+    /**
+     * It was told of the pairing [enrollment], or of any it had, or isn't to be told any more. One of
+     * a later pairing is still to be.
+     */
     @Synchronized
-    fun told(id: String) {
-        if (lists.untold.any { it.id == id }) save(lists.copy(untold = others(id)))
+    fun told(id: String, enrollment: Long? = Long.MAX_VALUE) {
+        val told = lists.untold.find { it.id == id } ?: return
+        if ((told.record.long("enrollment") ?: 0) <= (enrollment ?: 0)) save(lists.copy(untold = others(id)))
     }
 
     private fun others(id: String?) = lists.untold.filter { it.id != id }

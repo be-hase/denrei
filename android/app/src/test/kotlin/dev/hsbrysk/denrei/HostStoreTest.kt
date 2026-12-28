@@ -55,6 +55,18 @@ class HostStoreTest {
     }
 
     @Test
+    fun `told of an earlier pairing, it is still to be told of the later one`() {
+        val store = HostStore(safe)
+        fun paired(enrollment: Long) = jsonOf("id" to "a", "name" to "a", "enrollment" to enrollment)
+        store.tell(paired(1))
+        store.tell(paired(2))
+        store.told("a", 1)
+        assertEquals(listOf("a"), HostStore(safe).untold.map { it.id })
+        store.told("a", 2)
+        assertEquals(0, HostStore(safe).untold.size)
+    }
+
+    @Test
     fun `nothing changes when it can't be written`() {
         val store = HostStore(safe)
         store.adding("a") { store.store(mac("a")) }

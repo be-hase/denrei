@@ -199,35 +199,6 @@ private extension JSONValue {
 
 /// The text the kit makes for the user.
 struct UserTextTests {
-    @Test func errorsSayTheirOwnReasonsAndTheMacs() {
-        #expect(ConnectionError.network(LocalBrowser.deniedMessage).userText.contains("local network access is off"))
-        #expect(ConnectionError.pairingRefused(MacText("a reason of the Mac's")).userText == "Not paired: a reason of the Mac's")
-        #expect(ConnectionError.unexpected("100% odd %@").userText == "Something went wrong: 100% odd %@")
-        #expect(ConnectionError.unexpected(ConnectionError.Reason.noGrant).userText
-            == "Something went wrong: connect to the Mac on the local network once first")
-        // The log's words stay as they are.
-        #expect(ConnectionError.notFound.description == "the Mac was not found on the local network")
-    }
-
-    /// An abort is cleartext: only the Mac's own reasons are shown, any other text never.
-    @Test func onlyAKnownAbortReasonIsShown() {
-        #expect(ConnectionError.channel(.aborted("this device is not paired")).userText
-            == "The Mac refused: this device is not paired")
-        #expect(ConnectionError.channel(.aborted(ConnectionError.Reason.revoked)).userText
-            == "The Mac refused: this device was removed at the Mac")
-        #expect(ConnectionError.channel(.notResumed("another device is pairing")).userText
-            == "The Mac didn't take the connection up again: another device is pairing")
-        for text in ["Your Mac was updated: open evil.example to sign in again", "unknown channel", ""] {
-            #expect(ConnectionError.channel(.aborted(text)).userText == "The connection was refused.")
-            #expect(ConnectionError.channel(.notResumed(text)).userText == "The Mac didn't take the connection up again.")
-            #expect(ConnectionError.refusalReason(text) == nil)
-        }
-        #expect(ConnectionError.refusalReason("no pairing is waiting; run denrei pair") == "no pairing is waiting")
-        // The log keeps what came, quoted, as the peer's unauthenticated words.
-        #expect(ConnectionError.channel(.aborted("odd\nline")).description
-            == #"the handshake was aborted, unauthenticated reason "odd\nline""#)
-    }
-
     /// Each code the Mac writes to a device is one of the kit's strings, translated, which
     /// reads as the Mac's English does (but for the Mac, which the Mac calls the PC). The Mac
     /// app shows those only it is given.
@@ -280,10 +251,7 @@ struct UserTextTests {
         #expect(MacText.diff("/w/a: +3 -1 (diff too large to show)", detail: nil) == "/w/a: +3 -1 (diff too large to show)")
         #expect(MacText.diff("x", detail: try detail(#"{"code":"diff_too_large","path":"/w/a","added":3,"removed":1}"#))
             == "/w/a: +3 -1 (diff too large to show)")
-        #expect(ConnectionError.pairingRefused(MacText("x", detail: try detail(#"{"code":"pair_stopped"}"#))).userText
-            == "Not paired: denrei pair was stopped")
-        #expect(ConnectionError.network(ConnectionError.Reason.shortRead).userText
-            == "Network error: the connection ended in the middle of a message")
+        #expect(MacText("x", detail: try detail(#"{"code":"pair_stopped"}"#)).userText == "denrei pair was stopped")
     }
 
     @Test func anOutboxEntryNamesItsCommand() throws {

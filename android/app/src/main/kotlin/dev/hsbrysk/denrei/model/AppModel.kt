@@ -178,7 +178,7 @@ class AppModel(
                 if (parseObject(json)?.long("enrollment") == connection.record.long("enrollment")) removedByMac(connection)
             }
             "untold" -> {
-                store.told(host)
+                store.told(host, parseObject(json)?.long("enrollment"))
                 untold = store.untold
             }
             else -> host(host)?.takeIf { it.hears(link) }?.event(kind, json)

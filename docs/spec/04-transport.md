@@ -333,8 +333,7 @@ Each attempt has one deadline on the monotonic clock: `open_by`, by which its da
 ### denrei-rtc
 
 The internet path is implemented once, in the Rust crate `denrei-rtc` in the daemon workspace ([ADR-0012](../adr/0012-webrtc-with-str0m.md)).
-- The daemon uses it as a crate.
-- The iOS app links it as a static library behind a C ABI, and DenreiKit wraps each open attempt as a `FrameTransport`.
+- The daemon uses it, and so does the apps' device core, `denrei-device`.
 - `denrei-rtc` owns everything below frames: the UDP sockets, candidate gathering, port mapping, str0m, fragmentation and the attempt timers.
 - The callers own signaling (sealing, the relay, attempt binding and the limits in [Signaling](#signaling)) and the channel on top.
 
@@ -358,7 +357,7 @@ The API's unit is an attempt, and it carries frames, not datagrams.
 | `frame(bytes)` | One reassembled frame payload, in order |
 | `written(n)` | The first `n` frames queued on the attempt have been handed to SCTP whole. The callers' `flush` waits on it. A frame SCTP took is reported before a `closed` that follows in the same step |
 | `closed(reason, detail)` | The attempt ended. Nothing follows for it |
-| `released` | The instance stopped ([C ABI](#c-abi)). It names no attempt and is the instance's last event |
+| `released` | The instance stopped ([Instance lifetime](#instance-lifetime)). It names no attempt and is the instance's last event |
 
 Close reasons:
 
@@ -385,12 +384,12 @@ One thread per `denrei-rtc` instance runs every attempt. It waits on all the att
 - **Close and shutdown.** `close` and shutdown don't use the queue, so they work when it is full. They set a flag on the attempt or the instance and wake the thread. The thread acts on the flags before it takes the next command and before each socket's batch of reads, so revocation always reaches the attempts it closes. Each step of an attempt also looks at both flags before its deadlines, so an explicit close that comes while a deadline passes ends the attempt with `local`.
 - **Publication.** No event ever names an attempt id the caller wasn't given.
   - `begin` makes the attempt known to calls and to shutdown in the same step as admitting its command, under the queue's lock.
-  - After it has handed the id to its caller (for the C ABI, written it to `out_attempt`), it sets the attempt's `published` flag and wakes the thread. The thread holds every event for an attempt, in order, until it sees that flag, however long `begin` takes to return.
+  - After it has handed the id to its caller, it sets the attempt's `published` flag and wakes the thread. The thread holds every event for an attempt, in order, until it sees that flag, however long `begin` takes to return.
   - A refused `begin` leaves nothing behind.
-  - The Rust API has the same handoff. `begin_with` takes a closure that receives the id before any event for it can reach the sink, for a caller that routes events by id on another thread; plain `begin` publishes as it returns.
+  - `begin_with` takes a closure that receives the id before any event for it can reach the sink, for a caller that routes events by id on another thread; plain `begin` publishes as it returns.
   - If the handoff panics instead (a caller's `begin_with` closure that unwinds), a drop guard abandons the attempt: it closes with `local`, none of its events is delivered, and shutdown doesn't wait for it.
   - After a panic, the thread sets the poisoned flag under the queue's lock too, so every attempt is either admitted before it, and then closes with `internal`, or refused.
-- **Delivery.** Rust callers get events on a channel or through a sink (`Rtc::with_sink`, which the daemon uses). C callers get them through a callback on the `denrei-rtc` thread, which copies what it needs and returns at once. A sink or callback that panics is caught on the thread.
+- **Delivery.** Callers get events on a channel or through a sink on the `denrei-rtc` thread (`Rtc::with_sink`, which the daemon and the device core use). A sink that panics is caught on the thread.
 
 #### Sockets
 
@@ -487,7 +486,7 @@ The channel's handshake deadline, keepalive and silence limit run on top, as on 
   - `written(n)` advances only when a frame's last message is accepted.
 - **Received frames** are bounded per attempt by what the caller hasn't consumed yet: every frame delivered (`frame`) and not yet acknowledged with `consumed`, at most 256 frames or 4 MiB.
   - A peer that goes past either closes the attempt with `flooding`.
-  - The daemon's tokio wrapper and DenreiKit's Swift wrapper call `consumed` once the frame is in the channel layer's own bounded queue, so the bound holds across the handoff.
+  - The daemon and the device core call `consumed` once the frame is in the channel layer's own bounded queue, so the bound holds across the handoff.
   - The channel's acknowledgements keep a well-behaved peer far below it.
 
 #### Known failures
@@ -501,19 +500,9 @@ These are outcomes the app reports, not errors in `denrei-rtc`:
 | Local Network access denied for Denrei for Mac | The daemon's sends fail, so it gets no STUN reply or router mapping; without a global address of its own, it answers with no candidate. Checks from the device may still come through and open the channel, through NATs that let them | When none opens, "this network can't connect directly". The Mac's menu and `denrei status` say that the Mac found no address ([The host's connection](#the-hosts-connection)) |
 | Local Network access denied on the iPhone | Checks to addresses on the iPhone's own network fail, and the other pairs carry on | When none opens, usually the same. It says instead that Local Network access is off only when the local search reports the denial and the internet attempt ends without a more specific failure (no answer, or closed) |
 
-#### C ABI
+#### Configuration
 
-The iOS app reaches `denrei-rtc` through a C ABI with the API above:
-
-| Function | Notes |
-| --- | --- |
-| `denrei_rtc_new(config, config_len, callback, context)` | Returns an instance id, or 0 when the configuration is malformed, the callback is null or the thread can't start |
-| `denrei_rtc_begin` | Writes the attempt's id to `out_attempt` synchronously, before any event for it |
-| `denrei_rtc_apply_remote`, `denrei_rtc_send`, `denrei_rtc_consumed`, `denrei_rtc_close` | As in [API](#api) |
-| `denrei_rtc_set_interfaces` | Takes the names as a JSON array |
-| `denrei_rtc_free` | Ends the instance ([Instance lifetime](#c-abi)) |
-
-**Configuration.** `config` is JSON; an empty buffer means `{}`, and an unknown key makes `denrei_rtc_new` fail.
+An instance starts with a configuration. The daemon makes it from its own (`[transport]`), and an app gives the device core one as JSON, where an unknown key is an error:
 
 | Key | Meaning | Default |
 | --- | --- | --- |
@@ -523,34 +512,11 @@ The iOS app reaches `denrei-rtc` through a C ABI with the API above:
 
 A build with the test-only `e2e-unsignaled-classes` feature also takes `e2e_allow_unsignaled_classes`, which lets end-to-end tests run on loopback. Release builds refuse it like any unknown key.
 
-- **Time.** Deadlines are relative milliseconds (`uint32_t`), converted to the monotonic clock once, during the call.
-- **Handles.** Instances and attempts are `uint64_t` ids, never pointers, and never reused within the process.
-- **Buffers.** Every input buffer (`config`, `ice`, frames, interface names) is copied before the call returns. An event passed to the callback has the instance, the attempt, the kind, a reason code, a value (the count of `written`), and bytes that are valid only during the call.
-- **Results.** Calls return `DENREI_RTC_OK` (0) or one of:
+#### Instance lifetime
 
-  | Code | Value | Meaning |
-  | --- | --- | --- |
-  | `DENREI_RTC_CLOSED` | -1 | The instance is closing or freed, or the attempt is closed or unknown |
-  | `DENREI_RTC_BUSY` | -2 | The command queue is full; nothing changed |
-  | `DENREI_RTC_INVALID` | -3 | An argument breaks a limit: a malformed `ice`, a frame above 512 KiB, a null pointer, an unknown role |
-  | `DENREI_RTC_REFUSED` | -4 | The call doesn't fit the attempt's state: a second `apply_remote`, `send` before open |
-  | `DENREI_RTC_POISONED` | -5 | A panic stopped the instance |
+Dropping an instance (`Rtc`) sets `closing` and wakes the thread, and returns at once. The thread closes every attempt (`local`), stops, and delivers `released`, once, as the last event. A call on an attempt that is closed or unknown returns `closed`.
 
-- **Header.** `daemon/crates/denrei-rtc/include/denrei_rtc.h` declares the ABI, and a test checks it against the Rust definitions.
-
-**Instance lifetime.** A process-wide table, `Mutex<HashMap<u64, Arc<Shared>>>`, maps instance ids to their shared state: the command queue with its `closing` flag, the wake-up handle, the poisoned flag and each attempt's flags. The worker thread owns the attempts themselves.
-- Every ABI call looks the id up and clones the `Arc` under the table lock, then releases the lock. An id that isn't in the table gets `DENREI_RTC_CLOSED`.
-- `denrei_rtc_free` sets `closing` and wakes the worker, then removes the entry from the table, both under the table lock, and returns at once. A call that still holds the `Arc` is refused from the same moment as one that no longer finds the entry: there is one cutoff.
-- A call that races `denrei_rtc_free` is either admitted before the cutoff, and runs as usual, or returns `DENREI_RTC_CLOSED`, whether it holds the `Arc` or finds no entry. A call whose arguments are invalid may return `DENREI_RTC_INVALID` instead, since some calls check their arguments first.
-- No pointer argument of a call is dereferenced after that call returns, so there is nothing to use after free. The callback's `context` is the exception: it is passed to the callback until `released`, and the caller keeps it valid until then.
-- The memory goes when the worker and the last running call drop their `Arc`s.
-- The worker sees `closing`, closes every attempt (`local`), stops, and delivers `released`, once. `released` is the last event of the instance, and the callback context is retained until then.
-- A call on an attempt id that is closed, or unknown to the instance, also returns `DENREI_RTC_CLOSED`.
-- `denrei_rtc_free` is meant to be called from outside the callback. Called from it, it still returns at once, and the worker stops after the callback returns.
-
-**Swift side.** DenreiKit's wrapper owns the instance and serializes teardown on its own queue, though safety doesn't depend on it. It calls `denrei_rtc_consumed` as described in [Sending](#sending), and releases its context only on `released`. When `begin` fails, it replaces the instance once and tries again.
-
-**Panics.** They are caught at every ABI entry and in the worker loop. A panic in the worker, for example while applying an `ice` after `denrei_rtc_apply_remote` returned, closes every attempt with `internal` and poisons the instance: later calls return an error, and only `denrei_rtc_free` still acts. Nothing unwinds into Swift. The daemon and the app use a new instance for later attempts.
+**Panics.** They are caught in the thread's loop. A panic there, for example while applying an `ice` after `apply_remote` returned, closes every attempt with `internal` and poisons the instance: later calls return an error, and only dropping it still acts. The daemon and the device core use a new instance for later attempts.
 
 ## Through a hub
 

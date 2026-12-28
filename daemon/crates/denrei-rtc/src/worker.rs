@@ -164,12 +164,6 @@ impl Shared {
         lock(&self.attempts).get(&id).cloned().ok_or(Error::Closed)
     }
 
-    /// Whether calls on the attempt can act: the instance is live and the attempt open.
-    pub fn known(&self, id: AttemptId) -> Result<(), Error> {
-        self.check()?;
-        self.flags(id).map(|_| ())
-    }
-
     /// Starts an attempt. `publish` hands the id to the caller; the thread delivers no event
     /// for the attempt before it has returned. The attempt becomes known to calls and to
     /// shutdown in the same step as its admission, under the queue's lock, so an attempt is

@@ -15,7 +15,7 @@ Each record states a decision, its context and its consequences, with the date i
 | [0009](0009-direct-connections-only.md) | Direct connections only, with signaling through push notifications | Accepted, amended by [0017](0017-signaling-through-a-relay.md) and [0018](0018-reaching-a-mac-through-another-mac.md) |
 | [0010](0010-mac-app-runs-the-daemon.md) | A Mac app that runs the daemon | Accepted |
 | [0011](0011-official-builds-and-push-gateway.md) | Official builds and a push gateway that carries no content | Accepted, amended by [0017](0017-signaling-through-a-relay.md) and [0034](0034-notifications-when-work-waits-for-the-user.md) |
-| [0012](0012-webrtc-with-str0m.md) | WebRTC with str0m on both sides, behind one Rust crate | Accepted |
+| [0012](0012-webrtc-with-str0m.md) | WebRTC with str0m on both sides, behind one Rust crate | Accepted, amended by [0035](0035-the-iphone-app-on-the-device-core.md) |
 | [0013](0013-mac-distribution.md) | Distributing denrei for Mac outside the App Store, with in-app updates | Accepted |
 | [0014](0014-staying-connected-in-the-background.md) | Staying connected in the background with a continued processing task | Superseded by [0019](0019-letting-connections-go-in-the-background.md) |
 | [0015](0015-local-network-only.md) | A local network only mode for a Mac | Accepted, amended by [0017](0017-signaling-through-a-relay.md), [0018](0018-reaching-a-mac-through-another-mac.md) and [0034](0034-notifications-when-work-waits-for-the-user.md) |
