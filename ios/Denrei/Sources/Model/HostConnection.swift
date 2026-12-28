@@ -92,8 +92,9 @@ final class HostConnection: Identifiable {
     var sharedNotSent: ((String, String) -> Void)?
     /// A session's "needs you" changed (for the widget).
     var needsYouChanged: (() -> Void)?
-    /// The channel caught up: what waits for a channel can go.
-    var caughtUpHook: (() -> Void)?
+    /// The channel caught up, or goes on after a break (`fresh` false): what waits for a channel
+    /// can go.
+    var caughtUpHook: ((_ fresh: Bool) -> Void)?
     /// Whether the app still wants this Mac (`AppModel.wanted`): a try that failed is made
     /// again only then.
     var stillWanted: (() -> Bool)?
@@ -697,7 +698,7 @@ final class HostConnection: Identifiable {
         form?.images.resume(to: self)
         flushOutbox()
         // Shares, as after `caught_up`.
-        caughtUpHook?()
+        caughtUpHook?(false)
     }
 
     /// Reads the channel's messages until it ends or its transport goes.
@@ -787,7 +788,7 @@ final class HostConnection: Identifiable {
             // Uploads cut off by the connection go on, also of drafts not shown now.
             for model in sessions.values { model.images.resume(to: self) }
             form?.images.resume(to: self)
-            caughtUpHook?()
+            caughtUpHook?(true)
             flushOutbox()
         default: break
         }
@@ -837,6 +838,7 @@ final class HostConnection: Identifiable {
         if host.update(localOnly: !w.host.internet) { changed = true }
         // A hub relays channels to the local-only Macs on its network.
         if host.update(hub: w.host.hub) { changed = true }
+        if host.update(notifies: w.host.notify, hubNotifies: w.host.hubNotify) { changed = true }
         if changed { storeDetails() }
         // The Mac's own addresses, which link it to a hub: a cache, as the last address.
         if host.update(addresses: w.host.addrs) {
@@ -984,6 +986,21 @@ final class HostConnection: Identifiable {
         return store()
     }
 
+    /// Keeps which notifications the user wants of this Mac. False if it can't be stored.
+    @discardableResult
+    func setNotify(on groups: Set<NotifyGroup>) -> Bool {
+        guard host.notifyOn != groups else { return true }
+        host.notifyOn = groups
+        return store()
+    }
+
+    /// The Mac took what it was told of them.
+    func toldNotify(_ groups: Set<NotifyGroup>) {
+        guard host.notifyTold != groups else { return }
+        host.notifyTold = groups
+        store()
+    }
+
     private func storeDetails() {
         if !store() { unstored = true }
     }
@@ -991,6 +1008,7 @@ final class HostConnection: Identifiable {
     /// Stores the host. If it can't be, the host goes back to how it was last stored, so the
     /// same change offered again is new again (and isn't acknowledged as one already kept).
     /// False then.
+    @discardableResult
     private func store() -> Bool {
         if hostChanged?() ?? true {
             storedHost = host

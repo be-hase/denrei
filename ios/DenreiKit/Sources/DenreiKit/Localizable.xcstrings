@@ -448,6 +448,16 @@
         }
       }
     },
+    "An instruction wasn't delivered" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "指示が配信されませんでした"
+          }
+        }
+      }
+    },
     "another device is pairing" : {
       "localizations" : {
         "ja" : {
@@ -1478,6 +1488,16 @@
         }
       }
     },
+    "Has a question for you" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "質問があります"
+          }
+        }
+      }
+    },
     "has a writable file-system rule Denrei can't classify" : {
       "localizations" : {
         "ja" : {
@@ -2342,6 +2362,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "停止"
+          }
+        }
+      }
+    },
+    "Stopped by an error" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "エラーで止まりました"
           }
         }
       }
@@ -4051,6 +4081,16 @@
         }
       }
     },
+    "Waiting for your approval" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "承認を待っています"
+          }
+        }
+      }
+    },
     "what its codex exec started still runs without it" : {
       "localizations" : {
         "ja" : {
@@ -4071,62 +4111,22 @@
         }
       }
     },
-    "your Codex permission profile lets a session write outside its directory, which Denrei doesn't run" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Codexの権限プロファイルがセッションのディレクトリの外への書き込みを許しているため、Denreiでは実行できません"
-          }
-        }
-      }
-    },
-    "Waiting for your approval" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "承認を待っています"
-          }
-        }
-      }
-    },
-    "Has a question for you" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "質問があります"
-          }
-        }
-      }
-    },
-    "Stopped by an error" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "エラーで止まりました"
-          }
-        }
-      }
-    },
-    "An instruction wasn't delivered" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "指示が配信されませんでした"
-          }
-        }
-      }
-    },
     "Work finished" : {
       "localizations" : {
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
             "value" : "作業が終わりました"
+          }
+        }
+      }
+    },
+    "your Codex permission profile lets a session write outside its directory, which Denrei doesn't run" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Codexの権限プロファイルがセッションのディレクトリの外への書き込みを許しているため、Denreiでは実行できません"
           }
         }
       }

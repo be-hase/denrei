@@ -34,7 +34,7 @@ set -euo pipefail
 ios=$(cd "$(dirname "$0")/.." && pwd)
 root=$(cd "$ios/.." && pwd)
 placeholder_team=ABCDE12345
-extensions=(DenreiShare DenreiWidgets)
+extensions=(DenreiShare DenreiWidgets DenreiNotify)
 
 fail() { echo "error: $*" >&2; exit 1; }
 plist() { /usr/libexec/PlistBuddy -c "Print :$2" "$1" 2>/dev/null; }

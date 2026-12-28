@@ -162,8 +162,8 @@ import Testing
         #expect(!seen.take("a", now: 1000) && seen.take("a", now: 1001) && !seen.take("b", now: 1002))
         let later = seen.take("a", now: 1000 + 2 * 86_400)
         #expect(!later, "two days later")
-        for n in 0..<300 { _ = seen.take("n\(n)", now: 200_000 + UInt64(n)) }
-        #expect(seen.events.count == 256 && seen.take("n299", now: 200_300) && seen.events["n0"] == nil)
+        for n in 0..<300 { _ = seen.take("n\(n)", now: 200_000) }
+        #expect(seen.events.map(\.id) == (44..<300).map { "n\($0)" }, "the latest, also within a second")
     }
 
     @Test func eventsAreKeptInAFile() throws {

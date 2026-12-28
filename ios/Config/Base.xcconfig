@@ -11,6 +11,11 @@ CODE_SIGN_STYLE = Automatic
 DENREI_GATEWAY_URL_DEVELOPMENT =
 DENREI_GATEWAY_URL_PRODUCTION =
 
+// The gateways' public notification keys, which this device's push token is sealed to
+// (`npm run secrets` in gateway/ prints them). Empty, as here, means no notifications.
+DENREI_NOTIFY_KEY_DEVELOPMENT =
+DENREI_NOTIFY_KEY_PRODUCTION =
+
 // The app's own (docs/spec/07-ios-app.md#targets): the App Group (the hosts and the device
 // outbox) and the keychain access group (the device keys).
 DENREI_APP_GROUP = group.$(DENREI_BUNDLE_PREFIX)
@@ -20,5 +25,8 @@ DENREI_KEYCHAIN_GROUP = $(AppIdentifierPrefix)$(DENREI_BUNDLE_PREFIX).shared
 // other's files or the device keys.
 DENREI_WIDGET_GROUP = group.$(DENREI_BUNDLE_PREFIX).widget
 DENREI_SHARE_GROUP = group.$(DENREI_BUNDLE_PREFIX).share
+// The keychain access group of the app and its notification extension only: the key that opens
+// notifications, and the Macs' public keys.
+DENREI_NOTIFY_GROUP = $(AppIdentifierPrefix)$(DENREI_BUNDLE_PREFIX).notify
 
 #include? "Local.xcconfig"

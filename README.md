@@ -41,7 +41,7 @@ Claude Code and Codex both have official remote control features. Some environme
 
 The daemon and the app talk over an end-to-end encrypted channel, directly: over TCP on the same network (your iPhone's Personal Hotspot or a shared Wi-Fi), or over a WebRTC data channel across the internet when the networks allow it, set up through the gateway's relay. The agents run on your Mac, with your own settings and sign-in.
 
-The conversation never goes through the gateway: the relay carries only connection setup, pairing and unpairing, sealed end to end, and a Mac set to the local network only doesn't connect to it at all. There are no push notifications; the app shows what changed when you open it, or while it stays connected. When a network blocks direct connections, Denrei doesn't fall back to a server; join your Mac to your iPhone's Personal Hotspot instead. The design is in [docs/spec/](docs/spec/00-overview.md).
+The conversation never goes through the gateway: the relay carries only connection setup, pairing and unpairing, sealed end to end, and a Mac set to the local network only doesn't connect to it at all. Away from the app, an iPhone or iPad can get a notification when work waits for you or is finished: it goes through the gateway and Apple's push service, sealed, so that only your device can read what it says. When a network blocks direct connections, Denrei doesn't fall back to a server; join your Mac to your iPhone's Personal Hotspot instead. The design is in [docs/spec/](docs/spec/00-overview.md).
 
 ## Trying it
 

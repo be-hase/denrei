@@ -1017,6 +1017,16 @@
         }
       }
     },
+    "Apple's push service couldn't be reached, so notifications aren't set up yet. The app tries again the next time you open it." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Appleのプッシュ通知サービスに接続できず、まだ通知を設定できていません。次にアプリを開いたときに、もう一度試します。"
+          }
+        }
+      }
+    },
     "Apply" : {
       "localizations" : {
         "ja" : {
@@ -4161,6 +4171,46 @@
         }
       }
     },
+    "Notifications" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通知"
+          }
+        }
+      }
+    },
+    "Notifications come through %@, and don't arrive while it is asleep." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通知は%1$@経由で届きます。%1$@がスリープ中は届きません。"
+          }
+        }
+      }
+    },
+    "Notifications come through whichever of %@ is awake." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通知は%@のうち、起動しているMacを経由して届きます。"
+          }
+        }
+      }
+    },
+    "Notifications from Denrei are off in this device's settings." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイスの設定で、Denreiの通知がオフになっています。"
+          }
+        }
+      }
+    },
     "OK" : {
       "localizations" : {
         "ja" : {
@@ -4261,6 +4311,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "開く"
+          }
+        }
+      }
+    },
+    "Open Settings" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "設定を開く"
           }
         }
       }
@@ -5186,6 +5246,18 @@
         }
       }
     },
+    "Something needs you in Denrei" : {
+      "comment" : "A notification whose words aren't here: the gateway names this text",
+      "extractionState" : "manual",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Denreiで対応が必要です"
+          }
+        }
+      }
+    },
     "Something still runs or is scheduled there. What you send here is delivered once that is over." : {
       "localizations" : {
         "ja" : {
@@ -6035,6 +6107,16 @@
         }
       }
     },
+    "The change takes effect the next time this device connects to the Mac." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "変更は、次にこのMacに接続したときに反映されます。"
+          }
+        }
+      }
+    },
     "The commands couldn't be loaded: %@" : {
       "localizations" : {
         "en" : {
@@ -6396,6 +6478,16 @@
         }
       }
     },
+    "This Mac uses the local network only. Its notifications need a hub on the same network." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このMacはローカルネットワークのみを使います。通知には、同じネットワークのハブが必要です。"
+          }
+        }
+      }
+    },
     "This Mac uses the local network only. Join its Wi-Fi, or share this iPhone's connection with it." : {
       "localizations" : {
         "ja" : {
@@ -6718,6 +6810,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "未完了"
+          }
+        }
+      }
+    },
+    "To get notifications, update Denrei on this Mac." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通知を受け取るには、このMacのDenreiをアップデートしてください。"
           }
         }
       }
@@ -7226,6 +7328,26 @@
         }
       }
     },
+    "When work is finished" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "作業が終わったとき"
+          }
+        }
+      }
+    },
+    "When work waits for you" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "対応が必要なとき"
+          }
+        }
+      }
+    },
     "Why" : {
       "localizations" : {
         "ja" : {
@@ -7262,6 +7384,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "ディレクトリで直接作業せず、新しいGitワークツリーで作業します。"
+          }
+        }
+      }
+    },
+    "Work waits for you at an approval, a question, an error, or an instruction that wasn't delivered." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "対応が必要なのは、承認待ち、質問、エラー、指示が配信されなかったときです。"
           }
         }
       }

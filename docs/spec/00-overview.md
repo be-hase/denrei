@@ -4,7 +4,7 @@ Related ADRs: [0002](../adr/0002-native-ios-app.md), [0003](../adr/0003-rust-hos
 
 ## Purpose
 
-Let one person control the Claude Code and Codex sessions on **their own Mac** from **their own iPhone, iPad or Android device**. The conversation goes only directly between the two, never through a server. Over the internet, a gateway the Mac stays connected to relays the few sealed messages that set up a connection; it can't read them ([ADR-0017](../adr/0017-signaling-through-a-relay.md)). There are no push notifications: the app shows what needs you when it is open, and connects again when it comes back, usually within a few seconds ([ADR-0019](../adr/0019-letting-connections-go-in-the-background.md)).
+Let one person control the Claude Code and Codex sessions on **their own Mac** from **their own iPhone, iPad or Android device**. The conversation goes only directly between the two, never through a server. Over the internet, a gateway the Mac stays connected to relays the few sealed messages that set up a connection; it can't read them ([ADR-0017](../adr/0017-signaling-through-a-relay.md)). The app connects again when it comes back, usually within a few seconds ([ADR-0019](../adr/0019-letting-connections-go-in-the-background.md)). While it is away, a Mac can notify an iPhone or iPad that work waits for the user, with words only the device can read ([ADR-0034](../adr/0034-notifications-when-work-waits-for-the-user.md)).
 
 - Start a session on the Mac from the phone, or resume a conversation begun at the Mac, and follow and steer it from the phone
 - Go on with the same conversation at the Mac, and back on the phone, as often as wanted
@@ -30,7 +30,7 @@ Let one person control the Claude Code and Codex sessions on **their own Mac** f
 - Linux and Windows hosts. The core avoids macOS-only APIs where it can, so Linux can be added later
 - Sharing one host with other people
 - Any server that carries conversation content, including TURN. Networks that block direct connections are not supported; Personal Hotspot works around them
-- Push notifications, alerts and Live Activities
+- Live Activities, acting from a notification, and notifications on Android
 - Following or steering a session while the user runs it in a terminal or a desktop app: it is resumed from the phone, which has the terminal closed for it ([ADR-0025](../adr/0025-no-agent-plugins.md), [ADR-0027](../adr/0027-going-on-with-what-the-mac-has-open.md)). A Codex thread a device started can be open in a terminal at the same time
 - Showing what goes on in the Mac's own sessions, even read-only. A device lists the past conversations of a directory by title, and gets the content of the ones it resumes. An ended session stays on devices with its history until it is purged
 

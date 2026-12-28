@@ -198,6 +198,7 @@ struct SessionView: View {
 
     var body: some View {
         timeline
+        .modifier(SeenSession(host: host.id, session: session.id))
         .environment(host)
         .opensTools(openTools)
         .navigationTitle(session.title)

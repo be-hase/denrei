@@ -7,3 +7,7 @@ DEVELOPMENT_TEAM = ABCDE12345
 // Your gateways ("$()" keeps "//" from starting a comment).
 DENREI_GATEWAY_URL_DEVELOPMENT = https:/$()/denrei-gateway-sandbox.example.workers.dev
 DENREI_GATEWAY_URL_PRODUCTION = https:/$()/denrei-gateway.example.workers.dev
+// Their public notification keys, as `npm run secrets` in gateway/ prints them. Without one there
+// are no notifications.
+DENREI_NOTIFY_KEY_DEVELOPMENT =
+DENREI_NOTIFY_KEY_PRODUCTION =

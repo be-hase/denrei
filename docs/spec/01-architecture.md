@@ -14,6 +14,7 @@ Related ADRs: [0003](../adr/0003-rust-host.md), [0005](../adr/0005-p256-identiti
 | Denrei app | iPhone / iPad | Pairing, host and session lists, the session chat, the composer (text, images, voice), approvals, launching sessions, settings. What it shows of a Mac's sessions and launches is `denrei-app`'s to say ([ADR-0033](../adr/0033-one-app-core-in-rust.md)) |
 | Denrei for Android | Android | The same, with sharing to a session and the widget, on the cores `denrei-device` and `denrei-app` ([10-android-app](10-android-app.md)) |
 | Share Extension | iPhone / iPad | Sends text, URLs and images from other apps to a session |
+| Notification extension | iPhone / iPad | Opens what a Mac's notification says, and writes its text ([07-ios-app](07-ios-app.md#notifications)) |
 | Widget extension | iPhone / iPad | The attention widget: how many sessions need you, as the app last saw them ([07-ios-app](07-ios-app.md#widget)) |
 
 ### Inside the daemon
@@ -437,7 +438,7 @@ mac/                     Denrei for Mac: Xcode project (XcodeGen), bundles the d
   scripts/               build, release and publish scripts
 ios/                     Xcode project (generated from project.yml with XcodeGen)
   Denrei/                app
-  DenreiShare/, DenreiWidgets/   the share extension and the widget extension
+  DenreiShare/, DenreiWidgets/, DenreiNotify/   the share, widget and notification extensions
   DenreiKit/             Swift package shared by the app and extensions: protocol, crypto, transport
   DenreiTests/, DenreiScreens/   unit tests; screenshots and accessibility audits
 android/                 Gradle project

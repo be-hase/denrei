@@ -131,17 +131,23 @@ extension NotifyContent.Reason {
 /// sound once: kept two days, the latest 256.
 public struct NotifySeen: Codable, Equatable, Sendable {
     static let most = 256
-    /// When each was shown first. Unix time, seconds.
-    private(set) var events: [String: UInt64] = [:]
+    struct Event: Codable, Equatable, Sendable {
+        let id: String
+        /// When it was shown first. Unix time, seconds.
+        let at: UInt64
+    }
+
+    /// In the order they were shown.
+    private(set) var events: [Event] = []
 
     public init() {}
 
     /// Whether `event` was shown before. It counts as shown from now on.
     public mutating func take(_ event: String, now: UInt64 = unixNow()) -> Bool {
-        events = events.filter { $0.value + NotifyShown.oldest > now }
-        if events[event] != nil { return true }
-        events[event] = now
-        while events.count > Self.most, let first = events.min(by: { $0.value < $1.value }) { events[first.key] = nil }
+        events.removeAll { $0.at < now && now - $0.at >= NotifyShown.oldest }
+        if events.contains(where: { $0.id == event }) { return true }
+        events.append(Event(id: event, at: now))
+        events.removeFirst(max(0, events.count - Self.most))
         return false
     }
 

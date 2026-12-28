@@ -318,12 +318,13 @@ Choose your bundle IDs: a prefix for the iOS app (for example `com.example.denre
 
 | Target | Bundle ID | Capabilities |
 | --- | --- | --- |
-| `Denrei` (the iOS app) | `com.example.denrei` | App Groups (`group.com.example.denrei`, `group.com.example.denrei.widget`, `group.com.example.denrei.share`), Keychain Sharing (`com.example.denrei.shared`) |
+| `Denrei` (the iOS app) | `com.example.denrei` | App Groups (`group.com.example.denrei`, `group.com.example.denrei.widget`, `group.com.example.denrei.share`), Keychain Sharing (`com.example.denrei.shared`, `com.example.denrei.notify`), Push Notifications |
 | `DenreiWidgets` | `com.example.denrei.Widgets` | App Groups (`group.com.example.denrei.widget`) |
 | `DenreiShare` | `com.example.denrei.Share` | App Groups (`group.com.example.denrei.share`) |
+| `DenreiNotify` | `com.example.denrei.Notify` | Keychain Sharing (`com.example.denrei.notify`) |
 | `DenreiMac` (Denrei for Mac) | `com.example.denrei.mac` | None |
 
-The App Group and keychain group names follow from the prefix (`ios/Config/Base.xcconfig`). With automatic signing, the projects' default, the first build with `-allowProvisioningUpdates` (or from Xcode's UI) registers the App IDs, turns on their capabilities and registers the App Groups. You can also create them by hand in the developer portal (Certificates, Identifiers & Profiles).
+The App Group and keychain group names follow from the prefix (`ios/Config/Base.xcconfig`). With automatic signing, the projects' default, the first build with `-allowProvisioningUpdates` (or from Xcode's UI) registers the App IDs, turns on their capabilities and registers the App Groups. You can also create them by hand in the developer portal (Certificates, Identifiers & Profiles). A free account can't have Push Notifications: take `aps-environment` out of `ios/Denrei/Denrei.entitlements` then, and the app works without notifications.
 
 ### Signing
 
@@ -603,7 +604,7 @@ Before archiving, the script refuses:
 
 It archives the Release configuration with automatic signing (`-allowProvisioningUpdates`); the archive is signed for development, and the export signs it for distribution. It checks the archive, exports it to `export/`, and checks the `.ipa`:
 
-- the app and its two extensions (the share extension and the widgets) have the same version and build number, and each has its privacy manifest with both API categories;
+- the app and its three extensions (the share extension, the widgets and the notification extension) have the same version and build number, and each has its privacy manifest with both API categories;
 - the app leaves its encryption to be declared in App Store Connect ([Export compliance](#export-compliance)), declares its usage strings and its Bonjour service, and carries the checkout's `ThirdPartyNotices.txt`;
 - no executable or dylib has the end-to-end switch or a Debug-only hook (Debug builds read a pairing link, a session to open and the demo screens from the launch environment; Release builds don't contain that code), and there is no debug dylib;
 - in the `.ipa` only: the signatures verify, every bundle is signed by an Apple distribution identity and has no `get-task-allow`.
@@ -614,7 +615,7 @@ In App Store Connect, the build goes to TestFlight, then to review. The privacy 
 
 ### Privacy
 
-Each bundle (the app, the widgets and the share extension) has a `PrivacyInfo.xcprivacy`:
+Each bundle (the app and its three extensions) has a `PrivacyInfo.xcprivacy`:
 
 - No tracking and no tracking domains. Two collected data types, Device ID (`NSPrivacyCollectedDataTypeDeviceID`) and Other Data Types (`NSPrivacyCollectedDataTypeOtherDataTypes`), each not linked to the user, not used for tracking, for App Functionality: the answer below.
 - APIs that need a reason:
@@ -626,7 +627,8 @@ Each bundle (the app, the widgets and the share extension) has a `PrivacyInfo.xc
 
 The App Privacy answer in App Store Connect, and the manifests' `NSPrivacyCollectedDataTypes`, must match each other and what the gateway keeps. The facts:
 
-- Content goes to the user's own Mac, sealed or over an end-to-end encrypted channel. The app uses no push service.
+- Content goes to the user's own Mac, sealed or over an end-to-end encrypted channel.
+- A notification goes from the Mac through the gateway and Apple's push service, only for a Mac the user turned it on for. What it says is sealed to the device. The gateway opens the device's push token to hand it to APNs, and keeps neither ([gateway/README.md](../../gateway/README.md#notifications)). It counts requests for about a minute under HMACs of the token and of the Mac's public key.
 - The gateway's relay forwards each sealed request to the Mac at once, and its reply back, and keeps neither. It stores nothing: its state is in memory, for about a minute. It counts requests for its rate limits under the device's public key, and under an HMAC of the client's IPv4 address or IPv6 /64 made with a key only the gateway holds ([gateway/README.md](../../gateway/README.md#rate-limits)). It also remembers each request's random id for about two minutes, to refuse a replay.
 - Its log lines have no keys, grants, addresses or messages, and with Workers Logs and Logpush off nothing keeps them.
 

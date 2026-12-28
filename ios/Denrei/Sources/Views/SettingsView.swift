@@ -19,6 +19,11 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                if model.notifications.available, !model.hosts.isEmpty {
+                    Section {
+                        NavigationLink("Notifications") { NotificationsView() }
+                    }
+                }
                 Section("Security") {
                     Toggle("Lock the app", isOn: guarded($appLock, \.appLock, weakens: { $0 && !$1 }, needsPasscode: { $0 }))
                     if appLock {
@@ -86,6 +91,8 @@ struct SettingsView: View {
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
+            // With the lock on, notifications leave the titles out.
+            .onChange(of: appLock) { _, _ in model.notifications.changed() }
             .onChange(of: imageLongEdge) { _, v in Settings.shared.imageLongEdge = v }
             .onChange(of: imageFormat) { _, v in Settings.shared.imageFormat = v }
             .onChange(of: voiceLanguage) { _, v in Settings.shared.voiceLanguage = v }

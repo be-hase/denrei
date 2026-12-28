@@ -1,6 +1,6 @@
 # 07. iOS app
 
-Related ADRs: [0002](../adr/0002-native-ios-app.md), [0006](../adr/0006-attachments-as-files.md), [0007](../adr/0007-on-device-speech.md), [0019](../adr/0019-letting-connections-go-in-the-background.md), [0017](../adr/0017-signaling-through-a-relay.md), [0018](../adr/0018-reaching-a-mac-through-another-mac.md)
+Related ADRs: [0002](../adr/0002-native-ios-app.md), [0006](../adr/0006-attachments-as-files.md), [0007](../adr/0007-on-device-speech.md), [0019](../adr/0019-letting-connections-go-in-the-background.md), [0017](../adr/0017-signaling-through-a-relay.md), [0018](../adr/0018-reaching-a-mac-through-another-mac.md), [0034](../adr/0034-notifications-when-work-waits-for-the-user.md)
 
 The Android app follows this page too, but for what [10-android-app](10-android-app.md) says.
 
@@ -11,6 +11,7 @@ The Android app follows this page too, but for what [10-android-app](10-android-
 | `Denrei` | App (SwiftUI) | Everything the user sees |
 | `DenreiShare` | Share Extension | Send text, URLs and images to a session. It leaves them in its own App Group, and the app takes and sends them |
 | `DenreiWidgets` | Widget Extension | The attention widget ([Widget](#widget)) |
+| `DenreiNotify` | Notification Service Extension | Opens what a Mac's notification says, and writes its text ([Notifications](#notifications)) |
 | `DenreiKit` | Swift package (local) | Protocol, crypto, transport, the relay client, the shared files and models, with the internet path from the `DenreiRtc` xcframework ([README](../../ios/DenreiKit/README.md)). Shared by all targets. Its `DenreiAppCore`, for the app alone, has what the app makes of the Mac's messages (`denrei-app`), from the same xcframework |
 | `DenreiTests` | Unit tests | The app's own logic, and pictures of what the shared scenarios show |
 | `DenreiScreens` | UI tests, in a scheme of their own | Screenshots and accessibility audits of every screen, with made-up data |
@@ -25,8 +26,9 @@ What the app shares with its extensions, and with which (`ios/DenreiKit/Sources/
 | The keychain access group (`DENREI_KEYCHAIN_GROUP`) | No extension: the app's own | The device keys: the signing key (in the Secure Enclave where there is one) and the box key that opens sealed replies |
 | The widget group (`DENREI_WIDGET_GROUP`) | The widgets | How many sessions need you, the first one's Mac, id and name, and when the app saw that (`needs-you.json`) |
 | The share group (`DENREI_SHARE_GROUP`) | The share extension | The sessions it may share to (`sessions.json`: per Mac the 50 most recently active that aren't closed, and every one that needs you), how to prepare images (its `UserDefaults` suite), and the queue it leaves what was shared in |
+| The notification keychain group (`DENREI_NOTIFY_GROUP`) | The notification extension | The key that opens notifications, this device's id, whether the app's lock is on, and for each paired Mac its public signing key, its name, the enrollment and which notifications the user wants |
 
-The widgets and the share extension have no keychain group and can't read the app's group, so neither can read keys, hosts or the outbox; what needs those (the outbox, signing) the app does when it takes a share.
+The widgets and the share extension have no keychain group, and the notification extension only its own. None of them can read the app's groups, so neither can read keys, hosts or the outbox; what needs those (the outbox, signing) the app does when it takes a share.
 
 The Xcode project is generated from `ios/project.yml` with XcodeGen, so its configuration stays reviewable in plain text.
 
@@ -52,7 +54,7 @@ The Xcode project is generated from `ios/project.yml` with XcodeGen, so its conf
 - **Removed at the Mac.** A Mac that revoked the device tells it the next time the device reaches it: a sealed `unpaired` in the relay's reply to a request, or `unpaired` on a channel just authenticated, each checked with the pinned host key and naming the enrollment the app holds (or none). It removes the Mac as **Forget** does, without an `unpaired` of the app's own. The list then says "<Mac> removed this device. To use it from here again, pair it again." until dismissed. An older enrollment's `unpaired`, or a replayed one, removes nothing. A Mac can't reach the device on its own, so a device that doesn't try to connect keeps the Mac in its list until it does.
 - **A cleartext refusal** (such as "this device is not paired") removes nothing by itself, since anyone on the path can send one: the Mac's row shows the reason ([Lifecycle](#lifecycle)) with a **Forget <Mac>** button.
 - Instructions shared from another app that couldn't be sent are listed under **Shared, not sent** ([Share extension](#share-extension)).
-- With no notifications, what needs the user shows here when the app is open: the badge of each Mac, as the app last saw it, and the widget's count ([Widget](#widget)).
+- What needs the user always shows here when the app is open: the badge of each Mac, as the app last saw it, and the widget's count ([Widget](#widget)). [Notifications](#notifications) are off until the user turns them on.
 
 ### Sessions (per host)
 
@@ -280,6 +282,7 @@ Settings are stored in the App Group's `UserDefaults` suite (`ios/Denrei/Sources
 
 Besides the table, Settings covers these:
 
+- **Notifications**, the first row, opens a page of its own ([Notifications](#notifications)). It is there once a Mac is paired, in a build with a gateway's notification key.
 - **The app switcher.** With the app lock on, a cover hides the app, its sheets included, whenever it isn't in front, so the app switcher shows nothing of a conversation. Face ID's own prompt doesn't bring it up.
 - **Turning a protection off** (the app lock, a longer lock time, Face ID for approvals) asks for Face ID or the passcode first. Both protections need a device passcode.
 - **About**, the last section, holds what isn't a setting:
@@ -342,8 +345,31 @@ When it is on, final replies are read with `AVSpeechSynthesizer` while the sessi
 - **The attention widget** (a small Home Screen widget, and circular and rectangular Lock Screen accessories, "Needs You") shows how many sessions need you, from what the app last shared with it. Tapping it opens the app, at the session when only one needs you.
 - **On the Home Screen** it also shows the name of the first session that needs you, and when the app saw that. The name may be words of the conversation, so it is marked as sensitive, and the system can hide it where a locked device shows the widget.
 - **On the Lock Screen**, which anyone can read, it shows the count only, and is given no name.
-- **Updates.** The app shares that again, and so updates the widget, whenever a session of a connected Mac starts or stops needing you. What a Mac not connected to since the app started last showed stays. Nothing else updates it: no push reaches the device.
+- **Updates.** The app shares that again, and so updates the widget, whenever a session of a connected Mac starts or stops needing you. What a Mac not connected to since the app started last showed stays. Nothing else updates it: a notification doesn't.
 - **Unavailable.** When the widget can't read it (before the phone is first unlocked, or before the app ran), it says it is unavailable and reads again 15 minutes later.
+
+## Notifications
+
+A Mac tells this device when work stands still until the user does something, and when it is finished ([03-session-lifecycle](03-session-lifecycle.md#notifications), [ADR-0034](../adr/0034-notifications-when-work-waits-for-the-user.md)).
+
+**Turning them on.** Settings > Notifications has two switches for each Mac, both off at first: **When work waits for you** (an approval, a question, an error, or an instruction that wasn't delivered) and **When work is finished**. The first one turned on brings up iOS's question; when the user doesn't allow notifications, the switch stays off. The page also says what stands in the way:
+
+- notifications are off for Denrei in the device's settings, with **Open Settings**; the switches keep what was chosen, and can't be changed until then;
+- the Mac's Denrei is too old, or has no way to send any (`host.notify` in its `welcome`): the switches can't be changed;
+- the Mac uses the local network only: which hubs its notifications come through, and that none arrive while they are asleep, or that there is no hub for them ([04-transport](04-transport.md#through-a-hub-to-the-gateway));
+- the Mac doesn't know of a change yet, since the device isn't connected to it;
+- no push token came from Apple, by an error or within 10 seconds: no Mac can be told until one does. The app asks again when it comes to the foreground.
+
+**Telling the Mac.** After each `caught_up`, the app sends `notify.set` ([05-protocol](05-protocol.md#notifyset)) with a new notification address, and again while connected when something in it changes: the switches, the permission, the push token, or the hubs. One goes at a time, so the last one says what holds. Without the system's permission it says that nothing is wanted. The app keeps with each Mac what the user wants and what the Mac was last told. A Mac paired again starts from nothing told, and keeps the switches.
+
+**What one shows.** The title is the session's, and the text says why, in the system's language: "Waiting for your approval", "Has a question for you", "Stopped by an error", "An instruction wasn't delivered" or "Work finished". Without a title, and with the app's lock on, the Mac's name takes its place. It never has the reply, a command or a path, and it has no actions.
+
+- **The extension** opens the message with the notification key, checks that the paired Mac named signed it in the current enrollment, and writes the text.
+- **The text it came with**, "Something needs you in Denrei", stays when that fails: before the first unlock, for a Mac no longer paired, for an unknown reason, and for an event older than two days.
+- **Turned off, and the Mac not told yet:** the same text, without a sound, in Notification Center only. The extension can't hold a notification back.
+- **Told twice.** The extension keeps the events it has shown for two days, at most 256, in its own container. One that comes again makes no sound.
+
+**In the app.** A tap opens the session, once the app has checked the message as the extension does, and behind the app's lock when it is on. A session on the screen has no notifications: none shows while it is in sight, and those it had go when it opens. Those of a Mac go when it is forgotten.
 
 ## Share extension
 
@@ -427,7 +453,7 @@ One refused or too old, and one for a Mac no longer paired, stays as **Shared, n
   - **Local path.** When the local path takes the ticket, a kept attempt closes.
   - **Start.** Pairing starts the internet path when the tag hasn't shown up within 2 s ([06-security](06-security.md#pairing)), and only when the link carries a grant (`g`) and the build has a gateway. The request is signed with the pairing relay key, derived from the ticket.
 - **Grants.** The Mac's grant for the device comes with `paired` and every `welcome`, which renews it (it lasts 90 days). The app keeps it with the host, and uses it for every relay request to that Mac. A host stored without one gets no relay request until a channel's `welcome` gives one: until then the internet path and unpairing through the relay wait for the local network.
-- Going to the background, for each Mac: `beginBackgroundTask` to send the outbox, then let the transport go and keep the channel ([ADR-0019](../adr/0019-letting-connections-go-in-the-background.md)). Image uploads aren't waited for: one cut off goes on from what the Mac has once a channel is up again ([Images](#images)). Nothing reaches the device until it connects again. The Macs the user opened or connected to stay kept: the app connects to them again when it comes back.
+- Going to the background, for each Mac: `beginBackgroundTask` to send the outbox, then let the transport go and keep the channel ([ADR-0019](../adr/0019-letting-connections-go-in-the-background.md)). Image uploads aren't waited for: one cut off goes on from what the Mac has once a channel is up again ([Images](#images)). Nothing but [notifications](#notifications) reaches the device until it connects again. The Macs the user opened or connected to stay kept: the app connects to them again when it comes back.
   - **Kept.** With one paired Mac, opening the app opens it, which keeps it as opening it from the list does.
 - Coming back: resume the kept channel while the Mac still keeps it (10 minutes) and the app wasn't terminated; otherwise reconnect with `hello` and resume cursors. When the Mac no longer has the events since the cursor, the timeline says "Earlier history is no longer available." (or "The Mac's history was reset.").
 - **Enrollment.** Every sealed message to a paired host names the device's enrollment (a `pair.offer`, sent before the enrollment exists, doesn't), kept with the host from `paired` and every `welcome`.

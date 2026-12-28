@@ -42,6 +42,7 @@ targets:
       - package: HighlightSwift
       - target: DenreiWidgets
       - target: DenreiShare
+      - target: DenreiNotify
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(DENREI_BUNDLE_PREFIX)
@@ -82,6 +83,9 @@ targets:
         DenreiKeychainGroup: $(DENREI_KEYCHAIN_GROUP)
         DenreiWidgetGroup: $(DENREI_WIDGET_GROUP)
         DenreiShareGroup: $(DENREI_SHARE_GROUP)
+        DenreiNotifyGroup: $(DENREI_NOTIFY_GROUP)
+        DenreiNotifyKey: $(DENREI_NOTIFY_KEY)
+        DenreiNotifyEnvironment: $(DENREI_NOTIFY_ENVIRONMENT)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
   # The attention widget (docs/spec/07-ios-app.md#targets).
@@ -140,10 +144,36 @@ targets:
               NSExtensionActivationSupportsText: true
               NSExtensionActivationSupportsWebURLWithMaxCount: 1
               NSExtensionActivationSupportsImageWithMaxCount: 6
+  # Opens what a Mac's notification says (docs/spec/07-ios-app.md#notifications).
+  DenreiNotify:
+    type: app-extension
+    platform: iOS
+    sources: [DenreiNotify]
+    dependencies:
+      - package: DenreiKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(DENREI_BUNDLE_PREFIX).Notify
+        PRODUCT_NAME: DenreiNotify
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_ENTITLEMENTS: DenreiNotify/DenreiNotify.entitlements
+        SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
+    info:
+      path: DenreiNotify/Info.plist
+      properties:
+        CFBundleDisplayName: Denrei
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        # Its own group only: the notification key and the Macs' public keys, no device keys.
+        DenreiNotifyGroup: $(DENREI_NOTIFY_GROUP)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.usernotifications.service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
   DenreiTests:
     type: bundle.unit-test
     platform: iOS
-    sources: [DenreiTests]
+    # The notification extension's class too: iOS runs the extension only for a push from Apple.
+    sources: [DenreiTests, DenreiNotify/NotificationService.swift]
     dependencies:
       - target: Denrei
     settings:

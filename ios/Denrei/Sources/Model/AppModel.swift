@@ -12,7 +12,7 @@ final class AppModel: UnpairHosts {
     var pendingLink: String?
     /// A host to show, such as one just paired.
     var openHost: String?
-    /// A session to show, from the attention widget: its host's sessions open it once it is
+    /// A session to show, from the attention widget or a notification: its host's sessions open it once it is
     /// listed.
     var openSession: OpenTarget?
     /// The internet path, when the build has a gateway: offers go out through its relay.
@@ -31,6 +31,8 @@ final class AppModel: UnpairHosts {
     let unpairings: Unpairings
     /// Tells those Macs, through the relay and on the local network.
     let unpairDelivery: UnpairDelivery
+    /// What the user wants to be notified of.
+    let notifications: Notifications
 
     private var keys: DeviceKeys?
     private var active = false
@@ -65,12 +67,14 @@ final class AppModel: UnpairHosts {
     init(
         store: HostStore = .standard, outbox: Outbox = Outbox(url: SharedPaths.outbox),
         unpairings: Unpairings = Unpairings(), relay: RelayClient? = AppModel.relay,
+        notifications: Notifications = Notifications(),
         identity: @escaping @MainActor () throws -> DeviceKeys = DeviceIdentity.load
     ) {
         self.store = store
         self.outbox = outbox
         self.unpairings = unpairings
         self.identity = identity
+        self.notifications = notifications
         var send: InternetPath.Send?
         if let relay {
             send = { message, grant, signer throws(RelayError) in
@@ -89,6 +93,7 @@ final class AppModel: UnpairHosts {
             store.excludeFromBackup()
         }
         unpairDelivery.model = self
+        notifications.model = self
         unpairings.changed = { [weak self] in self?.unpairingsChanged() }
     }
 
@@ -162,6 +167,7 @@ final class AppModel: UnpairHosts {
         // What the share extension left counts in which Macs are wanted.
         takeShares()
         for h in hosts where wanted(h) { h.start() }
+        notifications.becameActive()
         unpairingsChanged()
         unpairDelivery.start()
         Task { await refreshOutbox() }
@@ -335,7 +341,7 @@ final class AppModel: UnpairHosts {
             .filter { !$0.isWhitespace }
     }
 
-    /// Opens a session of a paired host (from the attention widget).
+    /// Opens a session of a paired host (from the attention widget, or a notification).
     func open(host: String, session: String) {
         guard self.host(host) != nil else { return }
         openSession = OpenTarget(host: host, session: session)
@@ -423,6 +429,7 @@ final class AppModel: UnpairHosts {
         if stopping { connection.stop() }
         hosts.removeAll { $0 === connection }
         let saved = save()
+        notifications.forgot(host: connection.id)
         Task { [id = connection.host.id] in await ImageCache.shared.forget(host: id) }
         // What it held for a launch goes with it.
         connection.launching.forget()
@@ -457,7 +464,11 @@ final class AppModel: UnpairHosts {
         }
         // The discovery key changes when the Mac revokes another device: keep the latest.
         connection.hostChanged = { [weak self] in self?.save() ?? false }
-        connection.caughtUpHook = { [weak self] in self?.shareSessions() }
+        connection.caughtUpHook = { [weak self, weak connection] fresh in
+            guard let self, let connection else { return }
+            shareSessions()
+            notifications.connected(to: connection, fresh: fresh)
+        }
         connection.needsYouChanged = { [weak self] in self?.shareSessions() }
         connection.stillWanted = { [weak self, weak connection] in
             guard let self, let connection else { return false }
@@ -483,7 +494,10 @@ final class AppModel: UnpairHosts {
 
     @discardableResult
     private func save() -> Bool {
-        store.save(hosts.map(\.host))
+        let saved = store.save(hosts.map(\.host))
+        // A Mac's name or enrollment, or what makes one a hub, may be new.
+        if saved { notifications.changed() }
+        return saved
     }
 
     // MARK: The outbox, for the user

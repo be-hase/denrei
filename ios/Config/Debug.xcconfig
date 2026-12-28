@@ -1,3 +1,6 @@
 // Debug builds: the development gateway.
 #include "Base.xcconfig"
 DENREI_GATEWAY_URL = $(DENREI_GATEWAY_URL_DEVELOPMENT)
+DENREI_NOTIFY_KEY = $(DENREI_NOTIFY_KEY_DEVELOPMENT)
+// Where push tokens of this build are good.
+DENREI_NOTIFY_ENVIRONMENT = development
