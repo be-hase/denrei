@@ -26,6 +26,19 @@ denrei.gateway.production=https://…    # release builds
 
 Without them the app works on the local network only. The gateway must be the one the Mac uses.
 
+### Notifications
+
+They need a gateway that sends through FCM ([gateway/README.md](../gateway/README.md)) and a Firebase project with an Android app in it for each build: `dev.hsbrysk.denrei.debug` for debug builds, or your own ids. Give the app the gateway's public notification key and the `google-services.json` of the project, which isn't committed either:
+
+```properties
+denrei.notify.development=…                          # debug builds
+denrei.firebase.development=google-services.json     # a path from android/
+denrei.notify.production=…                           # release builds
+denrei.firebase.production=google-services-release.json
+```
+
+Without both, the build has no notifications.
+
 ## In an emulator
 
 `scripts/android-emulator.py` runs a daemon with fake agents, and pairs the debug app with it. Its header says how.

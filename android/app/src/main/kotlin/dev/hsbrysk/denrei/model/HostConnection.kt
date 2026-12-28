@@ -47,6 +47,9 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
 
     /** The Mac uses no internet path. */
     val localOnly get() = record.isOn("local_only")
+
+    /** Whether the Mac takes addresses for notifications; null until it said. */
+    val notifies get() = record.bool("notify")
     val hubLinkOn get() = !record.isOn("hub_link_off")
     var state by mutableStateOf<State>(State.Offline)
         private set

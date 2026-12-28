@@ -26,6 +26,7 @@ class AppModel(
     private val attention: Attention,
     /** The device's model, for the Mac's list. */
     private val device: String,
+    val notifications: Notifications = Notifications(core, kept, preferences, null),
 ) : CoreEvents {
     var hosts by mutableStateOf(store.hosts.map(::connection))
         private set
@@ -65,6 +66,7 @@ class AppModel(
     init {
         untold.forEach { core.call("unpair", "record" to it.record) }
         findHubs()
+        notifications.start { hosts }
     }
 
     fun host(id: String?) = hosts.find { it.id == id }
@@ -84,6 +86,7 @@ class AppModel(
     fun foreground() {
         active = true
         core.call("foreground", "on" to true)
+        notifications.changed()
         hosts.filter(::connects).forEach { start(it.id) }
     }
 
@@ -158,6 +161,7 @@ class AppModel(
         // One said before the Mac was paired again is about the earlier pairing.
         host(record.str("id"))?.takeIf { it.record.long("enrollment") == record.long("enrollment") }?.stored(record)
         findHubs()
+        notifications.changed()
     }
 
     override fun message(link: Long, host: String, message: ServerMessage, json: String) {
@@ -181,6 +185,7 @@ class AppModel(
                 store.told(host, parseObject(json)?.long("enrollment"))
                 untold = store.untold
             }
+            "notify" -> host(host)?.takeIf { it.hears(link) }?.let { notifications.unsure(host, parseObject(json)?.isOn("unsure") == true) }
             else -> host(host)?.takeIf { it.hears(link) }?.event(kind, json)
         }
     }
@@ -213,6 +218,7 @@ class AppModel(
         val new = connection(added)
         new.earlierLinks = core.call("last_link").number ?: 0
         hosts = hosts.filter { it.id != id } + new
+        notifications.changed()
         findHubs()
         openHost = id
         connect(id)
@@ -269,6 +275,7 @@ class AppModel(
         host.event("state", """{"state":"offline"}""")
         host.launching.forget()
         cache.forget(host.id)
+        notifications.forgot(host.id)
         opened = opened - host.id
         closed = closed - host.id
         findHubs()

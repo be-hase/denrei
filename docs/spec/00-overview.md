@@ -30,7 +30,7 @@ Let one person control the Claude Code and Codex sessions on **their own Mac** f
 - Linux and Windows hosts. The core avoids macOS-only APIs where it can, so Linux can be added later
 - Sharing one host with other people
 - Any server that carries conversation content, including TURN. Networks that block direct connections are not supported; Personal Hotspot works around them
-- Live Activities, acting from a notification, and notifications on Android
+- Live Activities, and acting from a notification
 - Following or steering a session while the user runs it in a terminal or a desktop app: it is resumed from the phone, which has the terminal closed for it ([ADR-0025](../adr/0025-no-agent-plugins.md), [ADR-0027](../adr/0027-going-on-with-what-the-mac-has-open.md)). A Codex thread a device started can be open in a terminal at the same time
 - Showing what goes on in the Mac's own sessions, even read-only. A device lists the past conversations of a directory by title, and gets the content of the ones it resumes. An ended session stays on devices with its history until it is purged
 

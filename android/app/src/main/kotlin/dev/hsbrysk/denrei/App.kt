@@ -20,6 +20,7 @@ import dev.hsbrysk.denrei.model.Attention
 import dev.hsbrysk.denrei.model.ImageCache
 import dev.hsbrysk.denrei.model.Kept
 import dev.hsbrysk.denrei.model.Log
+import dev.hsbrysk.denrei.model.Notifications
 import dev.hsbrysk.denrei.model.Preferences
 import dev.hsbrysk.denrei.model.objects
 import dev.hsbrysk.denrei.model.parseObject
@@ -39,6 +40,7 @@ class App : Application() {
     lateinit var attention: Attention
         private set
     private lateinit var discovery: Discovery
+    private var push: Push? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -52,9 +54,14 @@ class App : Application() {
             val vault = Vault(this)
             val store = HostStore(vault)
             val core = DeviceCore(
-                DeviceKeys.load(vault), store, BuildConfig.GATEWAY, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE, main,
+                DeviceKeys.load(vault), store, BuildConfig.GATEWAY, BuildConfig.NOTIFY_KEY, BuildConfig.APPLICATION_ID, BuildConfig.VERSION_NAME,
+                BuildConfig.VERSION_CODE, main,
             ) { model }
-            AppModel(core, store, kept, ImageCache(File(cacheDir, "attachments")), preferences, attention, "${Build.MANUFACTURER} ${Build.MODEL}")
+            push = Push.of(this)
+            AppModel(
+                core, store, kept, ImageCache(File(cacheDir, "attachments")), preferences, attention, "${Build.MANUFACTURER} ${Build.MODEL}",
+                Notifications(core, kept, preferences, push),
+            )
         } catch (e: Exception) {
             Log.add("cannot start: $e")
             null
@@ -86,6 +93,7 @@ class App : Application() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         Strings.use(newConfig)
+        push?.name()
         AttentionWidget.update(this, attention.shown())
     }
 }

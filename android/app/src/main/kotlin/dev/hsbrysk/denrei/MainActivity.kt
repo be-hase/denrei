@@ -32,6 +32,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import dev.hsbrysk.denrei.model.Log
 import dev.hsbrysk.denrei.model.Shared
+import dev.hsbrysk.denrei.ui.AskAboutNotifications
 import dev.hsbrysk.denrei.ui.DenreiTheme
 import dev.hsbrysk.denrei.ui.LocalShell
 import dev.hsbrysk.denrei.ui.Navigation
@@ -114,6 +115,7 @@ class MainActivity : FragmentActivity() {
         CompositionLocalProvider(LocalShell provides remember { Shell(this, model, lock) }) {
             // Dialogs and sheets are the screens' own: nothing stays above the lock screen.
             Navigation(lock.locked) { LockScreen(lock) }
+            if (!lock.locked) AskAboutNotifications(model.notifications)
         }
     }
 
@@ -141,7 +143,7 @@ class MainActivity : FragmentActivity() {
     }
 
     companion object {
-        /** The session the widget opens, and its Mac. */
+        /** The session the widget or a notification opens, and its Mac. */
         const val HOST = "denrei.host"
         const val SESSION = "denrei.session"
     }

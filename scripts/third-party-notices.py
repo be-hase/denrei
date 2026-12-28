@@ -119,8 +119,9 @@ APACHE = {"LICENSE": "LICENSE-APACHE"}
 JAVA_LIBRARIES = [
     {
         "name": "AndroidX", "groups": ["androidx"], "license": "Apache-2.0 AND BSD-3-Clause",
-        "note": "camera-core includes libyuv, under the BSD 3-Clause license.",
-        "files": {**APACHE, "LICENSE of libyuv": "scripts/licenses/android/libyuv-LICENSE.txt"},
+        "note": "camera-core includes libyuv, and datastore Protocol Buffers, under the BSD 3-Clause license.",
+        "files": {**APACHE, "LICENSE of libyuv": "scripts/licenses/android/libyuv-LICENSE.txt",
+                  "LICENSE of Protocol Buffers": "scripts/licenses/android/protobuf-LICENSE.txt"},
     },
     {
         "name": "Kotlin", "groups": ["org.jetbrains"], "license": "Apache-2.0", "files": APACHE,
@@ -130,6 +131,21 @@ JAVA_LIBRARIES = [
         "groups": ["com.google.auto.value", "com.google.code.findbugs", "com.google.dagger",
                    "com.google.errorprone", "com.google.guava", "com.google.j2objc"],
     },
+    {
+        # Two of the group are only interfaces to other parts of Google's, under its SDK license.
+        "name": "Firebase", "groups": ["com.google.firebase", "com.google.android.datatransport"],
+        "license": "Apache-2.0", "files": APACHE,
+        "note": "firebase-iid-interop and firebase-measurement-connector are under the Android Software "
+                "Development Kit License (https://developer.android.com/studio/terms.html).",
+    },
+    {
+        "name": "Google Play services", "groups": ["com.google.android.gms"],
+        "license": "Android Software Development Kit License",
+        "note": "Not open source; its terms are at https://developer.android.com/studio/terms.html. The "
+                "file has the notices that these packages carry for the code they include.",
+        "files": {"third_party_licenses": "scripts/licenses/android/play-services-third-party.txt"},
+    },
+    {"name": "Okio", "groups": ["com.squareup.okio"], "license": "Apache-2.0", "files": APACHE},
     {"name": "ZXing", "groups": ["com.google.zxing"], "license": "Apache-2.0", "files": APACHE},
     {"name": "Highlights", "groups": ["dev.snipme"], "license": "Apache-2.0", "files": APACHE},
     {"name": "JSpecify", "groups": ["org.jspecify"], "license": "Apache-2.0", "files": APACHE},

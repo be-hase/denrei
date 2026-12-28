@@ -67,6 +67,10 @@ fun SettingsScreen(screens: Screens) {
     }
     Screen({ Text(tr("Settings")) }, screens::back) { padding ->
         Column(Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
+            if (shell.model.notifications.available && shell.model.hosts.isNotEmpty()) {
+                Spacer(Modifier.size(16.dp))
+                Group { ListRow(screens::notifications, trailing = { Chevron() }) { Text(tr("Notifications")) } }
+            }
             SectionTitle(tr("Security"))
             Group {
                 Protection(tr("Lock the app"), preferences.appLock) { preferences.appLock = it }

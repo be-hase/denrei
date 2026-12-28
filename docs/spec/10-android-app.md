@@ -1,6 +1,6 @@
 # 10. Android app
 
-Related ADRs: [0031](../adr/0031-an-android-app-on-a-rust-core.md), [0033](../adr/0033-one-app-core-in-rust.md), [0007](../adr/0007-on-device-speech.md), [0019](../adr/0019-letting-connections-go-in-the-background.md)
+Related ADRs: [0031](../adr/0031-an-android-app-on-a-rust-core.md), [0033](../adr/0033-one-app-core-in-rust.md), [0007](../adr/0007-on-device-speech.md), [0019](../adr/0019-letting-connections-go-in-the-background.md), [0034](../adr/0034-notifications-when-work-waits-for-the-user.md)
 
 The Android app does what the iOS app does, by the same rules. [07-ios-app](07-ios-app.md) describes the screens, what they say and when, for both; this page has what is Android's own. Where the two differ, this page holds for Android.
 
@@ -24,7 +24,7 @@ The app and the device core talk through `create`, and `call` with a command as 
 | Asked of the platform | How |
 | --- | --- |
 | Signing with the device's identity | A P-256 key made in the Android Keystore, which it never leaves |
-| The box key and the list of Macs | Files in the app's no-backup directory, encrypted with an AES-256-GCM key of the Keystore, each under its own name |
+| The box key, the notification key and the list of Macs | Files in the app's no-backup directory, encrypted with an AES-256-GCM key of the Keystore, each under its own name |
 | Finding Macs on the network | `NsdManager` browses `_denrei._tcp`; the core compares the names with the discovery tags of the paired Macs |
 | How the network changes | `ConnectivityManager`: the interfaces in use, and whether there is only the cellular network |
 | Requests to the gateway | HTTPS by the system's stack |
@@ -59,7 +59,19 @@ The app takes text and images from other apps' share sheets. It shows what was s
 
 ## In the background
 
-The app keeps no connection in the background and runs no service. Its channels let go of their transports when it leaves the screen, and are resumed when it comes back ([04-transport](04-transport.md)). It sends no notifications.
+The app keeps no connection in the background and runs no service. Its channels let go of their transports when it leaves the screen, and are resumed when it comes back ([04-transport](04-transport.md)). While it is closed, a Mac reaches the user with a [notification](#notifications).
+
+## Notifications
+
+A Mac notifies this device on the same occasions as [an iPhone](07-ios-app.md#notifications), with the same two switches for each Mac, the same words and the same page under Settings. They come through Firebase Cloud Messaging (FCM), so they need Google Play services. The app has them in a build with a gateway's notification key and a Firebase project ([android/README.md](../../android/README.md#notifications)).
+
+- **Allowing them.** On Android 13 or later the app shows Android's question once: when it is open and unlocked, and a Mac that can notify this device has a switch on. After a no, the page leads to Android's settings. On earlier versions notifications are on until the user turns them off there. Android lists the two kinds as channels, **When work waits for you** and **When work is finished**, whose sound the user can change. A channel turned off in Android's settings hides its notifications; the Mac still sends them.
+- **Registering.** The app registers with FCM only while notifications are allowed and a Mac that can send them has a switch on, and takes that back otherwise. The token is its Firebase installation id. There is no Analytics, and FCM's delivery reports are off.
+- **Telling the Mac.** The device core does it: the app gives it the permission and the token (`notifies`), and the core sends each Mac `notify.set` when that, the switches or the hubs change, by the rules of the iOS app. An event `notify` says whether a Mac left the last one unanswered.
+- **Showing one.** FCM hands the app data alone, also when it isn't running, and the app shows the text: the core opens the message (`read_notification`). A later one of a session takes the place of the one before, and one that comes after a later one was shown isn't shown. One that comes again is silent. The fixed text shows for a message that doesn't open, for an unknown reason, and for an event older than two days. One from a Mac that isn't paired shows nothing.
+- **In the app.** A tap opens the session, behind the app's lock when it is on. A session on the screen has no notifications, and those of a Mac go when it is forgotten.
+
+None come before the first unlock after a restart, or after the app was stopped by force in Android's settings, until it is opened again. Android may hold them back to save power.
 
 ## Texts
 
@@ -70,4 +82,4 @@ The app is in English and Japanese. Its texts are the iOS app's string catalogs,
 - `android/app/src/test`: unit tests of the models, the texts and the list of Macs, on the JVM, with the Rust library built for the machine they run on.
 - `denrei-app` plays the shared scenarios ([protocol/scenarios](../../protocol/scenarios/README.md)) in its own tests.
 - The device core is checked against a real daemon without a device: `scripts/device-e2e.py`.
-- `scripts/android-emulator.py` runs a daemon with fake agents for the app in an emulator, to try the screens ([08-setup-and-operations](08-setup-and-operations.md#running-the-android-app-in-the-emulator)).
+- `scripts/android-emulator.py` runs a daemon with fake agents for the app in an emulator, to try the screens, and with `--notify` notifications too ([08-setup-and-operations](08-setup-and-operations.md#running-the-android-app-in-the-emulator)).

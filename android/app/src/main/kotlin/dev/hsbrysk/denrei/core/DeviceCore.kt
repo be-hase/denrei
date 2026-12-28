@@ -31,6 +31,9 @@ class DeviceCore(
     private val keys: DeviceKeys,
     private val store: HostStore,
     private val gateway: String,
+    /** The gateway's notification key; empty in a build without notifications. */
+    notifyKey: String,
+    app: String,
     version: String,
     build: Int,
     private val main: Executor,
@@ -44,6 +47,9 @@ class DeviceCore(
             "version" to version, "build" to build, "gateway" to gateway.ifEmpty { null }, "rtc" to JsonObject(emptyMap()),
             "sign_key" to b64.encodeToString(keys.signKey), "box_secret" to b64.encodeToString(keys.boxSecret),
             "hosts" to store.hosts,
+            "notify" to notifyKey.ifEmpty { null }?.let {
+                jsonOf("gateway_key" to it, "secret" to b64.encodeToString(keys.notifySecret), "service" to "fcm", "app" to app)
+            },
         )
         device = Native.create(Face(), setup.toString().toByteArray())
     }

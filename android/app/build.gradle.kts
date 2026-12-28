@@ -14,6 +14,30 @@ val local = Properties().apply {
     val file = rootProject.file("local.properties")
     if (file.exists()) file.inputStream().use(::load)
 }
+
+/**
+ * What a build has for notifications: the gateway's key, and the Firebase project's values from the
+ * file its console gives (google-services.json). All are empty without both: the app has no
+ * notifications then.
+ */
+fun notifications(kind: String, application: String): Map<String, String> {
+    val key = local.getProperty("denrei.notify.$kind", "")
+    val file = local.getProperty("denrei.firebase.$kind", "").takeIf { it.isNotEmpty() && key.isNotEmpty() }
+        ?: return listOf("NOTIFY_KEY", "FIREBASE_PROJECT", "FIREBASE_SENDER", "FIREBASE_APP", "FIREBASE_KEY").associateWith { "" }
+    val json = JsonSlurper().parse(rootProject.file(file)) as Map<*, *>
+    val project = json["project_info"] as Map<*, *>
+    val client = (json["client"] as List<*>).map { it as Map<*, *> }.find {
+        ((it["client_info"] as Map<*, *>)["android_client_info"] as Map<*, *>?)?.get("package_name") == application
+    } ?: error("$file has no app $application")
+    return mapOf(
+        "NOTIFY_KEY" to key,
+        "FIREBASE_PROJECT" to project["project_id"].toString(),
+        "FIREBASE_SENDER" to project["project_number"].toString(),
+        "FIREBASE_APP" to (client["client_info"] as Map<*, *>)["mobilesdk_app_id"].toString(),
+        "FIREBASE_KEY" to ((client["api_key"] as List<*>).first() as Map<*, *>)["current_key"].toString(),
+    )
+}
+
 val ndk = "29.0.14206865"
 val appVersion = "0.1.0"
 
@@ -36,12 +60,14 @@ android {
         debug {
             applicationIdSuffix = ".debug"
             buildConfigField("String", "GATEWAY", "\"${local.getProperty("denrei.gateway.development", "")}\"")
+            for ((name, value) in notifications("development", "dev.hsbrysk.denrei.debug")) buildConfigField("String", name, "\"$value\"")
         }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             buildConfigField("String", "GATEWAY", "\"${local.getProperty("denrei.gateway.production", "")}\"")
+            for ((name, value) in notifications("production", "dev.hsbrysk.denrei")) buildConfigField("String", name, "\"$value\"")
         }
     }
     compileOptions {
@@ -75,6 +101,7 @@ dependencies {
     implementation(libs.commonmark.tables)
     implementation(libs.commonmark.strikethrough)
     implementation(libs.highlights)
+    implementation(libs.firebase.messaging)
     testImplementation(libs.junit)
     testImplementation(libs.coroutines.test)
     // The screens are drawn on the Mac, without an emulator.

@@ -65,6 +65,10 @@ enum Command {
         host: String,
         message: String,
     },
+    /// The hubs that pass on a Mac's notifications: ids. Empty for one that sends its own.
+    NotifyHubs {
+        host: String,
+    },
     /// The hub each Mac that has one is reached through, or would be if the user hadn't turned
     /// that off: ids by id.
     Hubs,
@@ -122,6 +126,7 @@ impl Device {
             Command::ReadNotification { host, message } => {
                 return Ok(self.read_notification(&host, &message));
             }
+            Command::NotifyHubs { host } => return Ok(self.notify_hubs(&host).into()),
             Command::Hubs => {
                 let hosts = self.hosts();
                 let hubs = hosts.iter().filter_map(|h| {

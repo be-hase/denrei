@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The app's mark (ic_launcher_monochrome) without the space around it. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="720" android:viewportHeight="720">
+    <group android:translateX="-152" android:translateY="-152">
+        <path android:pathData="M236,330 L418,512 L236,694" android:strokeColor="#FFFFFF"
+            android:strokeWidth="92" android:strokeLineCap="round" android:strokeLineJoin="round" />
+        <path android:pathData="M548,378 A190,190 0 0 1 548,646" android:strokeColor="#FFFFFF"
+            android:strokeWidth="92" android:strokeLineCap="round" />
+        <path android:pathData="M668,258 A360,360 0 0 1 668,766" android:strokeColor="#99FFFFFF"
+            android:strokeWidth="92" android:strokeLineCap="round" />
+    </group>
+</vector>

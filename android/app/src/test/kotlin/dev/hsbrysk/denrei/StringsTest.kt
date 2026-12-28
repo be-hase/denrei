@@ -44,7 +44,9 @@ class StringsTest {
 
     @Test
     fun `a translation has the holes of its key`() {
-        fun holes(text: String) = Regex("%(?:\\d+\\$)?(@|lld)").findAll(text).map { it.groupValues[1] }.sorted().toList()
+        // By number, as a text may name one twice.
+        fun holes(text: String) = Regex("%(?:(\\d+)\\$)?(@|lld)").findAll(text)
+            .mapIndexed { i, hole -> (hole.groupValues[1].toIntOrNull() ?: (i + 1)) to hole.groupValues[2] }.toSet()
         for (key in used()) {
             for (form in forms((table[key] as? JsonObject)?.get("ja"))) assertEquals(key, holes(key), holes(form))
         }

@@ -53,6 +53,8 @@ class Screens(private val nav: NavHostController) {
     }
 
     fun settings() = nav.navigate("settings") { launchSingleTop = true }
+
+    fun notifications() = nav.navigate("notifications") { launchSingleTop = true }
 }
 
 @Composable
@@ -89,6 +91,7 @@ private fun Destinations(nav: NavHostController, screens: Screens, pair: () -> U
     NavHost(nav, "hosts") {
         composable("hosts") { HostsScreen(screens, pair) }
         composable("settings") { SettingsScreen(screens) }
+        composable("notifications") { NotificationsScreen(screens) }
         composable("host/{host}") { entry ->
             Host(entry, screens) { SessionsScreen(it, screens) }
         }

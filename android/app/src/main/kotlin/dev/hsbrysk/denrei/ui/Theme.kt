@@ -10,6 +10,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 
@@ -18,6 +19,9 @@ import androidx.compose.ui.text.font.FontFamily
 
 private val BLUE = Color(0xFF2B5BE8)
 private val BRIGHT_BLUE = Color(0xFF3B7DFF)
+
+/** For what Android draws. */
+val brand = BLUE.toArgb()
 
 /** The colors with a meaning of their own. */
 @Immutable

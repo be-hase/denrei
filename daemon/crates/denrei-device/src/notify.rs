@@ -86,16 +86,19 @@ fn chosen(host: &PairedHost) -> Vec<String> {
 
 /// The hubs that may pass on `host`'s notifications: those it could be reached through that
 /// said they do. None for a Mac that sends its own.
-fn hubs(host: &PairedHost, all: &[PairedHost]) -> Vec<(NotifyHub, i64)> {
-    let named = |h: &PairedHost| {
-        let hub = NotifyHub {
-            host: h.key.clone(),
-            box_key: h.box_key.clone(),
-            addrs: h.forwardable(),
-        };
-        (h.hub_notify && host.goes_through(h)).then_some((hub, h.enrollment?))
+pub(crate) fn hubs<'a>(host: &PairedHost, all: &'a [PairedHost]) -> Vec<&'a PairedHost> {
+    let passes = |h: &&PairedHost| h.hub_notify && h.enrollment.is_some() && host.goes_through(h);
+    all.iter().filter(passes).take(MAX_HUBS).collect()
+}
+
+/// A hub as the Mac is told of it, and the pairing it is in.
+fn named(hub: &PairedHost) -> Option<(NotifyHub, i64)> {
+    let told = NotifyHub {
+        host: hub.key.clone(),
+        box_key: hub.box_key.clone(),
+        addrs: hub.forwardable(),
     };
-    all.iter().filter_map(named).take(MAX_HUBS).collect()
+    Some((told, hub.enrollment?))
 }
 
 impl Notices {
@@ -122,7 +125,7 @@ impl Notices {
             on,
             token: allowed.token.clone()?,
             enrollment: host.enrollment?,
-            hubs: hubs(host, all),
+            hubs: hubs(host, all).into_iter().filter_map(named).collect(),
         })
     }
 

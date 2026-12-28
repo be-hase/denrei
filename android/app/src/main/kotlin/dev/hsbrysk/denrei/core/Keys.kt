@@ -78,13 +78,16 @@ class Vault(context: Context) : Safe {
 
 /**
  * The device's keys (docs/spec/06-security.md): the signing key can't leave the Android
- * Keystore; the box key, which opens what a Mac seals to this device, is in the vault.
+ * Keystore; the box key, which opens what a Mac seals to this device, and the one for
+ * notifications are in the vault.
  */
 class DeviceKeys private constructor(
     private val sign: PrivateKey,
     /** Uncompressed SEC1. */
     val signKey: ByteArray,
     val boxSecret: ByteArray,
+    /** Opens notifications. */
+    val notifySecret: ByteArray,
 ) {
     fun sign(message: ByteArray): ByteArray = Signature.getInstance("SHA256withECDSA").run {
         initSign(sign)
@@ -95,6 +98,7 @@ class DeviceKeys private constructor(
     companion object {
         private const val ALIAS = "denrei.sign"
         private const val BOX = "box-key"
+        private const val NOTIFY = "notify-key"
 
         fun load(vault: Vault): DeviceKeys {
             val store = KeyStore.getInstance(STORE).apply { load(null) }
@@ -110,15 +114,16 @@ class DeviceKeys private constructor(
                 }
             }
             val public = (store.getCertificate(ALIAS).publicKey as ECPublicKey).w
-            val box = vault.read(BOX) ?: newBoxSecret().also { vault.write(BOX, it) }
+            fun secret(name: String) = vault.read(name) ?: newSecret().also { vault.write(name, it) }
             return DeviceKeys(
                 store.getKey(ALIAS, null) as PrivateKey,
                 byteArrayOf(4) + fixed(public.affineX) + fixed(public.affineY),
-                box,
+                secret(BOX),
+                secret(NOTIFY),
             )
         }
 
-        private fun newBoxSecret(): ByteArray {
+        private fun newSecret(): ByteArray {
             val pair = KeyPairGenerator.getInstance("EC").run {
                 initialize(ECGenParameterSpec("secp256r1"))
                 generateKeyPair()

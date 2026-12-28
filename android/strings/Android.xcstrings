@@ -1,6 +1,22 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Apple's push service couldn't be reached, so notifications aren't set up yet. The app tries again the next time you open it." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Google's push service couldn't be reached, so notifications aren't set up yet. The app tries again the next time you open it."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Googleのプッシュ通知サービスに接続できず、まだ通知を設定できていません。次にアプリを開いたときに、もう一度試します。"
+          }
+        }
+      }
+    },
     "Back" : {
       "localizations" : {
         "ja" : {

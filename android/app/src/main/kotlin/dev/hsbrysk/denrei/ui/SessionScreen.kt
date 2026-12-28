@@ -360,6 +360,7 @@ fun SessionScreen(host: HostConnection, session: SessionModel, screens: Screens)
     val reader = remember { ReplyReader(context.applicationContext) }
     val live = session.section != Section.ENDED
 
+    SeenSession(host.id, session.id)
     DisposableEffect(session) {
         composer.shown = true
         onDispose {

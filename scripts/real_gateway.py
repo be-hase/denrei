@@ -3,7 +3,7 @@
 `LocalWorker` runs gateway/scripts/local-worker.mjs, which builds the Worker and runs it in
 workerd through Miniflare, with secrets made for the run. `url` is the Worker's address,
 `notify_key` the public key that push tokens are sealed to, and `pushes` a queue of what it
-sent to APNs, which the script stands in for.
+sent to APNs, which the script stands in for; `fcm` is one of what it sent to FCM.
 
 Needs Node.js and the gateway's packages (`npm ci` in gateway/).
 """
@@ -22,8 +22,9 @@ STARTUP = 180  # seconds for the build and the Worker to come up
 class LocalWorker:
     """The gateway Worker on this machine."""
 
-    def __init__(self):
+    def __init__(self, *options):
         self.proc = None
+        self.options = options
         self._stderr = []
         self.pushes = queue.Queue()
         self.fcm = queue.Queue()
@@ -37,7 +38,7 @@ class LocalWorker:
         if not os.path.isdir(os.path.join(GATEWAY_DIR, "node_modules")):
             raise SystemExit("the gateway's packages are missing: run `npm ci` in gateway/")
         self.proc = subprocess.Popen(
-            ["node", os.path.join("scripts", "local-worker.mjs")],
+            ["node", os.path.join("scripts", "local-worker.mjs"), *self.options],
             cwd=GATEWAY_DIR, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             start_new_session=True)
         threading.Thread(target=self._drain_stderr, daemon=True).start()

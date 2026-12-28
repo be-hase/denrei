@@ -337,6 +337,16 @@ impl Device {
         }
     }
 
+    /// The hubs that pass on the notifications of the Mac `host`.
+    pub fn notify_hubs(&self, host: &str) -> Vec<String> {
+        let hosts = self.core.hosts.read().unwrap();
+        let hubs = hosts
+            .iter()
+            .find(|h| h.id == host)
+            .map(|h| notify::hubs(h, &hosts));
+        hubs.into_iter().flatten().map(|h| h.id.clone()).collect()
+    }
+
     /// What a notification says ([`notify::Notices::read`]); `null` for one that doesn't open.
     pub fn read_notification(&self, host: &str, message: &str) -> serde_json::Value {
         let (Some(notices), Some(host)) = (&self.core.notices, self.core.host(host)) else {

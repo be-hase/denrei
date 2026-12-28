@@ -1,7 +1,7 @@
 // Runs the gateway Worker locally, in workerd through Miniflare, for the end-to-end scripts.
 // Not for deployment.
 //
-//   node scripts/local-worker.mjs [--no-build]
+//   node scripts/local-worker.mjs [--no-build] [--notify-secret <key>] [--notify-app <id>]
 //
 // It builds the Worker as `cf build --mode development` does, and runs that bundle with the
 // bindings cloudflare.config.ts declares for the mode (the rate limits and the HostRoom
@@ -9,7 +9,8 @@
 // every notification, prints it as a JSON line, {"apns": {"path", "topic", "replaces", "payload"}}
 // or {"fcm": {"path", "message"}}, and sends nothing. Any other outbound request is refused.
 //
-// Once ready it prints one JSON line: {"url", "notify_key"}, the latter the public key that
+// `--notify-secret` is the notification key, base64url, for an app that was built with its public
+// half, and `--notify-app` that app, in place of app.example. Once ready it prints one JSON line: {"url", "notify_key"}, the latter the public key that
 // push tokens are sealed to. It runs until stdin closes or it gets SIGTERM
 // or SIGINT.
 
@@ -31,7 +32,9 @@ function fail(message) {
   process.exit(1);
 }
 
-const { values } = parseArgs({ options: { "no-build": { type: "boolean", default: false } } });
+const { values } = parseArgs({
+  options: { "no-build": { type: "boolean", default: false }, "notify-secret": { type: "string" }, "notify-app": { type: "string", default: "app.example" } },
+});
 
 if (!values["no-build"]) {
   const cf = join(ROOT, "node_modules", ".bin", "cf");
@@ -55,7 +58,8 @@ if (!(mainModule in modules)) fail(`the bundle has no ${mainModule}`);
 
 // The run's secrets.
 const notify = createECDH("prime256v1");
-notify.generateKeys();
+if (values["notify-secret"]) notify.setPrivateKey(values["notify-secret"], "base64url");
+else notify.generateKeys();
 const secrets = {
   LIMIT_KEY: randomBytes(32).toString("base64url"),
   NOTIFY_KEY: Buffer.concat([Buffer.alloc(32), notify.getPrivateKey()]).subarray(-32).toString("base64url"),
@@ -67,7 +71,7 @@ const secrets = {
     client_email: "local@local.example",
     private_key: generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }),
   }),
-  NOTIFY_APPS: "app.example",
+  NOTIFY_APPS: values["notify-app"],
 };
 const env = {};
 for (const [name, binding] of Object.entries(config.env ?? {})) {

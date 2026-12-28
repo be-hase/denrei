@@ -49,7 +49,7 @@ Every host and device is identified by a P-256 signing key. Each side also has a
 | Discovery key | 32 random bytes | Daemon database; on devices, a Keychain item per host | Local discovery tags ([04-transport](04-transport.md#discovery)). It protects only privacy on the local network |
 | Device signing key | P-256 ECDSA | **Secure Enclave**. Its wrapped form, which only that Secure Enclave can use, is a Keychain item (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`) in the app's keychain access group (the extensions have no access to it). Without a Secure Enclave (the simulator), a software key in the same item | Handshakes; relay requests; sealed messages |
 | Device box key | P-256 ECDH | Keychain (same access class and group) | Opening the replies hosts seal to the device |
-| Device notification key | P-256 ECDH | Keychain (same access class), in a group the app shares with its notification extension | Opening what a notification says. It is apart from the box key, so the extension can open nothing else |
+| Device notification key | P-256 ECDH | Keychain (same access class), in a group the app shares with its notification extension. On Android, with the box key | Opening what a notification says. It is apart from the box key, so the extension can open nothing else |
 | Gateway notification key | P-256 ECDH | Gateway secret `NOTIFY_KEY`; its public key is built into the apps | Opening the push tokens in notification addresses ([04-transport](04-transport.md#notification-addresses)) |
 | APNs signing key | P-256 ECDSA (Apple's) | Gateway secret `APNS_KEY` | Sending through APNs |
 | FCM service account key | RSA (Google's) | Gateway secret `FCM_KEY` | Sending through FCM |

@@ -23,6 +23,7 @@ import dev.hsbrysk.denrei.model.AppModel
 import dev.hsbrysk.denrei.model.Attention
 import dev.hsbrysk.denrei.model.Core
 import dev.hsbrysk.denrei.model.ImageCache
+import dev.hsbrysk.denrei.model.Notifications
 import dev.hsbrysk.denrei.model.Preferences
 import dev.hsbrysk.denrei.model.ServerMessage
 import dev.hsbrysk.denrei.model.obj
@@ -66,6 +67,7 @@ class ScreensRunner(of: Class<*>) : RobolectricTestRunner(of) {
 /** When it is on every picture: a few minutes after what the scenarios say happened. */
 private const val NOW = 1765700300000
 private const val SHOP = "claude:shop"
+private const val ONE_MAC = """{"id":"h1","name":"Desk"}"""
 
 /**
  * Draws the app's screens into the directory `DENREI_PICTURES`, to be compared with those of
@@ -83,7 +85,9 @@ class ScreensTest {
     private val look = (System.getenv("DENREI_LOOK") ?: "en-light").split("-")
     private lateinit var out: File
     private lateinit var model: AppModel
-    private val host get() = model.hosts.single()
+    private val host get() = model.hosts.first()
+    private var macs = ONE_MAC
+    private val system = FakeNotifySystem()
     private var controller: ActivityController<FragmentActivity>? = null
 
     @Before
@@ -133,6 +137,19 @@ class ScreensTest {
             takeBack()
             tap("Settings")
         }
+        macs = """{"id":"h1","name":"Desk","notify":true,"notify_told":["answer","done"]},{"id":"h2","name":"Studio","notify":false},""" +
+            """{"id":"h3","name":"Mini","notify":true,"local_only":true}"""
+        for ((name, allowed) in listOf("notifications" to true, "notifications-failed" to true, "notifications-denied" to false)) {
+            visit(name, null) {
+                system.shows = allowed
+                model.notifications.changed()
+                if (name == "notifications-failed") system.registers.last().second(false)
+                takeBack()
+                tap("Settings")
+                tap("Notifications")
+            }
+        }
+        macs = ONE_MAC
         visit("pair", null) {
             takeBack()
             tap("Pair a Mac")
@@ -241,9 +258,12 @@ class ScreensTest {
     private fun start() {
         controller?.close()
         val kept = KeptInMemory()
-        val safe = SafeInMemory().also { it.files["hosts"] = """{"hosts":[{"id":"h1","name":"Desk"}]}""".toByteArray() }
+        val safe = SafeInMemory().also { it.files["hosts"] = """{"hosts":[$macs]}""".toByteArray() }
         val preferences = Preferences(kept)
-        model = AppModel(answers, HostStore(safe), kept, ImageCache(File(out, ".images")), preferences, Attention(kept), "Test")
+        model = AppModel(
+            answers, HostStore(safe), kept, ImageCache(File(out, ".images")), preferences, Attention(kept), "Test",
+            Notifications(answers, kept, preferences, system),
+        )
         host.event("state", """{"state":"online"}""")
         controller = Robolectric.buildActivity(FragmentActivity::class.java).setup()
         val activity = controller!!.get()
