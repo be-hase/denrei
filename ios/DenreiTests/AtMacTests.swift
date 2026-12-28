@@ -58,10 +58,7 @@ struct AtMacTests {
         let welcome = Data(#"{"t":"welcome","clock":1,"host":{"name":"mac","version":"1"},"sessions":[\#(sessions.joined(separator: ","))],"launches":[\#(launches.joined(separator: ","))]}"#.utf8)
         let daemon = try await LoopbackDaemon(
             hostKey: hosts.hostKey, device: hosts.device.signing.publicKey, welcome: welcome, answering: true)
-        let endpoint = daemon.endpoint
-        hosts.connection.connect = { host, keys, hello, _ throws(ConnectionError) in
-            try await ChannelSession.connect(to: host, keys: keys, hello: hello, at: endpoint)
-        }
+        hosts.reach(daemon)
         let host = hosts.connection
         host.start()
         #expect(await eventually { host.state == .online && host.sessions.count == sessions.count })

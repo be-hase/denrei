@@ -423,9 +423,9 @@ cd ..
 
 The device must be connected (by cable, or on the same network after the first connection) and unlocked. `xcrun devicectl list devices` lists the devices and their names. Instead of the last two commands, you can run the `Denrei` scheme on the device from Xcode.
 
-The package DenreiKit links the app's Rust library, `denrei-ios`, as the binary target `DenreiRtc`. It has the internet path (`denrei-rtc`) and what an app makes of the Mac's messages (`denrei-app`) in one, since two Rust static libraries in an app clash. It is an xcframework with a slice for iOS devices, one for the simulator and one for macOS (arm64), which `swift test` and `denrei-swift-dev` use.
+The package DenreiKit links the app's Rust library, `denrei-ios`, as the binary target `DenreiRtc`. It has the device core (`denrei-device`), the internet path (`denrei-rtc`) and what an app makes of the Mac's messages (`denrei-app`) in one, since two Rust static libraries in an app clash. It is an xcframework with a slice for iOS devices, one for the simulator and one for macOS (arm64), which `swift test` and `denrei-swift-dev` use.
 
-- **When to build it.** Before `swift build`, `swift test`, `xcodegen` or `xcodebuild`, and again after `denrei-rtc`, `denrei-app` or `denrei-ios` changes.
+- **When to build it.** Before `swift build`, `swift test`, `xcodegen` or `xcodebuild`, and again after `denrei-device`, `denrei-rtc`, `denrei-app` or `denrei-ios` changes.
 - **Size.** The library is built for size with full LTO, but for the app's core and `serde_json`, which every message of a Mac goes through and which are built for speed. It adds about 2.9 MB to the app's executable as installed: about 1.8 MB for the internet path and 1.1 MB for the app's core, which the extensions don't link (stripped, as an archive build does; a plain `xcodebuild build` keeps the symbols, which about doubles the difference).
 - **Another build.** `DENREI_RTC_XCFRAMEWORK` points DenreiKit at another xcframework, relative to `ios/DenreiKit` (the end-to-end test build below uses it).
 
@@ -490,7 +490,7 @@ The scripts in `scripts/` run a daemon in a temporary directory, and never touch
 | `transcript-e2e.py` | A conversation open at the Mac: what is said there reaches the device as the transcript is written, the final reply once, and an instruction sent meanwhile is delivered once it is closed there |
 | `internet-e2e.py` | The internet path on one machine, through the gateway Worker run locally |
 | `notify-e2e.py` | Notifications through the gateway Worker run locally, up to what APNs would get: an approval, a turn's end and a failure told while the device is away, and what tells nothing |
-| `device-e2e.py` | The Android app's device core (`denrei-device`), in a terminal client: pairing, a cancel, connections broken while events stream, a kept channel, a Mac forgotten while it is away, a revocation; with `--internet`, pairing and connecting over the internet path, and moving between the paths |
+| `device-e2e.py` | The apps' device core (`denrei-device`), in a terminal client: pairing, a cancel, connections broken while events stream, a kept channel, a Mac forgotten while it is away, a revocation; with `--internet`, pairing and connecting over the internet path, and moving between the paths |
 | `check-release-build.sh` | That a `denrei` binary has no test switch: neither the `e2e-unsignaled-classes` nor the `dev-client` feature |
 
 The `-swift` variants, and the scripts given `--swift <path>`, play the device with `denrei-swift-dev`, a terminal client built on the app's Swift package, so the client code of the iOS app is checked against the daemon as well. `scripts/local-e2e.py` runs the steps of [Trying it without the app](#trying-it-without-the-app) this way, and also checks that revoking the device ends its live connection.

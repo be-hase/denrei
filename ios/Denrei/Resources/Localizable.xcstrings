@@ -4480,6 +4480,7 @@
       }
     },
     "Pair this Mac again to find it on the local network." : {
+      "extractionState" : "manual",
       "localizations" : {
         "ja" : {
           "stringUnit" : {

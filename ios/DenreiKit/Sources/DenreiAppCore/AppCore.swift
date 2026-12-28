@@ -32,7 +32,7 @@ public final class AppCore: Sendable {
         try answer(to: question) { denrei_app_ask($0, $1, $2) }
     }
 
-    private static func answer(
+    static func answer(
         to asked: Data, by call: (UnsafePointer<UInt8>?, Int, UnsafeMutablePointer<denrei_app_answer>) -> Int32
     ) throws(Failure) -> Data {
         var answer = denrei_app_answer()

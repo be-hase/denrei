@@ -170,10 +170,10 @@ extension HostConnection {
                     sharedRefused(entry, failed.words().text)
                 } catch let refused as AttachmentTransfer.Failure {
                     sharedRefused(entry, refused.words(for: .upload).text)
-                } catch ConnectionError.channel(.tooLarge) {
+                } catch let failed as ConnectionFailed where failed == .tooLarge {
                     // No channel takes it.
                     sharedRefused(entry, String(localized: "Too long to send."))
-                } catch is ConnectionError {
+                } catch is ConnectionFailed {
                     // The connection: tried again on the next one.
                     Log.shared.add("shared instruction: not sent yet")
                     return

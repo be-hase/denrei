@@ -29,18 +29,37 @@ import Testing
         #expect(says(AttachmentTransfer.Failure.checksum, .image).text == "The image didn't arrive intact.")
         #expect(says(AttachmentTransfer.Failure.badAnswer("attach.get"), .image).text == "The Mac's answer couldn't be read.")
         // Whatever ended the connection.
-        #expect(says(ConnectionError.timeout("x"), .image) == says(ConnectionError.closed, .image))
+        #expect(says(ConnectionFailed.timeout, .image) == says(ConnectionFailed.closed, .image))
     }
 
     @Test func aConnectionNamesItsMacs() {
         let connect = Asked.connect(mac: "Desk", hub: "Mini")
-        let offline = ConnectionError.relay(.offline)
+        let offline = ConnectionFailed("relay_offline")
         #expect(says(offline, connect) != says(offline, .connect(mac: "Desk", hub: nil)))
-        #expect(says(ConnectionError.outdated(.mac(name: nil)), connect).text.contains("Desk"))
+        let old = ConnectionFailed(.object(["code": .string("outdated"), "side": .string("mac")]))
+        #expect(says(old, connect).text.contains("Desk") && old.outdated == .mac)
         // Anyone on the network can send this one: its words aren't shown.
-        #expect(!says(ConnectionError.channel(.aborted("evil")), connect).text.contains("evil"))
-        #expect(!says(ConnectionError.channel(.aborted("evil")), .pair).text.contains("evil"))
-        // What only DenreiKit has words for, it says itself.
-        #expect(says(ConnectionError.hubBusy(hub: "Mini"), connect) == .plain(ConnectionError.hubBusy(hub: "Mini").userText))
+        let evil = ConnectionFailed("aborted", why: "evil")
+        #expect(evil.refused && evil.outdated == nil)
+        #expect(!says(evil, connect).text.contains("evil") && !says(evil, .pair).text.contains("evil"))
+    }
+
+    @Test func pairingHasWordsOfItsOwn() {
+        let access = String(localized: "local network access is off for Denrei")
+        let off = says(ConnectionFailed("network", why: "local network access is off for this app"), .pair)
+        #expect(off.text.contains(access) && off.text.contains("Settings"))
+        #expect(says(ConnectionFailed("network", why: "no route"), .pair).text.contains("no route"))
+        func cancelled(_ code: String) -> Said {
+            says(ConnectionFailed(.object([
+                "code": .string("pairing_refused"), "why": .string("cancelled"), "message": .string("no"),
+                "detail": .object(["code": .string(code)]),
+            ])), .pair)
+        }
+        #expect(cancelled("cancelled_at_mac").text == "Cancelled on the Mac.")
+        #expect(cancelled("cancelled_on_device") != cancelled("cancelled_at_mac"))
+        // Whatever the core says, there are words for it.
+        for code in ["code_spent", "code_closed", "pairing_interrupted", "bad_link", "not_found", "timeout", "disconnected"] {
+            #expect(!says(ConnectionFailed(code), .pair).text.contains(code), "\(code)")
+        }
     }
 }

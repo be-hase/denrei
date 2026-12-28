@@ -21,9 +21,9 @@ struct PairView: View {
         case connecting
         /// The Mac shows the words too, under its name: the user compares them, and sees any
         /// namesake warning, before Words match.
-        case compare(Pairing)
+        case compare(PairingAttempt)
         /// The user said the words match: waiting for the Mac's user to say so too.
-        case waiting(Pairing)
+        case waiting(PairingAttempt)
         case done(String)
         case failed(String)
     }
@@ -39,9 +39,8 @@ struct PairView: View {
     @State private var givenUp = 0
     /// Dismissed by this view: no new link starts here.
     @State private var leaving = false
-    /// The link of the latest attempt, and how far that attempt got.
-    @State private var current: String?
-    @State private var progress: Pairing.Progress?
+    /// The pairing of the latest attempt.
+    @State private var pairing: PairingAttempt?
 
     private var cancels: Bool {
         switch step {
@@ -71,26 +70,13 @@ struct PairView: View {
         .interactiveDismissDisabled(isBusy)
         .onDisappear {
             // Closed by the system (the app locked) or swiped away: an attempt in progress
-            // ends with it. A pairing shown says so to the Mac.
-            if !giveUp() { task?.cancel() }
-            switch step {
-            case .ask(let link):
-                // Not closed by the user: asked again when the list opens the sheet again.
-                if !leaving, model.pendingLink == nil { model.pendingLink = link }
-            case .connecting:
-                // Not closed by the user, and stopped before its ticket went out: the link
-                // goes back, for the list to open the sheet again with it, unless another
-                // has come since. A spent ticket couldn't pair again. (Read after cancelling,
-                // so false means M3 never left: see `Pairing.Progress`.) A `pair.offer` that
-                // went out may hold the ticket at the Mac: the internet path keeps that
-                // attempt until its deadline, and the next try with the link sends the same
-                // attempt again, or asks for a new code once the deadline has passed.
-                if !leaving, progress?.ticketMayBeUsed == false, let current, model.pendingLink == nil {
-                    model.pendingLink = current
-                }
-            default:
-                break
-            }
+            // ends with it. A pairing shown says so to the Mac. One that still connects, and that
+            // the user didn't close, gives its link back if it is still good, for the list to
+            // open the sheet again with it, unless another has come since.
+            giveUp(givingLinkBack: !leaving)
+            task?.cancel()
+            // Not closed by the user: asked again when the list opens the sheet again.
+            if case .ask(let link) = step, !leaving, model.pendingLink == nil { model.pendingLink = link }
         }
         .onChange(of: model.pendingLink) { _, link in
             // Busy with another link: this one waits until that attempt is over. A sheet
@@ -165,7 +151,7 @@ struct PairView: View {
         case .compare(let pairing):
             PairingWords(words: pairing.words, mac: pairing.hostName)
             // As the list has it now: a paired Mac may be renamed meanwhile.
-            if let namesake = model.namesake(id: pairing.link.hostID.text, name: pairing.hostName)?.hostName {
+            if let namesake = model.namesake(id: pairing.host, name: pairing.hostName)?.hostName {
                 Section {
                     Label("A Mac named \(namesake) is already paired. Unless you have just started pairing on another Mac of that name, tap Cancel.",
                           systemImage: "exclamationmark.triangle.fill")
@@ -222,43 +208,25 @@ struct PairView: View {
         }
         attempt += 1
         let mine = attempt
-        current = text
-        let progress = Pairing.Progress()
-        self.progress = progress
         // Taken now that its attempt starts (or fails at once). The ticket is single-use, so
         // a link isn't retried later.
         if model.pendingLink == text { model.pendingLink = nil }
-        let link: PairingLink
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pairing: PairingAttempt
         do {
-            link = try PairingLink(text.trimmingCharacters(in: .whitespacesAndNewlines))
+            pairing = try model.pair(text, name: name)
         } catch {
             step = .failed(error.words().text)
             return true
         }
-        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.pairing = pairing
         Settings.shared.deviceName = name
         step = .connecting
         task = Task {
             do {
-                let keys = try model.deviceKeys()
-                let pairing = try await Pairing.start(
-                    link, keys: keys, name: name, model: AppModel.model, progress: progress,
-                    internet: model.internet)
-                guard !Task.isCancelled, attempt == mine else {
-                    await pairing.cancel()
-                    return
-                }
+                try await pairing.compared()
                 step = .compare(pairing)
-                let host: PairedHost
-                do {
-                    host = try await pairing.outcome()
-                } catch {
-                    // Given up here: the Mac was told, and there is nothing to show.
-                    if givenUp == mine { return }
-                    throw error
-                }
-                // Given up here as the Mac confirmed: the cancel's answer settles it.
-                guard givenUp != mine else { return }
+                let host = try await pairing.outcome()
                 // Both sides confirmed, so the Mac has this device now: kept here, or else
                 // unpaired again so the Mac drops it too.
                 if store(host) {
@@ -266,11 +234,10 @@ struct PairView: View {
                 } else {
                     model.unpairStray(host)
                 }
-            } catch let error as ConnectionError {
-                step = .failed(Self.explain(error))
-                startPendingLink()
             } catch {
-                step = .failed(error.words().text)
+                // Given up here: the Mac was told, and there is nothing to show.
+                if givenUp == mine { return }
+                step = .failed(error.words(for: .pair).text)
                 startPendingLink()
             }
         }
@@ -282,25 +249,15 @@ struct PairView: View {
     private func wordsMatched() {
         guard case .compare(let pairing) = step else { return }
         step = .waiting(pairing)
-        // One that can't go out ends the pairing, which its outcome shows.
-        Task { try? await pairing.confirm() }
+        pairing.confirm()
     }
 
-    /// Gives up the pairing shown, if any: the Mac is told. A host its confirmation paired as
-    /// the cancel went out is unpaired again. False if no pairing was shown.
-    @discardableResult
-    private func giveUp() -> Bool {
-        let pairing: Pairing
-        switch step {
-        case .compare(let p), .waiting(let p): pairing = p
-        default: return false
-        }
-        guard givenUp != attempt else { return true }
+    /// Gives up the pairing under way, if any: the Mac is told once it shows the words. A host
+    /// its confirmation paired meanwhile is unpaired again.
+    private func giveUp(givingLinkBack: Bool = false) {
+        guard isBusy, let pairing, givenUp != attempt else { return }
         givenUp = attempt
-        Task { [model] in
-            if let crossed = await pairing.cancel() { model.unpairStray(crossed) }
-        }
-        return true
+        pairing.giveUp(givingLinkBack: givingLinkBack)
     }
 
     /// Adds the Mac both sides confirmed. False if it wasn't: the sheet is closing (the app
@@ -335,23 +292,16 @@ struct PairView: View {
         return offer(link)
     }
 
-    /// Closes the sheet. A pairing shown is given up (its outcome then ends); an attempt still
-    /// connecting is cancelled.
+    /// Closes the sheet. A pairing under way is given up.
     private func close() {
-        if !giveUp() { task?.cancel() }
+        giveUp()
+        task?.cancel()
         leave()
     }
 
     private func leave() {
         leaving = true
         dismiss()
-    }
-
-    private static func explain(_ error: ConnectionError) -> String {
-        if case .network(let why) = error {
-            return String(localized: "Can't reach the Mac: \(ConnectionError.reason(why)). If local network access is off for Denrei, turn it on in Settings.")
-        }
-        return error.words(for: .pair).text
     }
 }
 

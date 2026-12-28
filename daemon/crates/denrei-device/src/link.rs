@@ -630,9 +630,9 @@ impl Link {
             match self.rx.recv().await {
                 None => return,
                 Some(Cmd::Want) => {}
-                Some(Cmd::Unwant { keep: false }) => {
-                    *self.kept.lock().await = None;
-                    self.state("offline", false, json!({}));
+                // Said also when there was nothing to stop: the app waits for it.
+                Some(Cmd::Unwant { keep }) => {
+                    self.stopped(keep).await;
                     continue;
                 }
                 Some(cmd) => {

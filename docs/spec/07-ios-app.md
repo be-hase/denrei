@@ -12,7 +12,7 @@ The Android app follows this page too, but for what [10-android-app](10-android-
 | `DenreiShare` | Share Extension | Send text, URLs and images to a session. It leaves them in its own App Group, and the app takes and sends them |
 | `DenreiWidgets` | Widget Extension | The attention widget ([Widget](#widget)) |
 | `DenreiNotify` | Notification Service Extension | Opens what a Mac's notification says, and writes its text ([Notifications](#notifications)) |
-| `DenreiKit` | Swift package (local) | Protocol, crypto, transport, the relay client, the shared files and models, with the internet path from the `DenreiRtc` xcframework ([README](../../ios/DenreiKit/README.md)). Shared by all targets. Its `DenreiAppCore`, for the app alone, has what the app makes of the Mac's messages (`denrei-app`), from the same xcframework |
+| `DenreiKit` | Swift package (local) | Protocol, crypto, transport, the relay client, the shared files and models, with the internet path from the `DenreiRtc` xcframework ([README](../../ios/DenreiKit/README.md)). Shared by all targets. Its `DenreiAppCore`, for the app alone, has the device core (`denrei-device`) and what the app makes of the Mac's messages (`denrei-app`), from the same xcframework |
 | `DenreiTests` | Unit tests | The app's own logic, and pictures of what the shared scenarios show |
 | `DenreiScreens` | UI tests, in a scheme of their own | Screenshots and accessibility audits of every screen, with made-up data |
 
@@ -29,6 +29,16 @@ What the app shares with its extensions, and with which (`ios/DenreiKit/Sources/
 | The notification keychain group (`DENREI_NOTIFY_GROUP`) | The notification extension | The key that opens notifications, this device's id, whether the app's lock is on, and for each paired Mac its public signing key, its name, the enrollment and which notifications the user wants |
 
 The widgets and the share extension have no keychain group, and the notification extension only its own. None of them can read the app's groups, so neither can read keys, hosts or the outbox; what needs those (the outbox, signing) the app does when it takes a share.
+
+The app pairs with its Macs, finds them and has the channel to each through the device core ([ADR-0035](../adr/0035-the-iphone-app-on-the-device-core.md)). It says which Macs it wants connected, hands over what is to be sent, and is told how each link is, what the Mac says, and whether a command went. A command given up before that is known is taken back, and counts as gone if it was too late for that. The core has of iOS:
+
+| Asked of iOS | How |
+| --- | --- |
+| Signing with the device's identity | The signing key, which stays in the Secure Enclave where there is one |
+| Storing a Mac's details | The files and Keychain items of the paired Macs. What the core can't store, it doesn't go by |
+| Finding Macs on the network | Bonjour browses `_denrei._tcp`, while a Mac is to be found there, and says when the app has no access to the local network; the core compares the names with the discovery tags of the paired Macs |
+| How the network changes | `NWPathMonitor`: the interfaces in use, and whether there is only the cellular network |
+| Requests to the gateway | HTTPS on `URLSession` |
 
 The Xcode project is generated from `ios/project.yml` with XcodeGen, so its configuration stays reviewable in plain text.
 

@@ -101,7 +101,7 @@ Then restart the sessions that run ([08-setup-and-operations](docs/spec/08-setup
 | [docs/spec/](docs/spec/00-overview.md) | Design specification |
 | [docs/adr/](docs/adr/README.md) | Architecture decision records |
 | [docs/model/](docs/model/README.md) | Formal models: the session lifecycle and the record layer (Quint), the cryptographic protocol (ProVerif), and bounded proofs of the parsers (Kani) |
-| [daemon/](daemon/) | Rust workspace: the `denrei` binary (daemon and CLI), the daemon library `denrei-daemon`, the protocol crate `denrei-proto`, `denrei-rtc`, the internet path, `denrei-app`, what both apps make of a Mac's messages, `denrei-device`, the device side for the Android app, and `denrei-ios`, the library the iOS app links |
+| [daemon/](daemon/) | Rust workspace: the `denrei` binary (daemon and CLI), the daemon library `denrei-daemon`, the protocol crate `denrei-proto`, `denrei-rtc`, the internet path, `denrei-app`, what both apps make of a Mac's messages, `denrei-device`, the device side for both apps, and `denrei-ios`, the library the iOS app links |
 | [mac/](mac/README.md) | Denrei for Mac: the menu bar app that bundles and runs the daemon |
 | [ios/](ios/) | iOS app (`Denrei`) with its extensions, the protocol package [`DenreiKit`](ios/DenreiKit/README.md), and the [App Store record](ios/AppStore/README.md) |
 | [android/](android/README.md) | The Android app |

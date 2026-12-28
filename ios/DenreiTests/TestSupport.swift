@@ -6,38 +6,87 @@ import Synchronization
 import Testing
 @testable import Denrei
 
-/// The app's side as unpairing sees it: one paired host, offline.
+/// A stand-in for the device core: keeps what it is told, and stores the Macs it is given.
 @MainActor
-final class FakeHosts: UnpairHosts {
+final class FakeDevice: DeviceCalls {
+    private(set) var told: [(what: String, fields: [String: JSONValue])] = []
+    private let hosts: HostList?
+    private var pairings: Int64 = 0
+
+    init(hosts: HostList? = nil) { self.hosts = hosts }
+
+    /// For `AppModel`.
+    static func open(_ keys: DeviceKeys, _ hosts: HostList, _ events: any DeviceEvents) -> (any DeviceCalls)? {
+        FakeDevice(hosts: hosts)
+    }
+
+    func call(_ what: String, _ fields: CoreFields) -> JSONValue? {
+        guard case .object(let fields) = fields.inJSON else { return nil }
+        told.append((what, fields))
+        switch what {
+        case "add":
+            guard let record = fields["record"], let host = PairedHost(record), hosts?.keep(host) == true else { return nil }
+            return record
+        case "hub_link", "notify": return .bool(true)
+        case "last_link": return .integer(0)
+        case "check_link": return .object(["host": .string("the Mac of the link")])
+        case "pair":
+            pairings += 1
+            return .integer(pairings)
+        default: return nil
+        }
+    }
+
+    /// What it was told of `what`.
+    func told(_ what: String) -> [[String: JSONValue]] { told.filter { $0.what == what }.map(\.fields) }
+}
+
+/// A paired Mac, not connected.
+@MainActor
+final class FakeHosts: DeviceEvents {
     let device = SoftwareDeviceKeys()
     let hostKey = P256.Signing.PrivateKey()
     let hostBox = P256.KeyAgreement.PrivateKey()
-    var hosts: [HostConnection] = []
+    let connection: HostConnection
+    /// Those with a device core, which goes on saying things to them.
+    private static var reached: [FakeHosts] = []
 
     init() {
-        let host = PairedHost(key: hostKey.publicKey, name: "mac", boxKey: hostBox.publicKey,
-                              discoveryKey: DiscoveryKey(key: Data(repeating: 1, count: 32), epoch: 1), enrollment: 1_765_600_000_000)
-        hosts = [HostConnection(host: host, keys: device.deviceKeys)]
+        connection = HostConnection(host: PairedHost(
+            key: hostKey.publicKey, name: "mac", boxKey: hostBox.publicKey,
+            discoveryKey: DiscoveryKey(key: Data(repeating: 1, count: 32), epoch: 1), enrollment: 1_765_600_000_000))
     }
 
-    var connection: HostConnection { hosts[0] }
-    func host(_ id: String) -> HostConnection? { hosts.first { $0.id == id } }
-    func deviceKeys() throws -> DeviceKeys { device.deviceKeys }
-
-    /// The Mac's grant for this device on the relay, lasting `lasting` seconds.
-    func grant(lasting: UInt64 = 86_400) throws -> Signed {
-        try Self.grant(host: hostKey, sender: device.signing.publicKey, expires: unixNow() + lasting)
+    /// The connection is the device core's from here on, which finds the Mac at `daemon`.
+    func reach(_ daemon: LoopbackDaemon) {
+        var host = connection.host
+        // Nothing to look for: its last address is tried at once.
+        host.discoveryKey = nil
+        host.lastAddress = daemon.address
+        reach(host)
     }
 
-    nonisolated static func grant(
-        host: P256.Signing.PrivateKey, sender: P256.Signing.PublicKey, purpose: GrantPurpose = .peer, expires: UInt64
-    ) throws -> Signed {
-        try Signed.seal(
-            .object([
-                ("v", .uint(1)), ("host", .string(Base64URL.encode(host.publicKey.sec1))),
-                ("sender", .string(Base64URL.encode(sender.sec1))), ("purpose", .string(purpose.rawValue)),
-                ("expires", .uint(expires)),
-            ]), signer: host, context: RelayContext.grant)
+    /// The connection is the device core's from here on, with its Mac as `host`.
+    func reach(_ host: PairedHost) {
+        let store = HostStore(
+            url: URL.temporaryDirectory.appending(path: "hosts-\(UUID().uuidString)").appending(path: "hosts.json"),
+            secrets: MemorySecrets())
+        #expect(store.save([host]))
+        connection.stored(host)
+        connection.device = Device(keys: device.deviceKeys, hosts: HostList(store), gateway: nil, events: self)
+        #expect(connection.device != nil)
+        Self.reached.append(self)
+    }
+
+    func stored(_ host: String) {}
+
+    func heard(link: Int64, host: String, kind: String, json: Data) { connection.heard(link: link, kind, json) }
+}
+
+extension HostConnection {
+    /// The core says how the link is.
+    func link(_ state: String, _ fields: String = "") {
+        heard(link: 1, "state", Data(#"{"state":"\#(state)","kept":false\#(fields.isEmpty ? "" : ",")\#(fields)}"#.utf8))
     }
 }
 
@@ -156,7 +205,7 @@ nonisolated final class LoopbackDaemon: Sendable {
 
     deinit { listener.cancel() }
 
-    var endpoint: NWEndpoint { .hostPort(host: "127.0.0.1", port: port) }
+    var address: String { "127.0.0.1:\(port.rawValue)" }
 
     private static func serve(
         _ accepted: Accepted, hostKey: P256.Signing.PrivateKey, device: P256.Signing.PublicKey, welcome: Data,

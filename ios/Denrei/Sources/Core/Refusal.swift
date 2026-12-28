@@ -58,11 +58,12 @@ extension Error {
     /// What the user is told: the app puts it in words when it shows it. An error the core has no
     /// words for says it itself.
     func words(for asked: Asked = .other) -> Said {
-        guard let failed = inCore(for: asked) else { return .plain(userText) }
+        if let failed = self as? ConnectionFailed { return failed.words(for: asked) }
+        guard let failed = inCore else { return .plain(userText) }
         return SessionCore.ask(CoreCall("refusal", ["failed": failed, "asked": asked])) ?? .plain(String(describing: self))
     }
 
-    private func inCore(for asked: Asked) -> (any CoreJSON)? {
+    private var inCore: (any CoreJSON)? {
         switch self as any Error {
         case let refused as HostConnection.CommandFailed:
             CoreCall("command", with: Self.answer(refused.code, refused.message))
@@ -70,31 +71,12 @@ extension Error {
             CoreCall("transfer", with: Self.answer(code, message))
         case AttachmentTransfer.Failure.badAnswer: "bad_answer"
         case AttachmentTransfer.Failure.checksum: "not_intact"
-        case let error as ConnectionError: error.inCore(for: asked).map { CoreCall("connection", with: $0) }
         default: nil
         }
     }
 
     private static func answer(_ code: String?, _ message: MacText?) -> CoreFields {
         ["code": code, "message": message?.english, "detail": message?.detail]
-    }
-}
-
-extension ConnectionError {
-    /// As the core knows it, where it has other words for `asked` than DenreiKit has for it anywhere.
-    fileprivate func inCore(for asked: Asked) -> CoreFields? {
-        switch (asked, self) {
-        case (.upload, _), (.image, _), (.file, _): ["code": "closed"]
-        case (.connect, .notFound), (.pair, .notFound): ["code": "not_found"]
-        case (.connect, .noAnswer), (.pair, .noAnswer): ["code": "no_answer"]
-        case (.connect, .noDirectPath), (.pair, .noDirectPath): ["code": "no_direct_path"]
-        case (.connect, .channel(.aborted(let why))), (.pair, .channel(.aborted(let why))): ["code": "aborted", "why": why]
-        case (.connect, .relay(.offline)): ["code": "relay_offline"]
-        case (.connect, .relay(.rateLimited)): ["code": "relay_limited"]
-        case (.connect, .outdated(.app)): ["code": "outdated", "side": "app"]
-        case (.connect, .outdated(.mac)): ["code": "outdated", "side": "mac"]
-        default: nil
-        }
     }
 }
 

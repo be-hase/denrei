@@ -59,8 +59,8 @@ struct NotificationsTests {
                 store: { shelf.keys = $0 }, patience: patience)
             model = AppModel(
                 store: store, outbox: Outbox(url: directory.appending(path: "outbox.json")),
-                unpairings: Unpairings(secrets: NoSecrets()), relay: nil, notifications: notifications,
-                identity: { device.deviceKeys })
+                unpairings: Unpairings(secrets: NoSecrets()), notifications: notifications,
+                identity: { device.deviceKeys }, open: FakeDevice.open)
         }
 
         deinit { try? FileManager.default.removeItem(at: directory) }
@@ -72,8 +72,12 @@ struct NotificationsTests {
             var paired = PairedHost(
                 key: key.publicKey, name: name, boxKey: P256.KeyAgreement.PrivateKey().publicKey, discoveryKey: nil, enrollment: enrollment)
             paired.notifyOn = on
+            // One paired again keeps what the user chose, as the device core stores it.
+            if let before = model.host(paired.id.text) { paired.notifyOn = before.host.notifyOn }
             try model.add(paired)
             let host = try #require(model.host(KeyID(publicKey: key.publicKey).text))
+            // What the Mac says comes from `demo`.
+            host.device = nil
             host.demoChannel = { [weak self, weak host] data in
                 guard let self, let host, let command = try? JSONDecoder().decode([String: JSONValue].self, from: data) else { return }
                 guard command["op"] == .string("notify.set") else { return }
@@ -89,6 +93,8 @@ struct NotificationsTests {
                 Data(#"{"t":"welcome","host":{"name":"\#(host.hostName)","enrollment":\#(host.host.enrollment ?? 0),\#(more)},"clock":1,"gaps":{},"sessions":[]}"#.utf8),
                 Data(#"{"t":"caught_up"}"#.utf8),
             ])
+            // The device core stored what the Mac says of itself.
+            model.notifications.changed()
         }
 
         /// Runs what waits.
@@ -110,7 +116,7 @@ struct NotificationsTests {
         }
     }
 
-    struct NoSecrets: SecretStore {
+    nonisolated struct NoSecrets: SecretStore {
         func read(_ account: String) throws -> Data? { nil }
         func write(_ account: String, _ data: Data) throws {}
         func delete(_ account: String) -> Bool { true }

@@ -167,7 +167,7 @@ class AppModel(
     override fun event(link: Long, host: String, kind: String, json: String) {
         if (host.isEmpty()) {
             val o = parseObject(json) ?: return
-            if (pairing?.event(kind, o) == true || kind != "pair.done") return
+            if (pairing?.event(kind, o) == true) return
             // The Mac confirmed as this device gave it up.
             o.obj("host")?.takeIf { host(it.str("id")) == null }?.let(::unpairStray)
             return

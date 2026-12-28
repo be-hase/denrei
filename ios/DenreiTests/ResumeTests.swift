@@ -108,10 +108,7 @@ struct ResumeTests {
                     return nil
                 }
             })
-        let endpoint = daemon.endpoint
-        hosts.connection.connect = { host, keys, hello, _ throws(ConnectionError) in
-            try await ChannelSession.connect(to: host, keys: keys, hello: hello, at: endpoint)
-        }
+        hosts.reach(daemon)
         let host = hosts.connection
         // What an earlier connection said doesn't count.
         host.resumeAgents = [.claude, .codex]

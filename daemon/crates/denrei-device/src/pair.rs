@@ -273,6 +273,14 @@ struct Won {
     name: String,
 }
 
+/// What became of a pairing whose words were shown.
+enum Decided {
+    Paired(Box<PairedHost>),
+    Failed(Fail),
+    /// Given up here, with the Mac if it had paired by then.
+    GivenUp(Option<Box<PairedHost>>),
+}
+
 /// The pairing under way, for the app's answers.
 pub(crate) struct Handle {
     answers: mpsc::UnboundedSender<bool>,
@@ -410,9 +418,14 @@ impl Pairing {
         };
         self.event("pair.words", json!({"words": won.words, "name": won.name}));
         match self.decide(&link, won.asked, &mut answers).await {
-            Some(Ok(host)) => self.event("pair.done", json!({"host": host})),
-            Some(Err(why)) => self.failed(&link, &why, true),
-            None => {}
+            Decided::Paired(host) => self.event("pair.done", json!({"host": host})),
+            Decided::Failed(why) => self.failed(&link, &why, true),
+            Decided::GivenUp(crossed) => {
+                self.event("pair.given_up", json!({"spent": true, "host": crossed}));
+                if let Some(host) = crossed {
+                    self.unpairing.tell(*host, None);
+                }
+            }
         }
     }
 
@@ -587,13 +600,13 @@ impl Pairing {
         }
     }
 
-    /// The user's answer and the Mac's. `None`: given up here.
+    /// The user's answer and the Mac's.
     async fn decide(
         &self,
         link: &Link,
         mut asked: Asked,
         answers: &mut mpsc::UnboundedReceiver<bool>,
-    ) -> Option<Result<PairedHost, Fail>> {
+    ) -> Decided {
         let deadline = Instant::now() + ANSWER_WITHIN;
         let mut confirmed = false;
         loop {
@@ -604,14 +617,16 @@ impl Pairing {
                         if !std::mem::replace(&mut confirmed, true)
                             && let Err(e) = asked.live().say(br#"{"t":"pair.confirm","ok":true}"#.to_vec())
                         {
-                            return Some(Err(e));
+                            return Decided::Failed(e);
                         }
                         continue;
                     }
-                    if confirmed {
-                        self.crossing(link, asked).await;
-                    }
-                    return None;
+                    let crossed = if confirmed {
+                        self.crossing(link, asked).await
+                    } else {
+                        None
+                    };
+                    return Decided::GivenUp(crossed.map(Box::new));
                 }
                 m = asked.live().message(deadline, "the Mac's answer") => {
                     let r = m.and_then(|m| self.paired(link, &asked, &m));
@@ -619,30 +634,30 @@ impl Pairing {
                     if confirmed || r.is_err() {
                         asked.over();
                     }
-                    return Some(match r {
-                        Ok(_) if !confirmed => Err(Fail::unexpected(
+                    return match r {
+                        Ok(_) if !confirmed => Decided::Failed(Fail::unexpected(
                             "the Mac paired before the words were confirmed on this device",
                         )),
-                        r => r,
-                    });
+                        Ok(host) => Decided::Paired(Box::new(host)),
+                        Err(why) => Decided::Failed(why),
+                    };
                 }
             }
         }
     }
 
-    /// Cancels after Words match. The Mac may have paired meanwhile: it is then unpaired again.
-    async fn crossing(&self, link: &Link, mut asked: Asked) {
+    /// Cancels after Words match. The Mac, if it paired meanwhile: it is to be unpaired again.
+    async fn crossing(&self, link: &Link, mut asked: Asked) -> Option<PairedHost> {
         let cancel = br#"{"t":"pair.confirm","ok":false}"#.to_vec();
-        if asked.live().say(cancel).is_err() {
-            return asked.over();
-        }
-        let end = Instant::now() + CROSSING;
-        if let Ok(m) = asked.live().message(end, "the Mac's answer").await
-            && let Ok(host) = self.paired(link, &asked, &m)
-        {
-            self.unpairing.tell(host, None);
+        let mut crossed = None;
+        if asked.live().say(cancel).is_ok() {
+            let end = Instant::now() + CROSSING;
+            if let Ok(m) = asked.live().message(end, "the Mac's answer").await {
+                crossed = self.paired(link, &asked, &m).ok();
+            }
         }
         asked.over();
+        crossed
     }
 
     fn paired(&self, link: &Link, asked: &Asked, message: &str) -> Result<PairedHost, Fail> {
@@ -685,7 +700,7 @@ impl Pairing {
             hub_link_off: false,
             notify: None,
             hub_notify: false,
-            notify_on: Vec::new(),
+            notify_on: None,
             notify_told: Vec::new(),
         };
         paired.learn_grant(host.grant.as_ref(), &self.core.keys.signer.public());

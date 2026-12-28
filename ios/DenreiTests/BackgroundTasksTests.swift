@@ -11,8 +11,7 @@ struct BackgroundTasksTests {
     private func host(_ session: String, answer: @escaping (Command.Op) -> String) throws -> (HostConnection, SessionModel) {
         let host = HostConnection(
             host: PairedHost(key: P256.Signing.PrivateKey().publicKey, name: "Mac", boxKey: P256.KeyAgreement.PrivateKey().publicKey,
-                             discoveryKey: nil),
-            keys: DeviceKeys(signer: P256.Signing.PrivateKey(), box: P256.KeyAgreement.PrivateKey()))
+                             discoveryKey: nil))
         host.demo([Data(#"{"t":"welcome","host":{"name":"Mac"},"clock":1,"sessions":[\#(session)]}"#.utf8)], path: .local)
         host.demoAnswer = { op in try? JSONDecoder().decode(CommandResult.self, from: Data(answer(op).utf8)) }
         return (host, try #require(host.sessions["claude:a"]))

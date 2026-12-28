@@ -79,7 +79,7 @@ struct SettingsView: View {
                 Section {
                     LabeledContent("Version",
                                    value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
-                    LabeledContent("Internet", value: model.internet == nil
+                    LabeledContent("Internet", value: AppModel.gateway == nil
                         ? String(localized: "Off in this build") : String(localized: "Through the gateway"))
                     NavigationLink("Acknowledgements") { AcknowledgementsView() }
                     NavigationLink("Debug log") { DebugLogView() }

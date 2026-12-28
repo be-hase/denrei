@@ -85,23 +85,22 @@ enum Demo: String {
     @MainActor
     static func fill(_ model: AppModel) {
         guard let demo = current else { return }
-        let keys = DeviceKeys(signer: P256.Signing.PrivateKey(), box: P256.KeyAgreement.PrivateKey())
         switch demo {
         case .empty: return
-        case .connections: return connections(model, keys)
+        case .connections: return connections(model)
         default: break
         }
-        let studio = host("Studio Mac", keys)
+        let studio = host("Studio Mac")
         studio.demo(studioMessages(shop: demo.shopAtMac, docs: demo != .sections), path: .local)
         studio.demoAnswer = answer
-        let mini = host("Mac mini", keys)
+        let mini = host("Mac mini")
         mini.demo([welcome("Mac mini", [])], path: .internet("host/srflx"))
-        let office = host("Office Mac", keys)
-        office.demo(failed: ConnectionError.noAnswer)
+        let office = host("Office Mac")
+        office.demo(failed: ConnectionFailed("no_answer"))
         model.demo([studio, mini, office])
         switch demo {
         case .oldMac:
-            let old = host("Old Mac", keys)
+            let old = host("Old Mac")
             old.demo(oldMessages(), path: .local)
             old.demoAnswer = oldAnswer
             model.demo([studio, mini, office, old])
@@ -319,36 +318,36 @@ enum Demo: String {
     /// only, its hub link off) away; Old iMac to update; and an old MacBook being told of its
     /// unpairing.
     @MainActor
-    private static func connections(_ model: AppModel, _ keys: DeviceKeys) {
+    private static func connections(_ model: AppModel) {
         let few = [
             summary("claude:a", "claude", "my-app", label: say("Login screen", "ログイン画面")),
             summary("codex:b", "codex", "notes"),
         ]
-        let studio = host("Studio Mac", keys)
+        let studio = host("Studio Mac")
         studio.demo([welcome("Studio Mac", few, ["hub": true, "addrs": ["192.168.1.10:7300"]])], path: .local)
-        let mini = host("Mac mini", keys)
+        let mini = host("Mac mini")
         mini.demo([welcome("Mac mini", [])], path: .internet("host/srflx"))
-        let lab = host("Lab Mac", keys)
+        let lab = host("Lab Mac")
         lab.demo([welcome("Lab Mac", few, ["internet": false, "addrs": ["192.168.1.30:7300"]])])
         lab.demo(throughHub: "Studio Mac")
-        let air = host("MacBook Air", keys)
+        let air = host("MacBook Air")
         air.demo([welcome("MacBook Air", few)])
         air.demo(connecting: .noAnswerYet, for: 24)
-        let imac = host("iMac", keys)
+        let imac = host("iMac")
         imac.demo([welcome("iMac", few)])
         imac.demo(connecting: nil, for: 3)
-        let office = host("Office Mac", keys)
+        let office = host("Office Mac")
         office.demo([welcome("Office Mac", few)])
-        office.demo(failed: ConnectionError.noAnswer)
-        let pro = host("Mac Pro", keys)
+        office.demo(failed: ConnectionFailed("no_answer"))
+        let pro = host("Mac Pro")
         pro.demo([welcome("Mac Pro", few)])
         pro.demoOffline()
-        let home = host("Home Mac", keys)
+        let home = host("Home Mac")
         home.demo([welcome("Home Mac", few, ["internet": false, "addrs": ["10.0.0.5:7300"]])])
         home.demoOffline()
-        let old = host("Old iMac", keys)
+        let old = host("Old iMac")
         old.demo([welcome("Old iMac", [])])
-        old.demo(outdated: .mac(name: "Old iMac"))
+        old.demo(outdated: .mac)
         let hosts = [studio, mini, lab, air, imac, office, pro, home, old]
         model.demo(hosts)
         model.demo(
@@ -359,11 +358,10 @@ enum Demo: String {
     // MARK: The Macs
 
     @MainActor
-    private static func host(_ name: String, _ keys: DeviceKeys) -> HostConnection {
+    private static func host(_ name: String) -> HostConnection {
         HostConnection(
             host: PairedHost(key: P256.Signing.PrivateKey().publicKey, name: name,
-                             boxKey: P256.KeyAgreement.PrivateKey().publicKey, discoveryKey: nil),
-            keys: keys)
+                             boxKey: P256.KeyAgreement.PrivateKey().publicKey, discoveryKey: nil))
     }
 
     private static func json(_ object: [String: Any]) -> Data {

@@ -8,7 +8,7 @@ Remote control for Claude Code and Codex from an iPhone or an Android phone: the
 
 | Path | What | Language |
 | --- | --- | --- |
-| `daemon/` | Cargo workspace: `denrei` (binary: daemon, CLI), `denrei-daemon`, `denrei-proto` (wire protocol), `denrei-rtc` (internet path), `denrei-device` (the device side, for the Android app), `denrei-app` (what an app makes of the Mac's messages; both apps are on it), `denrei-ios` (`denrei-rtc` and `denrei-app` as the one library the iOS app links). `vendor/` holds changed copies of str0m crates | Rust |
+| `daemon/` | Cargo workspace: `denrei` (binary: daemon, CLI), `denrei-daemon`, `denrei-proto` (wire protocol), `denrei-rtc` (internet path), `denrei-device` (the device side, for both apps), `denrei-app` (what an app makes of the Mac's messages; both apps are on it), `denrei-ios` (`denrei-device`, `denrei-rtc` and `denrei-app` as the one library the iOS app links). `vendor/` holds changed copies of str0m crates | Rust |
 | `.claude-plugin/`, `.agents/plugins/` | Marketplaces with no plugin in them, for Macs that still have them configured. Keep both ([ADR-0025](docs/adr/0025-no-agent-plugins.md)) | JSON |
 | `mac/` | Denrei for Mac, the menu bar app that bundles and runs the daemon; `DenreiControl/` is its control socket package | Swift |
 | `ios/` | The iOS app and its extensions; `DenreiKit/` is the protocol package shared with them | Swift |
@@ -36,7 +36,7 @@ cargo build --manifest-path daemon/Cargo.toml --release               # the bina
 # Gateway
 (cd gateway && npm ci && npm run typecheck && npm test)
 
-# Swift: build the Rust library first, and again after denrei-rtc, denrei-app or denrei-ios changes
+# Swift: build the Rust library first, and again after denrei-device, denrei-rtc, denrei-app or denrei-ios changes
 scripts/build-rtc-xcframework.sh
 (cd ios/DenreiKit && swift test)
 (cd mac/DenreiControl && swift test)
@@ -57,7 +57,7 @@ scripts/build-rtc-xcframework.sh
 
 - **The spec describes the code.** A change in behavior changes `docs/spec/` (and the READMEs it touches) in the same commit. A decision that closes off alternatives gets an ADR. Open questions go in `docs/open-questions.md`.
 - **The spec and READMEs describe the current design** in the present tense, as if it had always been this way: no history, no "previously", no "now", no comparison with other projects or earlier versions. Git keeps the history. ADRs and `docs/open-questions.md` are the exception: they carry dates, and say what amends or supersedes what (their headers say how).
-- **The protocol has two ends and a gateway.** A change to the wire format changes `denrei-proto` and DenreiKit together (and `denrei-device`, the Android app's device side, and `denrei-app`, which reads for both apps what the Mac says of sessions and launches), and the gateway too when it touches relay requests or grants. `protocol/vectors/denrei-1.json` is what they test against; `DENREI_UPDATE_VECTORS=1 cargo test -p denrei-proto --test vectors` (in `daemon/`) rewrites it after a deliberate change. The apps update apart, so follow the revision rules (`rev`, `min_rev`) in [05-protocol](docs/spec/05-protocol.md#versions-and-compatibility). Changes to the session lifecycle, the record layer or the handshake are checked against the models in `docs/model/`; keep the models in step with the spec.
+- **The protocol has two ends and a gateway.** A change to the wire format changes `denrei-proto` and DenreiKit together (and `denrei-device`, the apps' device side, and `denrei-app`, which reads for both apps what the Mac says of sessions and launches), and the gateway too when it touches relay requests or grants. `protocol/vectors/denrei-1.json` is what they test against; `DENREI_UPDATE_VECTORS=1 cargo test -p denrei-proto --test vectors` (in `daemon/`) rewrites it after a deliberate change. The apps update apart, so follow the revision rules (`rev`, `min_rev`) in [05-protocol](docs/spec/05-protocol.md#versions-and-compatibility). Changes to the session lifecycle, the record layer or the handshake are checked against the models in `docs/model/`; keep the models in step with the spec.
 - **`denrei hook` does nothing, and stays.** A plugin may still be installed on any Mac, and a hook that exits with 2 or prints something blocks the agent: whatever its arguments and input, it exits 0 with no output but for Denrei's `on` command ([02-agent-adapters](docs/spec/02-agent-adapters.md#the-agent-plugins)).
 - **Test switches stay out of releases.** The Cargo features `dev-client` and `e2e-unsignaled-classes` are for development only; `scripts/check-release-build.sh` refuses a binary with either. Don't make release code depend on them.
 - **Two languages.** The apps are in English (the source) and Japanese. New strings go in the `.xcstrings` catalogs with a Japanese translation that uses the words in [ios/GLOSSARY.md](ios/GLOSSARY.md); `ios/scripts/sync-strings.sh` (its header says how to run it; `--check` changes nothing) and DenreiKit's `LocalizationTests` check them. The Android app takes its texts from the iOS catalogs, and its own from `android/strings/Android.xcstrings`; its unit tests check them. The website has English and Japanese pages too (`site/`, `site/ja/`).

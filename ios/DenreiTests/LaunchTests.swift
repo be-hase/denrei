@@ -7,10 +7,7 @@ import Testing
 @MainActor
 struct LaunchTests {
     func connected(_ hosts: FakeHosts, _ daemon: LoopbackDaemon) {
-        let endpoint = daemon.endpoint
-        hosts.connection.connect = { host, keys, hello, _ throws(ConnectionError) in
-            try await ChannelSession.connect(to: host, keys: keys, hello: hello, at: endpoint)
-        }
+        hosts.reach(daemon)
     }
 
     nonisolated static func launchEvent(seq: Int, _ fields: String) -> Data {
@@ -200,7 +197,7 @@ struct LaunchTests {
         // No channel: never handed off, so never sent.
         await host.stop()?.value
         var handedOffline = false
-        await #expect(throws: ConnectionError.notConnected) {
+        await #expect(throws: ConnectionFailed.notConnected) {
             try await host.launch(again, commandID: "offline", handedOff: { handedOffline = true })
         }
         #expect(!handedOffline)

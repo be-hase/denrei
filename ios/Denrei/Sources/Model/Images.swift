@@ -316,7 +316,7 @@ final class ImageDraft {
                 chip.uploaded(attachment)
                 use(attachment.id)
             } catch {
-                chip.interrupted = error is ConnectionError
+                chip.interrupted = error is ConnectionFailed
                 chip.set(.failed(error.words(for: .upload)))
                 throw error
             }
@@ -357,7 +357,7 @@ extension HostConnection {
     /// own copy.
     func upload(_ image: PreparedImage, progress: @escaping @Sendable (Int) -> Void) async throws -> Attachment {
         let send: AttachmentTransfer.Send = { [weak self] op in
-            guard let self else { throw ConnectionError.closed }
+            guard let self else { throw ConnectionFailed.closed }
             return try await self.result(of: op)
         }
         let epoch = await ImageCache.shared.epoch(host.id)
@@ -377,7 +377,7 @@ extension HostConnection {
         if let data = await ImageCache.shared.data(for: id, host: host.id) { return data }
         let epoch = await ImageCache.shared.epoch(host.id)
         let send: AttachmentTransfer.Send = { [weak self] op in
-            guard let self else { throw ConnectionError.closed }
+            guard let self else { throw ConnectionFailed.closed }
             return try await self.result(of: op)
         }
         let got = try await AttachmentTransfer.download(id, send: send)
@@ -388,7 +388,7 @@ extension HostConnection {
     /// A file that a reply names, from the Mac as it is now; with `asset`, one its page needs.
     func file(_ path: String, of reply: ReplyFiles, asset: String? = nil) async throws -> (data: Data, mime: String) {
         try await FileTransfer.download(session: reply.session, seq: reply.seq, path: path, asset: asset) { [weak self] op in
-            guard let self else { throw ConnectionError.closed }
+            guard let self else { throw ConnectionFailed.closed }
             return try await self.result(of: op)
         }
     }

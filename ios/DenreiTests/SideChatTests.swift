@@ -156,7 +156,7 @@ struct SideChatTests {
         side.apply(update("s1", "c1", "asking", #","question":"One?""#), live: true)
         side.apply(update("s1", "c1", "answered", #","answer":"1""#), live: true)
         // Not connected: nothing is sent.
-        await #expect(throws: ConnectionError.self) { try await host.clearSideChat(of: session) }
+        await #expect(throws: ConnectionFailed.self) { try await host.clearSideChat(of: session) }
         #expect(side.exchanges.map(\.question) == ["One?"] && side.clearing == nil)
         // The next question still goes on in it.
         #expect(side.clear() == "s1")

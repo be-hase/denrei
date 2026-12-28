@@ -48,9 +48,10 @@ pub struct PairedHost {
     /// The Mac, a hub, passes on the notifications of other Macs.
     #[serde(default)]
     pub hub_notify: bool,
-    /// The notifications the user wants of this Mac, by the app's names for them.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub notify_on: Vec<String>,
+    /// The notifications the user wants of this Mac, by the app's names for them; `None` until
+    /// they chose, which the app takes for all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify_on: Option<Vec<String>>,
     /// Those the Mac was last told of, in this enrollment: it goes by these until told anew.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notify_told: Vec<String>,
@@ -277,7 +278,7 @@ mod tests {
             hub_link_off: false,
             notify: None,
             hub_notify: false,
-            notify_on: Vec::new(),
+            notify_on: None,
             notify_told: Vec::new(),
         }
     }
@@ -318,7 +319,7 @@ mod tests {
         let device = *p256::ecdsa::SigningKey::random(&mut rand_core::OsRng).verifying_key();
         let mut h = host("t", &[]);
         h.enrollment = Some(1);
-        h.notify_on = vec!["done".into()];
+        h.notify_on = Some(vec!["done".into()]);
         h.notify_told = vec!["done".into()];
         let said = |json: &str| serde_json::from_str::<Details>(json).unwrap();
         assert!(h.learn(&said(r#"{"enrollment":1,"notify":true}"#), &device));
@@ -330,7 +331,7 @@ mod tests {
         assert!(h.notify_told.is_empty());
         h.notify_told = vec!["done".into()];
         let again = h.paired_again(host("t", &[]));
-        assert_eq!(again.notify_on, ["done"]);
+        assert_eq!(again.notify_on, Some(vec!["done".into()]));
         assert!(again.notify_told.is_empty());
     }
 
@@ -340,5 +341,17 @@ mod tests {
         let h: PairedHost =
             serde_json::from_str(r#"{"id":"t","key":"","name":"t","box_key":""}"#).unwrap();
         assert_eq!(h, host("t", &[]));
+    }
+
+    #[test]
+    fn all_notifications_turned_off_is_not_the_same_as_nothing_chosen() {
+        let mut h = host("t", &[]);
+        let stored = |h: &PairedHost| {
+            let json = serde_json::to_string(h).unwrap();
+            serde_json::from_str::<PairedHost>(&json).unwrap().notify_on
+        };
+        assert_eq!(stored(&h), None);
+        h.notify_on = Some(Vec::new());
+        assert_eq!(stored(&h), Some(Vec::new()));
     }
 }

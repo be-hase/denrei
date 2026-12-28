@@ -6,7 +6,7 @@ import UIKit
 /// The app's state: this device's keys and the paired hosts with their connections.
 @MainActor
 @Observable
-final class AppModel: UnpairHosts {
+final class AppModel: DeviceEvents {
     private(set) var hosts: [HostConnection] = []
     /// A pairing link opened from outside the app (a URL or a pasted link).
     var pendingLink: String?
@@ -15,8 +15,6 @@ final class AppModel: UnpairHosts {
     /// A session to show, from the attention widget or a notification: its host's sessions open it once it is
     /// listed.
     var openSession: OpenTarget?
-    /// The internet path, when the build has a gateway: offers go out through its relay.
-    let internet: InternetPath?
     /// What was shared to a session, waiting for a channel to its Mac.
     let outbox: Outbox
     /// Instructions shared from other apps that won't be sent, until discarded.
@@ -29,23 +27,28 @@ final class AppModel: UnpairHosts {
     private(set) var unpairing: [PendingUnpairing] = []
     /// What is kept to tell those Macs.
     let unpairings: Unpairings
-    /// Tells those Macs, through the relay and on the local network.
-    let unpairDelivery: UnpairDelivery
     /// What the user wants to be notified of.
     let notifications: Notifications
 
     private var keys: DeviceKeys?
     private var active = false
     private let store: HostStore
+    /// The paired Macs as stored, and the device core, once the keys could be read.
+    private var list: HostList?
+    private var device: (any DeviceCalls)?
+    /// Opens the device core: in tests, a stand-in for it.
+    typealias Open = @MainActor (DeviceKeys, HostList, any DeviceEvents) -> (any DeviceCalls)?
+    private let open: Open
+    /// Looks for the Macs on the local network, while the app is active and one is to be found.
+    private var discovery: Discovery?
+    /// The pairings the core still has something to say of.
+    private var pairings: [Int64: PairingAttempt] = [:]
+    /// The Macs the core tells that this device unpaired itself.
+    private var telling: Set<String> = []
     private let identity: @MainActor () throws -> DeviceKeys
     /// Watches the network while the app is active.
     private var monitor: NWPathMonitor?
     private var network: (satisfied: Bool, interfaces: [String])?
-    /// Every interface of the network is cellular, so no Mac can be on it: the connections
-    /// don't wait for the local path before the internet path. It holds the latest report, of
-    /// this activation or the one before, so the first try after coming back uses the last
-    /// one seen; a stale value only starts the internet path early or late, never alone.
-    private var noLocalNetwork = false
     /// The Mac whose screens are open: its sessions, or one of them, a launch. The app
     /// connects to a Mac only while it is wanted (`wanted(_:)`), not to every paired one.
     var shownHost: String? {
@@ -66,48 +69,27 @@ final class AppModel: UnpairHosts {
 
     init(
         store: HostStore = .standard, outbox: Outbox = Outbox(url: SharedPaths.outbox),
-        unpairings: Unpairings = Unpairings(), relay: RelayClient? = AppModel.relay,
-        notifications: Notifications = Notifications(),
-        identity: @escaping @MainActor () throws -> DeviceKeys = DeviceIdentity.load
+        unpairings: Unpairings = Unpairings(), notifications: Notifications = Notifications(),
+        identity: @escaping @MainActor () throws -> DeviceKeys = DeviceIdentity.load,
+        open: @escaping Open = { Device(keys: $0, hosts: $1, gateway: AppModel.gateway, events: $2) }
     ) {
         self.store = store
         self.outbox = outbox
         self.unpairings = unpairings
         self.identity = identity
+        self.open = open
         self.notifications = notifications
-        var send: InternetPath.Send?
-        if let relay {
-            send = { message, grant, signer throws(RelayError) in
-                try await relay.send(message, grant: grant, signer: signer)
-            }
-        }
-        internet = send.map { InternetPath(send: $0) }
-        unpairDelivery = UnpairDelivery(unpairings: unpairings, relay: send)
         loadKeys()
-        if let keys {
-            hosts = store.load().map { connection(for: $0, keys: keys) }
-            // A Mac both listed and to be told of its removal: the app ended as it was
-            // forgotten, before the list was saved. It stays, as the list says.
-            for host in hosts where unpairings.record(for: host.id) != nil { unpairings.remove(host.id) }
-        } else {
-            store.excludeFromBackup()
-        }
-        unpairDelivery.model = self
+        if keys == nil { store.excludeFromBackup() }
         notifications.model = self
         unpairings.changed = { [weak self] in self?.unpairingsChanged() }
     }
 
-    /// The relay of the build's gateway (`DenreiGatewayURL`); `nil` without one: then the app
-    /// reaches its Macs on the local network only.
-    static var relay: RelayClient? {
+    /// The build's gateway (`DenreiGatewayURL`); `nil` without one: then the app reaches its Macs
+    /// on the local network only.
+    static var gateway: String? {
         let url = Bundle.main.object(forInfoDictionaryKey: "DenreiGatewayURL") as? String ?? ""
-        guard !url.isEmpty else { return nil }
-        do throws(RelayError) {
-            return try RelayClient(base: url)
-        } catch {
-            Log.shared.add("the gateway's URL isn't valid: \(error.description)")
-            return nil
-        }
+        return url.isEmpty ? nil : url
     }
 
     #if DEBUG
@@ -122,17 +104,27 @@ final class AppModel: UnpairHosts {
     }
     #endif
 
+    /// Loads the keys, and with them the paired Macs and the device core.
     private func loadKeys() {
-        do {
-            keys = try identity()
-        } catch {
+        let keys: DeviceKeys
+        do { keys = try identity() } catch {
             Log.shared.add("cannot load the device keys: \(error)")
+            return
         }
+        self.keys = keys
+        let list = HostList(store)
+        self.list = list
+        device = open(keys, list, self)
+        hosts = list.all.map { connection(for: $0) }
+        // A Mac both listed and to be told of its removal: the app ended as it was
+        // forgotten, before the list was saved. It stays, as the list says.
+        for host in hosts where unpairings.record(for: host.id) != nil { unpairings.remove(host.id) }
+        tellUnpaired()
     }
 
     func deviceKeys() throws -> DeviceKeys {
         if keys == nil { loadKeys() }
-        guard let keys else { throw ConnectionError.unexpected(ConnectionError.Reason.noKeys) }
+        guard let keys else { throw ConnectionFailed.noKeys }
         return keys
     }
 
@@ -149,16 +141,6 @@ final class AppModel: UnpairHosts {
         return HubLink.hub(for: target, among: hosts.map(\.host))
     }
 
-    /// What the device knows of each Mac that could link `target` to a hub, for the log.
-    private func noHubBecause(for target: PairedHost) -> String {
-        if target.hubLinkOff { return "the link is off" }
-        let mine = HubLink.addresses(of: target)
-        let others = hosts.map(\.host).filter { $0.id != target.id }.map { h in
-            "\(h.id.text.prefix(6)) hub \(h.hub) local-only \(h.localOnly) [\(HubLink.addresses(of: h).joined(separator: " "))]"
-        }
-        return "this Mac [\(mine.joined(separator: " "))]; " + others.joined(separator: "; ")
-    }
-
     // MARK: Foreground and background
 
     func becameActive() {
@@ -168,8 +150,10 @@ final class AppModel: UnpairHosts {
         takeShares()
         for h in hosts where wanted(h) { h.start() }
         notifications.becameActive()
+        tellUnpaired()
         unpairingsChanged()
-        unpairDelivery.start()
+        device?.call("foreground", ["on": true])
+        lookAround()
         Task { await refreshOutbox() }
     }
 
@@ -180,7 +164,8 @@ final class AppModel: UnpairHosts {
         monitor?.cancel()
         monitor = nil
         network = nil
-        unpairDelivery.stop()
+        device?.call("foreground", ["on": false])
+        lookAround()
         // Each channel lets its transport go, kept to be resumed when the app comes back: in
         // the time iOS gives a suspending app.
         let closing = hosts.compactMap { $0.stop(sendOutbox: true, keep: true) }
@@ -193,8 +178,8 @@ final class AppModel: UnpairHosts {
         }
     }
 
-    /// Gives the internet path the interfaces in the order `NWPathMonitor` reports them (the
-    /// one in use first), and tells the connections when the network changes.
+    /// Tells the core of the interfaces in the order `NWPathMonitor` reports them (the one in use
+    /// first), and when the network changes.
     private func watchNetwork() {
         guard monitor == nil else { return }
         let monitor = NWPathMonitor()
@@ -215,17 +200,67 @@ final class AppModel: UnpairHosts {
 
     private func networkChanged(satisfied: Bool, interfaces: [String], cellularOnly: Bool) {
         guard active else { return }
-        noLocalNetwork = satisfied && cellularOnly
-        for h in hosts { h.noLocalNetwork = noLocalNetwork }
         let before = network
         network = (satisfied, interfaces)
-        internet?.setInterfaces(interfaces)
-        // The first report is how the network is now; so is a repeat of the last one.
-        guard let before, before.satisfied != satisfied || before.interfaces != interfaces else { return }
-        Log.shared.add("network: \(satisfied ? "up" : "down"), \(interfaces.joined(separator: " "))")
-        guard satisfied else { return }
-        for h in hosts { h.networkChanged(interfaces: before.interfaces != interfaces) }
-        unpairDelivery.poke()
+        guard satisfied else {
+            if before?.satisfied == true { Log.shared.add("network: down") }
+            return
+        }
+        // The first report is how the network is now; a repeat of the last one says nothing.
+        let moved = before.map { $0.interfaces != interfaces } ?? false
+        guard before == nil || before?.satisfied == false || moved else { return }
+        if before != nil { Log.shared.add("network: up, \(interfaces.joined(separator: " "))") }
+        device?.call("network", ["interfaces": interfaces, "no_local": cellularOnly, "moved": moved])
+    }
+
+    /// Looks for Macs on the local network only while there is one to find there: it takes power,
+    /// and the first time it asks the user for access.
+    private func lookAround() {
+        let looks = active && device != nil
+            && (hosts.contains(where: \.looksAround) || !pairings.isEmpty || !telling.isEmpty)
+        guard looks else {
+            discovery?.stop()
+            return
+        }
+        let discovery = discovery ?? Discovery { [weak self] around in
+            self?.device?.call("services", [
+                "services": around.services.map { CoreFields(["name": $0.name, "addrs": $0.addresses]).inJSON },
+                "denied": around.denied,
+            ])
+        }
+        self.discovery = discovery
+        discovery.start()
+    }
+
+    // MARK: What the core says
+
+    func stored(_ host: String) {
+        guard let record = list?.host(host) else { return }
+        self.host(host)?.stored(record)
+        // A Mac's name or enrollment, or what makes one a hub, may be new.
+        notifications.changed()
+    }
+
+    func heard(link: Int64, host: String, kind: String, json: Data) {
+        defer { if kind != "msg" { lookAround() } }
+        if kind.hasPrefix("pair.") || kind == "removed" || kind == "untold" {
+            guard case .object(let said)? = try? JSONDecoder().decode(JSONValue.self, from: json) else { return }
+            switch kind {
+            case "removed": removed(host, from: said["enrollment"])
+            case "untold": told(host, of: said["enrollment"], how: said["how"])
+            default: paired(kind, said)
+            }
+        } else {
+            self.host(host)?.heard(link: link, kind, json)
+        }
+    }
+
+    /// The Mac removed this device, and said so with its key: on the channel, or in a reply through
+    /// the relay. One about an earlier pairing changes nothing.
+    private func removed(_ host: String, from enrollment: JSONValue?) {
+        guard let connection = self.host(host), enrollment.number == connection.host.enrollment else { return }
+        Log.shared.add("host \(host.prefix(6)): the Mac removed this device")
+        removedByHost(connection)
     }
 
     // MARK: Which Macs to connect to
@@ -259,6 +294,7 @@ final class AppModel: UnpairHosts {
         keep(id)
         guard active else { return }
         connection.connectNow()
+        lookAround()
     }
 
     /// `id` is connected while the app is in the foreground, until the user closes the
@@ -274,6 +310,7 @@ final class AppModel: UnpairHosts {
         closed.insert(id)
         kept.remove(id)
         host(id)?.stop(sendOutbox: true)
+        lookAround()
     }
 
     /// Connects to the Mac `id` when the app is in the foreground and it is wanted: it was
@@ -282,6 +319,7 @@ final class AppModel: UnpairHosts {
     func want(_ id: String) {
         guard active, let connection = host(id), wanted(connection) else { return }
         connection.start()
+        lookAround()
     }
 
     // MARK: Pairing
@@ -290,27 +328,58 @@ final class AppModel: UnpairHosts {
         var errorDescription: String? { String(localized: "Couldn't save the paired Mac.") }
     }
 
+    /// Starts pairing with the Mac of `link`, in place of any pairing under way. Throws for a link
+    /// that can't be used.
+    func pair(_ link: String, name: String) throws -> PairingAttempt {
+        _ = try deviceKeys()
+        let link = link.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let device, case .object(let checked)? = device.call("check_link", ["link": link]) else { throw ConnectionFailed.noKeys }
+        guard case .string(let host)? = checked["host"] else { throw ConnectionFailed(checked["error"] ?? .null) }
+        guard let number = device.call("pair", ["link": link, "name": name, "model": Self.model]).number else { throw ConnectionFailed.closed }
+        let pairing = PairingAttempt(link: link, host: host, number: number, device: device)
+        pairings[number] = pairing
+        lookAround()
+        return pairing
+    }
+
+    /// What the core says of a pairing.
+    private func paired(_ kind: String, _ said: [String: JSONValue]) {
+        guard let number = said["pairing"].number else { return }
+        let pairing = pairings[number]
+        let taken = pairing?.heard(kind, said) ?? false
+        guard ["pair.done", "pair.failed", "pair.given_up"].contains(kind) else { return }
+        pairings[number] = nil
+        guard !taken else { return }
+        if let host = said["host"].flatMap(PairedHost.init) {
+            // The Mac confirmed as this device gave it up.
+            unpairStray(host)
+        } else if let pairing, pairing.givesLinkBack, said["spent"] == .bool(false), pendingLink == nil {
+            pendingLink = pairing.link
+        }
+    }
+
     /// Adds (or replaces) a host after pairing, and connects to it. A host paired again
     /// keeps what its stored copy knows that is newer than the (possibly delayed) answer.
     /// Throws if it can't be stored: then nothing changes, and it isn't connected to.
     func add(_ paired: PairedHost) throws {
-        guard let keys else { throw ConnectionError.unexpected(ConnectionError.Reason.noKeys) }
-        var paired = paired
-        let old = host(paired.id.text)
-        if let old { paired = old.host.pairedAgain(as: paired) }
-        let connection = connection(for: paired, keys: keys)
-        let before = hosts
-        hosts = hosts.filter { $0 !== old } + [connection]
-        guard save() else {
-            hosts = before
-            Log.shared.add("cannot store the paired Mac \(paired.id.text.prefix(6))")
+        guard let list, let device else { throw ConnectionFailed.noKeys }
+        let id = paired.id.text
+        guard list.adding(paired.id, { device.call("add", ["record": paired.inJSON]) }) != nil, let stored = list.host(id) else {
+            Log.shared.add("cannot store the paired Mac \(id.prefix(6))")
             throw SaveFailed()
         }
-        old?.stop()
+        let old = host(id)
+        // What the earlier pairing's link still says isn't about this one.
+        let connection = connection(for: stored, earlierLinks: device.call("last_link").number ?? 0)
+        hosts = hosts.filter { $0 !== old } + [connection]
+        old?.left()
         // Not to be told it was unpaired: it holds this device again.
-        unpairings.remove(paired.id.text)
+        telling.remove(id)
+        unpairings.remove(id)
+        notifications.changed()
         openHost = connection.id
         if active { connection.start() }
+        lookAround()
     }
 
     /// A host the Mac paired that this device doesn't keep (the user cancelled as the Mac
@@ -320,7 +389,8 @@ final class AppModel: UnpairHosts {
         guard host(paired.id.text) == nil else { return }
         Log.shared.add("unpairing a Mac paired but not kept \(paired.id.text.prefix(6))")
         unpairings.tell(paired)
-        unpairDelivery.poke()
+        telling.remove(paired.id.text)
+        tellUnpaired()
     }
 
     /// Another paired Mac whose name reads the same as `paired`'s (ignoring case, accents,
@@ -350,43 +420,57 @@ final class AppModel: UnpairHosts {
 
     /// Forgets a host (Forget): it goes from the list at once, and the Mac is told, so it
     /// drops this device too: on the channel if one is open, or else through the relay and
-    /// on the local network until it acknowledges (`UnpairDelivery`).
+    /// on the local network until it acknowledges.
     func remove(_ connection: HostConnection) {
-        guard hosts.contains(where: { $0 === connection }) else { return }
+        guard let list, hosts.contains(where: { $0 === connection }) else { return }
         let failed = String(localized: "\(connection.hostName) wasn't forgotten: the list of Macs couldn't be saved. Try again.")
         // What the Mac is to be told is stored first: a host gone from the list with no record
         // left would stay paired on the Mac.
-        guard unpairings.tell(connection.host) else {
+        // As the list has it: the core may have stored newer details just now.
+        guard unpairings.tell(list.host(connection.id) ?? connection.host) else {
             unpairings.remove(connection.host.id.text)
             notice = failed
             return
         }
         // Kept after all if the list without it can't be saved: it would be back at the next
         // start, after the Mac dropped this device.
-        guard store.save(hosts.filter { $0 !== connection }.map(\.host)) else {
+        guard list.forget(connection.host.id) else {
             unpairings.remove(connection.host.id.text)
             notice = failed
             return
         }
-        let online = connection.state == .online
-        drop(connection, stopping: !online)
-        guard online else {
-            unpairDelivery.poke()
-            return
-        }
-        let (id, enrollment) = (connection.host.id, connection.host.enrollment)
-        unpairDelivery.hold(id.text)
-        Task { [weak self] in
-            let acked = await connection.sendUnpaired(still: { [weak self] in
-                await self?.stillTelling(id.text, enrollment) ?? false
-            })
-            connection.stop()
-            if acked {
-                Log.shared.add("unpairing: the Mac \(id.text.prefix(6)) took this device's unpairing on the channel")
-                self?.unpairings.settled(id.text, enrollment: enrollment)
+        telling.insert(connection.id)
+        device?.call("remove", ["host": connection.id, "tell": true])
+        drop(connection)
+    }
+
+    /// Has the core tell the Macs kept to be told (docs/spec/06-security.md#unpairing), but for those
+    /// of no more use: past their time.
+    private func tellUnpaired() {
+        guard let device else { return }
+        for record in unpairings.all {
+            if record.expired(now: unixNow()) {
+                Log.shared.add("unpairing: gave up on the Mac \(record.id.prefix(6)) (past its time)")
+                stopTelling(record.id)
+            } else if telling.insert(record.id).inserted {
+                device.call("unpair", ["record": record.host.inJSON])
             }
-            self?.unpairDelivery.release(id.text)
         }
+        lookAround()
+    }
+
+    /// The core need not tell the Mac any more: it took the unpairing, no longer holds this device,
+    /// or can't be reached in any way.
+    private func told(_ host: String, of enrollment: JSONValue?, how: JSONValue?) {
+        guard telling.contains(host) else { return }
+        unpairings.settled(host, enrollment: enrollment.number)
+        if unpairings.record(for: host) == nil { telling.remove(host) }
+    }
+
+    private func stopTelling(_ id: String) {
+        unpairings.remove(id)
+        telling.remove(id)
+        device?.call("stop_unpairing", ["host": id])
     }
 
     /// The user stops trying to tell a Mac this device unpaired itself from: what was kept
@@ -394,16 +478,10 @@ final class AppModel: UnpairHosts {
     /// this device at the Mac.
     func stopUnpairing(_ id: String) {
         guard let record = unpairings.record(for: id) else { return }
-        unpairings.remove(id)
+        stopTelling(id)
+        lookAround()
         Log.shared.add("unpairing: stopped telling the Mac \(id.prefix(6))")
         notice = String(localized: "\(record.host.name) wasn't told. To remove this device there too, choose Paired Devices… in the Denrei menu on the Mac, and revoke it.")
-    }
-
-    /// Whether this device is still to tell the Mac `id` it unpaired itself from
-    /// `enrollment`: not stopped, nor past its time, nor paired again.
-    private func stillTelling(_ id: String, _ enrollment: Int64?) -> Bool {
-        guard let record = unpairings.record(for: id), host(id) == nil else { return false }
-        return record.host.enrollment == enrollment && !record.expired(now: unixNow())
     }
 
     private func unpairingsChanged() {
@@ -417,18 +495,18 @@ final class AppModel: UnpairHosts {
     func removedByHost(_ connection: HostConnection) -> Bool {
         guard hosts.contains(where: { $0 === connection }) else { return false }
         let text = String(localized: "\(connection.hostName) removed this device. To use it from here again, pair it again.")
-        let saved = drop(connection)
+        let saved = list?.forget(connection.host.id) ?? false
+        device?.call("remove", ["host": connection.id, "tell": false])
+        drop(connection)
         notice = text
         return saved
     }
 
-    /// Drops a host from this device, telling it nothing. False if the list without it
-    /// couldn't be saved.
-    @discardableResult
-    private func drop(_ connection: HostConnection, stopping: Bool = true) -> Bool {
-        if stopping { connection.stop() }
+    /// Drops a host that the list and the core no longer have.
+    private func drop(_ connection: HostConnection) {
+        connection.left()
         hosts.removeAll { $0 === connection }
-        let saved = save()
+        notifications.changed()
         notifications.forgot(host: connection.id)
         Task { [id = connection.host.id] in await ImageCache.shared.forget(host: id) }
         // What it held for a launch goes with it.
@@ -447,23 +525,11 @@ final class AppModel: UnpairHosts {
         closed.remove(connection.id)
         // The one left is the only Mac.
         for h in hosts { want(h.id) }
-        return saved
+        lookAround()
     }
 
-    private func connection(for host: PairedHost, keys: DeviceKeys) -> HostConnection {
-        let connection = HostConnection(host: host, keys: keys)
-        connection.internet = internet
-        connection.noLocalNetwork = noLocalNetwork
-        connection.hub = { [weak self, weak connection] in
-            guard let self, let connection else { return nil }
-            return hub(for: connection)
-        }
-        connection.noHubBecause = { [weak self, weak connection] in
-            guard let self, let connection else { return "" }
-            return noHubBecause(for: connection.host)
-        }
-        // The discovery key changes when the Mac revokes another device: keep the latest.
-        connection.hostChanged = { [weak self] in self?.save() ?? false }
+    private func connection(for host: PairedHost, earlierLinks: Int64 = 0) -> HostConnection {
+        let connection = HostConnection(host: host, device: device, earlierLinks: earlierLinks)
         connection.caughtUpHook = { [weak self, weak connection] fresh in
             guard let self, let connection else { return }
             shareSessions()
@@ -479,10 +545,6 @@ final class AppModel: UnpairHosts {
             failedShares = SharedPaths.shares.entries.filter { $0.failure != nil }
             notice = text
         }
-        connection.removedByHost = { [weak self, weak connection] in
-            guard let self, let connection else { return }
-            removedByHost(connection)
-        }
         connection.outbox = outbox
         connection.outboxSettled = { [weak self] entry, result in
             guard let self else { return }
@@ -490,14 +552,6 @@ final class AppModel: UnpairHosts {
             Task { await self.refreshOutbox() }
         }
         return connection
-    }
-
-    @discardableResult
-    private func save() -> Bool {
-        let saved = store.save(hosts.map(\.host))
-        // A Mac's name or enrollment, or what makes one a hub, may be new.
-        if saved { notifications.changed() }
-        return saved
     }
 
     // MARK: The outbox, for the user
@@ -557,6 +611,11 @@ final class AppModel: UnpairHosts {
         }
         return machine.isEmpty ? UIDevice.current.model : machine
     }
+}
+
+extension Optional where Wrapped == JSONValue {
+    /// A whole number, if it is one.
+    fileprivate var number: Int64? { if case .integer(let n)? = self { n } else { nil } }
 }
 
 /// A Mac this device unpaired itself from that hasn't acknowledged it yet.

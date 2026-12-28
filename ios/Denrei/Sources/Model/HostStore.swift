@@ -2,7 +2,7 @@ import DenreiKit
 import Foundation
 
 /// Where secrets are kept: the Keychain in the app.
-protocol SecretStore {
+nonisolated protocol SecretStore: Sendable {
     func read(_ account: String) throws -> Data?
     /// Replaces the item in place (never deleting it first).
     func write(_ account: String, _ data: Data) throws
@@ -11,7 +11,7 @@ protocol SecretStore {
     func delete(_ account: String) -> Bool
 }
 
-struct KeychainStore: SecretStore {
+nonisolated struct KeychainStore: SecretStore {
     func read(_ account: String) throws -> Data? { try Keychain.read(account) }
     func write(_ account: String, _ data: Data) throws { try Keychain.write(account, data) }
     func delete(_ account: String) -> Bool { Keychain.delete(account) }
@@ -28,7 +28,7 @@ struct KeychainStore: SecretStore {
 /// from before locators moved there). Each copy carries a revision, raised whenever the
 /// locator changes, and the higher one wins: which copy is newer never depends on where it
 /// is, since a save can fail halfway (the Keychain written, the file not).
-struct HostStore {
+nonisolated struct HostStore: Sendable {
     /// In the App Group container. A file in Application Support moves there; if it can't, it
     /// stays in use where it is, and the move is tried again at the next launch.
     static let standard: HostStore = {
@@ -42,7 +42,7 @@ struct HostStore {
                 try files.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try files.moveItem(at: old, to: url)
             } catch {
-                Log.shared.add("cannot move the hosts to the App Group: \(error)")
+                Log.add("cannot move the hosts to the App Group: \(error)")
                 return HostStore(url: old, secrets: KeychainStore())
             }
         }
@@ -202,7 +202,7 @@ struct HostStore {
         guard FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) else { return [] }
         excludeFromBackup()
         guard let entries = readEntries() else {
-            Log.shared.add("cannot read the stored hosts; pair again")
+            Log.add("cannot read the stored hosts; pair again")
             return []
         }
         var hosts: [PairedHost] = []
@@ -215,14 +215,14 @@ struct HostStore {
             do {
                 fromKeychain = try keychainLocator(host.id)
             } catch {
-                Log.shared.add("cannot read how to find host \(host.id.text.prefix(6)): \(error)")
+                Log.add("cannot read how to find host \(host.id.text.prefix(6)): \(error)")
             }
             let newest = Locator.newest(file: fromFile, keychain: fromKeychain)
             if let newest { newest.apply(to: &host) } else { Locator.strip(&host) }
             hosts.append(host)
         }
         if hosts.count < entries.count {
-            Log.shared.add("skipped \(entries.count - hosts.count) stored host(s) that can't be read; pair again")
+            Log.add("skipped \(entries.count - hosts.count) stored host(s) that can't be read; pair again")
         }
         if inFile { save(hosts) }
         return hosts
@@ -265,7 +265,7 @@ struct HostStore {
                 return Entry(host: stripped, revision: nil)
             } catch {
                 // Kept in the file rather than lost; moved again at the next start.
-                Log.shared.add("cannot keep how to find host \(host.id.text.prefix(6)) in the Keychain: \(error)")
+                Log.add("cannot keep how to find host \(host.id.text.prefix(6)) in the Keychain: \(error)")
                 return Entry(host: stripped, revision: locator.revision)
             }
         }
@@ -276,13 +276,13 @@ struct HostStore {
             // What it may hold (a discovery key, a grant) belongs to this device only.
             url.excludeFromBackup()
         } catch {
-            Log.shared.add("cannot save the hosts: \(error)")
+            Log.add("cannot save the hosts: \(error)")
             // Not saved: the items go back to what they held, so the next start doesn't pick
             // up what this save was for (best effort).
             for (account, before) in written {
                 if let before {
                     do { try secrets.write(account, before) } catch {
-                        Log.shared.add("cannot put back how to find a host: \(error)")
+                        Log.add("cannot put back how to find a host: \(error)")
                     }
                 } else {
                     secrets.delete(account)
@@ -310,9 +310,18 @@ final class Log {
         lines.append("\(stamp) \(line)")
         if lines.count > 500 { lines.removeFirst(lines.count - 500) }
     }
+
+    /// From any thread.
+    nonisolated static func add(_ line: String) {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { shared.add(line) }
+        } else {
+            DispatchQueue.main.async { MainActor.assumeIsolated { shared.add(line) } }
+        }
+    }
 }
 
-extension URL {
+nonisolated extension URL {
     /// Keeps the file out of backups: it holds host locators, which belong to this device
     /// only.
     func excludeFromBackup() {

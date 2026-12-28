@@ -3,8 +3,8 @@ import DenreiKit
 import Foundation
 
 /// A Mac this device unpaired itself from (Forget, or a pairing it didn't keep), kept until
-/// the Mac takes its `unpaired` (docs/spec/06-security.md#unpairing): through the relay, or on
-/// a channel opened for it on the local network (`UnpairDelivery`). Kept in the Keychain: it
+/// the Mac takes its `unpaired` (docs/spec/06-security.md#unpairing), which the device core
+/// tells it. Kept in the Keychain: it
 /// holds what reaches the Mac (its grant for this device, its discovery key and last
 /// address), and only this device needs them.
 struct Unpairing: Codable {
@@ -15,9 +15,6 @@ struct Unpairing: Codable {
     /// The Mac as it was paired: its keys, the enrollment, its grant, its discovery key and
     /// last address.
     private(set) var host: PairedHost
-    /// The tries through the relay so far, and when the next is due (Unix seconds).
-    private(set) var attempts = 0
-    private(set) var next: UInt64 = 0
     /// When it is given up (Unix seconds).
     private(set) var expires: UInt64
 
@@ -27,7 +24,7 @@ struct Unpairing: Codable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case kind, host, attempts, next, expires
+        case kind, host, expires
     }
 
     /// Only a record of this device telling the Mac reads: any other kind is of no more use.
@@ -37,8 +34,6 @@ struct Unpairing: Codable {
             throw DecodingError.dataCorruptedError(forKey: .kind, in: c, debugDescription: "not telling")
         }
         host = try c.decode(PairedHost.self, forKey: .host)
-        attempts = try c.decodeIfPresent(Int.self, forKey: .attempts) ?? 0
-        next = try c.decodeIfPresent(UInt64.self, forKey: .next) ?? 0
         // One without an end is past it.
         expires = try c.decodeIfPresent(UInt64.self, forKey: .expires) ?? 0
     }
@@ -47,41 +42,12 @@ struct Unpairing: Codable {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode("telling", forKey: .kind)
         try c.encode(host, forKey: .host)
-        try c.encode(attempts, forKey: .attempts)
-        try c.encode(next, forKey: .next)
         try c.encode(expires, forKey: .expires)
     }
 
     var id: String { host.id.text }
 
-    /// Whether the Mac can be told through the relay: its grant for this device is good.
-    func reachable(device: P256.Signing.PublicKey, now: UInt64) -> Bool {
-        host.usableGrant(device: device, now: now) != nil
-    }
-
-    /// Whether the Mac can be looked for on the local network to be told: with its discovery
-    /// key or last address.
-    func findable() -> Bool {
-        host.discoveryKey != nil || host.lastAddress != nil
-    }
-
     func expired(now: UInt64) -> Bool { now >= expires }
-
-    /// Whether the record is still of use: not past its time, with the enrollment to name
-    /// (`UnpairChannel`, `UnpairRelay`), and a way to reach the Mac.
-    func kept(device: P256.Signing.PublicKey, now: UInt64) -> Bool {
-        !expired(now: now) && host.enrollment != nil && (reachable(device: device, now: now) || findable())
-    }
-
-    /// Whether a try through the relay is due.
-    func due(now: UInt64) -> Bool { now >= next }
-
-    /// The wait after relay try number `attempts` (from 0): from a minute, doubling up to 6
-    /// hours, or what the gateway asked for if longer.
-    mutating func tried(now: UInt64, retryAfter: UInt64? = nil) {
-        next = now + max(min(6 * 3600, 60 << UInt64(min(attempts, 9))), retryAfter ?? 0)
-        attempts += 1
-    }
 }
 
 /// The unpairings, as one Keychain item. The Keychain may refuse before the first unlock: a
@@ -129,9 +95,10 @@ final class Unpairings {
     }
 
     /// The Mac took this device's `unpaired` for `enrollment`, or no longer holds it: nothing
-    /// more to tell it, unless a later pairing replaced the record meanwhile.
+    /// more to tell it, unless a later pairing replaced the record meanwhile. A record of an earlier
+    /// one, which the device core knew more of, goes with it.
     func settled(_ id: String, enrollment: Int64?) {
-        guard let record = record(for: id), record.host.enrollment == enrollment else { return }
+        guard let record = record(for: id), record.host.enrollment ?? 0 <= enrollment ?? 0 else { return }
         remove(id)
     }
 

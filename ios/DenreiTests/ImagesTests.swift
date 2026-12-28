@@ -56,10 +56,7 @@ nonisolated private final class Uploads: @unchecked Sendable {
 @MainActor
 struct ImagesTests {
     func connected(_ hosts: FakeHosts, _ daemon: LoopbackDaemon) {
-        let endpoint = daemon.endpoint
-        hosts.connection.connect = { host, keys, hello, _ throws(ConnectionError) in
-            try await ChannelSession.connect(to: host, keys: keys, hello: hello, at: endpoint)
-        }
+        hosts.reach(daemon)
     }
 
     /// A small PNG photo-like image.

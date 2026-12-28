@@ -105,6 +105,6 @@ struct ScreensTests {
         return AppModel(
             store: HostStore(url: directory.appending(path: "hosts.json"), secrets: MemorySecrets()),
             outbox: Outbox(url: directory.appending(path: "outbox.json")), unpairings: Unpairings(secrets: MemorySecrets()),
-            relay: nil, identity: { SoftwareDeviceKeys().deviceKeys })
+            identity: { SoftwareDeviceKeys().deviceKeys }, open: FakeDevice.open)
     }
 }

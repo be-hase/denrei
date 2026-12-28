@@ -305,7 +305,7 @@ impl Device {
     ) -> bool {
         self.core.update(host, |h| {
             let before = (h.notify_on.clone(), h.notify_told.clone());
-            if let Some(on) = on {
+            if on.is_some() {
                 h.notify_on = on;
             }
             if let Some(told) = told {
@@ -353,8 +353,9 @@ impl Device {
 
     /// Pairs with the Mac of `link`, in place of any pairing under way. Events with no host,
     /// with the number returned as `pairing`: `pair.progress`, `pair.words`, then `pair.done`
-    /// or `pair.failed`. One given up while it connects says `pair.given_up`, and one given up
-    /// later nothing more; both failures say whether the link is `spent`.
+    /// or `pair.failed`, or `pair.given_up` for one given up here; both failures say whether the
+    /// link is `spent`. A Mac that had paired as it was given up is told that it is unpaired, and is
+    /// the last one's `host`, for the app to keep until that is `untold`.
     pub fn pair(&self, link: &str, name: PairName) -> u64 {
         let mut current = self.pairing.lock().unwrap();
         current.0 += 1;

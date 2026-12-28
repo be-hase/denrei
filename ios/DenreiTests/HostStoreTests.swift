@@ -5,7 +5,8 @@ import Testing
 @testable import Denrei
 
 /// Secrets in memory, whose writes and reads can be made to fail.
-final class MemorySecrets: SecretStore {
+/// Used by one thread at a time.
+nonisolated final class MemorySecrets: SecretStore, @unchecked Sendable {
     struct Refused: Error {}
 
     var items: [String: Data] = [:]
@@ -239,7 +240,7 @@ struct PairingStorageTests {
         let keys = device.deviceKeys
         return AppModel(
             store: HostStore(url: url, secrets: MemorySecrets()), outbox: Outbox(url: directory.appending(path: "outbox.json")),
-            unpairings: Unpairings(secrets: MemorySecrets()), relay: nil, identity: { keys })
+            unpairings: Unpairings(secrets: MemorySecrets()), identity: { keys }, open: FakeDevice.open)
     }
 
     func paired() -> PairedHost {

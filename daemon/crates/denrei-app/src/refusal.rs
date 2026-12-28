@@ -500,6 +500,8 @@ fn reason(why: &str) -> Text {
     match why {
         // `denrei-device`'s own (its `paths.rs`).
         "local network access is off for this app" => tr("local network access is off for Denrei"),
+        // The app's own.
+        "no device keys" => tr("this device's keys can't be read"),
         _ => mac_reason(why).unwrap_or_else(|| why.into()),
     }
 }
