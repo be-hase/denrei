@@ -209,7 +209,7 @@ class HostConnectionTest {
     }
 
     @Test
-    fun `an instruction cancelled in the queue comes back to an empty composer`() {
+    fun `an instruction cancelled in the queue comes back to the composer`() {
         host.welcome(summary("a"))
         val session = host.sessions.getValue("a")
         fun say(id: String, state: String) = event("a", """"kind":"prompt.state","command_id":"$id",$state""")
@@ -227,12 +227,12 @@ class HostConnectionTest {
         session.cancelAnswered(id)
         assertTrue(session.cancelling.isEmpty() && session.pending.isEmpty() && session.items.isEmpty())
         assertEquals("go on", session.draft)
-        // Something is written there: it stays.
+        // Something is written there: it comes back above that.
         session.draft = "something else"
         id = queued("and this")
         session.cancelBegan(id)
         say(id, cancelled)
-        assertEquals("something else", session.draft)
+        assertEquals("and this\nsomething else", session.draft)
         assertTrue(session.pending.isEmpty() && session.items.isEmpty())
         // From another device: it goes.
         session.draft = ""

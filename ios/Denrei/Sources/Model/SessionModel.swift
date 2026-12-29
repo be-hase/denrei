@@ -352,7 +352,7 @@ final class SessionModel: Identifiable {
         guard let given = changes.images else { return }
         images.clear(given.clear ?? [])
         if given.forget == true { images.forgetUploads() }
-        if let ids = given.put_back, !ids.isEmpty { _ = images.putBack(ids, from: host.host.id) }
+        if let ids = given.put_back, !ids.isEmpty { images.putBack(ids, from: host.host.id) }
         images.take(host.launching.written(given.take ?? []), for: host)
     }
 

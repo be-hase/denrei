@@ -13,8 +13,8 @@ use crate::commands::Instruction;
 use crate::event::{PromptCommand, turn};
 use crate::images::{Images, Uploaded};
 use crate::may::{May, Section};
-use crate::session::{Attempt, Session};
-use crate::text::{Text, same, tr};
+use crate::session::{Attempt, Session, is_above, rest};
+use crate::text::{Text, has, tr};
 
 const LOOK_IT_OVER: &str = "Not sent by itself: look it over, then Send.";
 
@@ -107,6 +107,8 @@ struct Sending {
     from: u64,
     /// What was written there.
     raw: String,
+    /// What came back above that since: words, or none when only images did.
+    above: Option<String>,
     text: String,
     command: Option<PromptCommand>,
     /// Those with no answer when it was sent.
@@ -170,6 +172,12 @@ impl Composer {
 
     fn sending(&mut self, id: u64) -> Option<&mut Sending> {
         self.on_their_way.iter_mut().find(|s| s.id == id)
+    }
+
+    /// Whether what is sent as `command_id` is still here, because the Mac hasn't answered yet.
+    pub fn keeps(&self, command_id: &str) -> bool {
+        let mut going = self.on_their_way.iter().flat_map(|s| &s.attempt);
+        going.any(|a| a.command_id == command_id)
     }
 }
 
@@ -245,6 +253,7 @@ impl Session {
             id,
             from: composer.n,
             raw: self.draft.clone(),
+            above: None,
             text: instruction.text,
             command: instruction.command,
             before: self.unanswered().to_vec(),
@@ -297,16 +306,54 @@ impl Session {
     /// The Mac has it. It may have dropped it meanwhile, which put its words and images back; and in a
     /// composer opened since, the same words may be there for other images.
     fn has(&mut self, command_id: &str, sending: Sending) {
-        if same(&self.draft, &sending.raw)
-            && self.images.unchanged_since(sending.images.as_ref())
-            && !self.was_dropped(command_id)
+        let as_sent = self.images.unchanged_since(sending.images.as_ref());
+        let above = sending.above.as_deref();
+        if !self.was_dropped(command_id)
+            && let Some(rest) = rest(&self.draft, &sending.raw, above, as_sent)
         {
-            self.draft.clear();
+            self.draft = rest;
         }
         if let Some(sent) = sending.images
             && !self.has_images_back(command_id)
         {
             self.images.clear(sent);
+        }
+    }
+
+    /// Puts `back`, the words of instruction `command_id`, which didn't go, above what is written.
+    pub(crate) fn put_above(&mut self, command_id: &str, back: &str) {
+        let back = back.trim_end();
+        // Until the Mac has answered they are still there, and may have been written on.
+        let stays = self.composer.keeps(command_id) && has(&self.draft, back);
+        if stays {
+            return;
+        }
+        let line = if back.is_empty() {
+            String::new()
+        } else {
+            format!("{back}\n")
+        };
+        // What was sent is in the composer until the Mac is known to have it, unless the composer
+        // was changed since. While its images are uploaded, it can't be.
+        let images = &self.images;
+        let going = self.composer.on_their_way.iter_mut().map(|s| {
+            let as_sent = s.attempt.is_none() || images.unchanged_since(s.images.as_ref());
+            (&s.raw, &mut s.above, as_sent)
+        });
+        let left = self.left.iter_mut().map(|l| {
+            let as_sent = images.unchanged_since(l.images.as_ref());
+            (&l.draft, &mut l.above, as_sent)
+        });
+        for (sent, above, as_sent) in going.chain(left) {
+            let already = above.as_deref().unwrap_or_default();
+            if (as_sent || above.is_some()) && is_above(&self.draft, already, sent) {
+                *above = Some(format!("{line}{already}"));
+            }
+        }
+        if self.draft.trim().is_empty() {
+            back.clone_into(&mut self.draft);
+        } else {
+            self.draft.insert_str(0, &line);
         }
     }
 
@@ -361,6 +408,9 @@ impl Session {
                         if !self.unanswered_as(id.to_owned(), raw, images) {
                             self.has(id, sending);
                             return;
+                        }
+                        if let Some(left) = self.left.last_mut() {
+                            left.above = sending.above;
                         }
                         lost = Some(id.to_owned());
                     }
@@ -552,6 +602,13 @@ mod tests {
             }, "images": self.images}));
         }
 
+        fn cancelled(&mut self, seq: i64, command_id: &Value) {
+            self.call(json!({"message": {
+                "t": "event", "s": "a", "seq": seq, "at": seq, "kind": "prompt.state", "command_id": command_id,
+                "state": "discarded", "reason": "cancelled", "detail": {"code": "cancelled"},
+            }, "images": self.images}));
+        }
+
         fn error(&self) -> &Value {
             &self.shown["composer"]["error"]
         }
@@ -583,6 +640,138 @@ mod tests {
         assert_eq!(app.shown["draft"], "");
         assert!(!app.is_sending());
         assert_eq!(app.shown["unanswered"], json!([]));
+    }
+
+    #[test]
+    fn one_cancelled_comes_back_above_what_is_written() {
+        // What is written meanwhile, and what is there then.
+        for (written, left) in [
+            ("", "one"),
+            ("two", "one\ntwo"),
+            ("not one of them", "one\nnot one of them"),
+            // The same again, as another instruction.
+            ("one", "one\none"),
+        ] {
+            let mut app = App::new();
+            app.write("one");
+            let mut next = app.does(json!({"send": {}}))["send"].take();
+            let (send, id) = (next["send"].take(), next["attempt"]["command_id"].take());
+            app.does(json!({"handed": {"send": send}}));
+            app.says(1, &id, "queued");
+            app.over(&send, json!({"taken": {}}));
+            app.write(written);
+            app.call(json!({"s": "a", "do": {"cancel_began": {"id": id}}}));
+            app.cancelled(2, &id);
+            assert_eq!(app.shown["draft"], left, "{written}");
+        }
+    }
+
+    #[test]
+    fn one_cancelled_before_the_answer_to_its_sending_is_there_once() {
+        let mut app = App::new();
+        app.write("one");
+        let mut next = app.does(json!({"send": {}}))["send"].take();
+        let id = next["attempt"]["command_id"].take();
+        app.does(json!({"handed": {"send": next["send"]}}));
+        app.says(1, &id, "queued");
+        app.write("one more");
+        app.call(json!({"s": "a", "do": {"cancel_began": {"id": id}}}));
+        app.cancelled(2, &id);
+        app.over(&next["send"], json!({"taken": {}}));
+        assert_eq!(app.shown["draft"], "one more");
+    }
+
+    #[test]
+    fn what_goes_while_one_comes_back_above_it_leaves() {
+        let mut app = App::new();
+        app.write("one");
+        let mut next = app.does(json!({"send": {}}))["send"].take();
+        let one = next["attempt"]["command_id"].take();
+        app.does(json!({"handed": {"send": next["send"]}}));
+        app.says(1, &one, "queued");
+        app.over(&next["send"], json!({"taken": {}}));
+        // Its image is on its way while the one before is cancelled.
+        app.write("two");
+        app.images = vec![("i1", None)];
+        let send = app.does(json!({"send": {}}))["upload"]["send"].take();
+        app.call(json!({"s": "a", "do": {"cancel_began": {"id": one}}}));
+        app.cancelled(2, &one);
+        assert_eq!(app.shown["draft"], "one\ntwo");
+        app.images = vec![("i1", Some("u1"))];
+        let next = app.does(json!({"uploaded": {"send": send, "images": ["i1"], "ids": ["u1"]}}));
+        assert_eq!(next["send"]["attempt"]["text"], "two");
+        app.does(json!({"handed": {"send": send}}));
+        app.over(&send, json!({"taken": {}}));
+        assert_eq!(app.shown["draft"], "one");
+    }
+
+    #[test]
+    fn what_was_lost_while_one_comes_back_above_it_leaves_once_the_mac_has_it() {
+        // Whether the one before is cancelled before the answer is given up, or after.
+        for before in [true, false] {
+            let mut app = App::new();
+            app.write("one");
+            let mut next = app.does(json!({"send": {}}))["send"].take();
+            let one = next["attempt"]["command_id"].take();
+            app.does(json!({"handed": {"send": next["send"]}}));
+            app.says(1, &one, "queued");
+            app.over(&next["send"], json!({"taken": {}}));
+            app.write("two");
+            let mut next = app.does(json!({"send": {}}))["send"].take();
+            let two = next["attempt"]["command_id"].take();
+            app.does(json!({"handed": {"send": next["send"]}}));
+            app.call(json!({"s": "a", "do": {"cancel_began": {"id": one}}}));
+            if before {
+                app.cancelled(2, &one);
+            }
+            app.over(&next["send"], json!({"lost": {"why": "Not connected"}}));
+            if !before {
+                app.cancelled(2, &one);
+            }
+            assert_eq!(app.shown["draft"], "one\ntwo");
+            app.says(3, &two, "queued");
+            assert_eq!(app.shown["draft"], "one", "{before}");
+        }
+    }
+
+    #[test]
+    fn one_cancelled_during_dictation_is_there_before_what_is_said_and_nothing_goes_by_itself() {
+        let mut app = App::new();
+        app.write("one");
+        let mut next = app.does(json!({"send": {}}))["send"].take();
+        let id = next["attempt"]["command_id"].take();
+        app.does(json!({"handed": {"send": next["send"]}}));
+        app.says(1, &id, "queued");
+        app.over(&next["send"], json!({"taken": {}}));
+        app.does(json!({"dictation_began": {}}));
+        app.call(json!({"s": "a", "do": {"cancel_began": {"id": id}}}));
+        app.cancelled(2, &id);
+        let said = json!({"dictated": {"text": "two", "send": true, "sure": true}});
+        assert_eq!(app.does(said), json!(null));
+        assert_eq!(app.shown["draft"], "one two");
+        assert_eq!(app.shown["composer"]["note"]["key"], LOOK_IT_OVER);
+    }
+
+    #[test]
+    fn what_goes_while_only_images_come_back_leaves() {
+        let mut app = App::new();
+        app.images = vec![("i1", None)];
+        let send = app.does(json!({"send": {}}))["upload"]["send"].take();
+        app.images = vec![("i1", Some("u1"))];
+        let up = json!({"uploaded": {"send": send, "images": ["i1"], "ids": ["u1"]}});
+        let one = app.does(up)["send"]["attempt"]["command_id"].take();
+        app.does(json!({"handed": {"send": send}}));
+        app.says(1, &one, "queued");
+        app.over(&send, json!({"taken": {}}));
+        app.images = vec![];
+        app.write("two");
+        let next = app.does(json!({"send": {}}))["send"].take();
+        app.does(json!({"handed": {"send": next["send"]}}));
+        app.call(json!({"s": "a", "do": {"cancel_began": {"id": one}}}));
+        app.cancelled(2, &one);
+        app.images = vec![("i2", None)];
+        app.over(&next["send"], json!({"taken": {}}));
+        assert_eq!(app.shown["draft"], "");
     }
 
     #[test]
@@ -719,6 +908,58 @@ mod tests {
         app.does(json!({"handed": {"send": send}}));
         app.does(json!({"opened": {}}));
         app.images = vec![("i2", None)];
+        app.over(&send, json!({"taken": {}}));
+        assert_eq!(app.shown["draft"], "look");
+    }
+
+    #[test]
+    fn images_sent_without_words_leave_when_one_comes_back_meanwhile() {
+        let mut app = App::new();
+        app.write("one");
+        let mut next = app.does(json!({"send": {}}))["send"].take();
+        let one = next["attempt"]["command_id"].take();
+        app.does(json!({"handed": {"send": next["send"]}}));
+        app.says(1, &one, "queued");
+        app.over(&next["send"], json!({"taken": {}}));
+        // Only an image, whose answer is lost.
+        app.images = vec![("i1", Some("u1"))];
+        let send = app.does(json!({"send": {}}))["upload"]["send"].take();
+        let mut next =
+            app.does(json!({"uploaded": {"send": send, "images": ["i1"], "ids": ["u1"]}}));
+        let two = next["send"]["attempt"]["command_id"].take();
+        app.does(json!({"handed": {"send": send}}));
+        app.over(&send, json!({"lost": {"why": "Not connected"}}));
+        app.call(json!({"s": "a", "do": {"cancel_began": {"id": one}}}));
+        app.cancelled(2, &one);
+        assert_eq!(app.shown["draft"], "one");
+        // Another image is there by now, as when the one before had some.
+        app.images.push(("i2", None));
+        app.says(3, &two, "queued");
+        assert_eq!(app.shown["draft"], "one");
+        assert_eq!(app.told["clear"], json!(["i1"]));
+    }
+
+    #[test]
+    fn the_same_words_for_other_images_stay_when_only_images_come_back() {
+        let mut app = App::new();
+        // Only an image, in the queue.
+        app.images = vec![("i0", Some("u0"))];
+        let send = app.does(json!({"send": {}}))["upload"]["send"].take();
+        let mut next =
+            app.does(json!({"uploaded": {"send": send, "images": ["i0"], "ids": ["u0"]}}));
+        let first = next["send"]["attempt"]["command_id"].take();
+        app.does(json!({"handed": {"send": send}}));
+        app.says(1, &first, "queued");
+        app.over(&send, json!({"taken": {}}));
+        app.images = vec![("i1", Some("u1"))];
+        app.write("look");
+        let send = app.does(json!({"send": {}}))["upload"]["send"].take();
+        app.does(json!({"uploaded": {"send": send, "images": ["i1"], "ids": ["u1"]}}));
+        app.does(json!({"handed": {"send": send}}));
+        app.does(json!({"opened": {}}));
+        app.images = vec![("i2", None)];
+        app.call(json!({"s": "a", "do": {"cancel_began": {"id": first}}}));
+        app.cancelled(2, &first);
         app.over(&send, json!({"taken": {}}));
         assert_eq!(app.shown["draft"], "look");
     }

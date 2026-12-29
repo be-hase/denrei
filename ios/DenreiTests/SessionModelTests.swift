@@ -200,7 +200,7 @@ struct SessionModelTests {
         #expect(!model.pending.contains { $0.commandID == early.commandID })
     }
 
-    @Test func anInstructionCancelledInTheQueueComesBackToAnEmptyComposer() throws {
+    @Test func anInstructionCancelledInTheQueueComesBackToTheComposer() throws {
         let model = try SessionModel.told(summary(lastSeq: 0))
         var seq: Int64 = 0
         func say(_ id: String, _ state: String) throws {
@@ -224,12 +224,12 @@ struct SessionModelTests {
         model.cancelAnswered(id)
         #expect(model.cancelling.isEmpty && model.pending.isEmpty && model.items.isEmpty)
         #expect(model.draft == "go on")
-        // Something is written there: it stays.
+        // Something is written there: it comes back above that.
         model.draft = "something else"
         id = try queued("and this")
         model.cancelBegan(id)
         try say(id, cancelled)
-        #expect(model.draft == "something else" && model.pending.isEmpty && model.items.isEmpty)
+        #expect(model.draft == "and this\nsomething else" && model.pending.isEmpty && model.items.isEmpty)
         // From another device: it goes.
         model.draft = ""
         try say(queued("that too"), cancelled)

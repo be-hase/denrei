@@ -207,7 +207,8 @@ private fun Message(text: String, wrong: Boolean) = Row(Modifier.padding(horizon
 }
 
 /**
- * What is written elsewhere (a command chosen, words put back) puts the cursor at its end. The draft
+ * What is written elsewhere (a command chosen, words put back) puts the cursor at its end, and what
+ * comes above the text leaves it where it is in that. The draft
  * is the session's own, so the field takes its text rather than a state that would have a copy.
  */
 @Suppress("DEPRECATION")
@@ -221,7 +222,11 @@ fun Field(
     source: MutableInteractionSource,
 ) {
     var value by remember { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
-    if (value.text != text) value = TextFieldValue(text, TextRange(text.length))
+    if (value.text != text) {
+        val above = text.length - value.text.length
+        val at = value.selection
+        value = TextFieldValue(text, if (text.endsWith("\n" + value.text)) TextRange(at.start + above, at.end + above) else TextRange(text.length))
+    }
     val style = MaterialTheme.typography.bodyLarge
     BasicTextField(
         value,

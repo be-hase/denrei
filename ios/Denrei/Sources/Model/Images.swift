@@ -156,15 +156,12 @@ final class ImageDraft {
     }
 
     /// The images of an instruction the Mac took and then dropped (`ids`, their uploads), back in
-    /// the draft: uploaded anew when it is sent again. False, with nothing changed, when there is
-    /// no room for them all.
-    func putBack(_ ids: [String], from host: KeyID?) -> Bool {
+    /// the draft, also past what an instruction takes: uploaded anew when it is sent again.
+    func putBack(_ ids: [String], from host: KeyID) {
         // Those still here, the answer to the instruction not being in yet, stay as they are.
         let gone = ids.filter { id in !chips.contains { $0.uploadedID == id } }
-        guard gone.count <= remaining, gone.isEmpty || host != nil else { return false }
-        if let host { add(gone, from: host) }
+        add(gone, from: host)
         forgetUploads(ids)
-        return true
     }
 
     /// Its images, for another draft: they stay as they are, uploads included.

@@ -87,25 +87,27 @@ impl Images {
         self.changes.forget = true;
     }
 
-    /// False, with nothing changed, when there is no room for them all.
-    pub fn put_back(&mut self, uploads: &[String]) -> bool {
-        let gone: Vec<_> = uploads
-            .iter()
-            .filter(|id| !self.uploaded().any(|there| there == *id))
-            .collect();
-        if gone.len() > MOST.saturating_sub(self.there.len()) {
-            return false;
-        }
+    /// How many of these aren't here any more.
+    fn gone(&self, uploads: &[String]) -> usize {
+        let gone = uploads.iter();
+        gone.filter(|id| !self.uploaded().any(|there| there == *id))
+            .count()
+    }
+
+    pub fn room_for(&self, uploads: &[String]) -> bool {
+        self.gone(uploads) <= MOST.saturating_sub(self.there.len())
+    }
+
+    pub fn put_back(&mut self, uploads: &[String]) {
+        let gone = self.gone(uploads);
         for (_, upload) in &mut self.there {
             if upload.as_ref().is_some_and(|id| uploads.contains(id)) {
                 *upload = None;
             }
         }
         // Their own ids are up to the app.
-        let new = gone.iter().map(|_| (String::new(), None));
-        self.there.extend(new);
+        self.there.extend((0..gone).map(|_| (String::new(), None)));
         self.changes.put_back.extend_from_slice(uploads);
-        true
     }
 
     pub fn into_changes(self) -> ImageChanges {

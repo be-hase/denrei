@@ -234,15 +234,13 @@ class ImageDraft {
     }
 
     /**
-     * The images of an instruction the Mac took and then dropped, back in the draft: uploaded anew
-     * when it is sent again. False, with nothing changed, when there is no room for them all.
+     * The images of an instruction the Mac took and then dropped, back in the draft, also past
+     * what an instruction takes: uploaded anew when it is sent again.
      */
-    fun putBack(ids: List<String>, host: HostConnection?): Boolean {
+    fun putBack(ids: List<String>, host: HostConnection) {
         val gone = ids.filter { id -> list.none { it.uploadedId == id } }
-        if (gone.size > remaining || gone.isNotEmpty() && host == null) return false
-        if (host != null) gone.forEach { addKept(it, host) }
+        gone.forEach { addKept(it, host) }
         forgetUploads(ids)
-        return true
     }
 
     private fun addKept(id: String, host: HostConnection) {

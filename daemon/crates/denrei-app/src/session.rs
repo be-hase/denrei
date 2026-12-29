@@ -116,10 +116,28 @@ enum SentState {
 }
 
 /// The composer as an unanswered instruction left it: its words stay there, to be sent again.
-struct Left {
+pub(crate) struct Left {
     command_id: String,
-    draft: String,
-    images: Option<Uploaded>,
+    pub draft: String,
+    /// What came back above that since: words, or none when only images did.
+    pub above: Option<String>,
+    pub images: Option<Uploaded>,
+}
+
+/// What stays in the composer once what was sent from it as `sent` goes: what came back `above` it
+/// since. None when it was changed since: all of it stays. `as_sent`: with the same images.
+pub(crate) fn rest(now: &str, sent: &str, above: Option<&str>, as_sent: bool) -> Option<String> {
+    if as_sent && same(now, sent) {
+        return Some(String::new());
+    }
+    above
+        .filter(|above| is_above(now, above, sent))
+        .map(|above| above.trim_end().to_owned())
+}
+
+/// `now` is `above`, then `sent`: of one without words, only what is above, with no line after it.
+pub(crate) fn is_above(now: &str, above: &str, sent: &str) -> bool {
+    same(now.trim_end(), format!("{above}{sent}").trim_end())
 }
 
 /// What was handed over, for the composer to have back if the Mac drops it.
@@ -129,6 +147,8 @@ struct Handed {
     text: String,
     draft: String,
     attachments: Vec<String>,
+    /// Answered: its words left the composer, and the same ones there are another instruction's.
+    gone: bool,
 }
 
 struct Call {
@@ -210,7 +230,7 @@ pub(crate) struct Session {
     pending: Vec<Arc<Pending>>,
     /// Sent or about to be, with no answer yet: any may have reached the Mac.
     unanswered: Vec<Arc<Attempt>>,
-    left: Vec<Left>,
+    pub left: Vec<Left>,
     /// The failures of an instruction sent again, for its new row.
     resent: Option<(String, u32)>,
     refused: Latest,
@@ -501,24 +521,33 @@ impl Session {
     /// Answered, or never handed to the channel: a new instruction from now on.
     pub fn settled(&mut self, command_id: &str) {
         self.unanswered.retain(|a| a.command_id != command_id);
+        self.went(command_id);
+    }
+
+    fn went(&mut self, command_id: &str) {
+        if let Some(sent) = self.handed.iter_mut().find(|h| h.id == command_id) {
+            sent.gone = true;
+        }
     }
 
     /// What the Mac says of instruction `command_id` shows that it has it, which is as good as its
     /// answer: the same words are a new instruction from now on. With `gone`, those left in the
     /// composer go, as with the answer, unless the composer was changed since.
     fn seen(&mut self, command_id: &str, gone: bool) {
-        self.settled(command_id);
+        self.unanswered.retain(|a| a.command_id != command_id);
         let Some(at) = self.left.iter().position(|l| l.command_id == command_id) else {
             return;
         };
+        self.went(command_id);
         let was = self.left.remove(at);
-        if !gone
-            || !same(&self.draft, &was.draft)
-            || !self.images.unchanged_since(was.images.as_ref())
-        {
+        if !gone {
             return;
         }
-        self.draft.clear();
+        let as_sent = self.images.unchanged_since(was.images.as_ref());
+        let Some(rest) = rest(&self.draft, &was.draft, was.above.as_deref(), as_sent) else {
+            return;
+        };
+        self.draft = rest;
         if let Some(sent) = was.images {
             self.images.clear(sent);
         }
@@ -565,6 +594,7 @@ impl Session {
             text,
             draft,
             attachments,
+            gone: false,
         });
     }
 
@@ -580,6 +610,7 @@ impl Session {
             text: text.clone(),
             draft: text.clone(),
             attachments,
+            gone: false,
         });
         if kept && !self.is_pending(&command_id) {
             self.pending.push(Arc::new(Pending {
@@ -651,6 +682,7 @@ impl Session {
         self.left.push(Left {
             command_id,
             draft,
+            above: None,
             images,
         });
         true
@@ -668,7 +700,7 @@ impl Session {
     }
 
     /// The Mac took it out of its queue. Cancelled from here, it is in the composer again, with
-    /// its images, unless something else was written there meanwhile.
+    /// its images: above what was written there meanwhile.
     fn cancelled(&mut self, command_id: &str) {
         let at = self.handed.iter().position(|h| h.id == command_id);
         let sent = at.and_then(|i| self.handed.remove(i));
@@ -681,19 +713,20 @@ impl Session {
         }
         // Still there as it was sent, when this comes before the answer to its sending: it stays.
         let left = sent.as_ref().is_some_and(|s| {
-            same(&self.draft, &s.draft) && self.images.uploaded().eq(s.attachments.iter())
+            !s.gone
+                && same(&self.draft, &s.draft)
+                && self.images.uploaded().eq(s.attachments.iter())
         });
         if !left {
-            if !self.draft.trim().is_empty() || !self.images.is_empty() {
-                return;
-            }
-            self.draft = sent.as_ref().map_or(&prompt.text, |s| &s.draft).to_owned();
+            let back = sent.as_ref().map_or(&prompt.text, |s| &s.draft).clone();
+            self.put_above(command_id, &back);
         }
         self.dropped.add(command_id);
         if let Some(sent) = sent
             && !sent.attachments.is_empty()
-            && self.images.put_back(&sent.attachments)
         {
+            // More than an instruction can have aren't thrown away: the user takes some out.
+            self.images.put_back(&sent.attachments);
             self.images_back.add(command_id);
         }
     }
@@ -722,9 +755,10 @@ impl Session {
         if sent.attachments.is_empty() {
             return true;
         }
-        if !self.images.put_back(&sent.attachments) {
+        if !self.images.room_for(&sent.attachments) {
             return false;
         }
+        self.images.put_back(&sent.attachments);
         self.images_back.add(&sent.id);
         true
     }
