@@ -1257,7 +1257,7 @@ impl Engine {
             && self
                 .sessions
                 .get(sid)
-                .is_some_and(|s| s.turn_active() && !s.aside);
+                .is_some_and(|s| s.turn_active() && !s.rec.aside);
         if held == Some(Held::Daemon) {
             // It ended without being let go: what it was given isn't known to be done.
             let why = why.unwrap_or_else(Text::it_failed);
@@ -3026,8 +3026,9 @@ impl Engine {
             return;
         }
         if s.rec.turn != TurnState::Idle {
-            // One being stopped was over for the user.
-            let cut = s.rec.turn != TurnState::Stopping;
+            // One being stopped was over for the user, and one that only stood for what a
+            // background subagent asks for was none.
+            let cut = s.rec.turn != TurnState::Stopping && !s.rec.aside;
             self.close_approvals(&sid);
             self.set_turn(&sid, TurnState::Idle, None);
             if cut {

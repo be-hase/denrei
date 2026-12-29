@@ -400,6 +400,36 @@ fn a_turn_that_a_restart_cut_is_told_unless_it_was_being_stopped() {
     }
 }
 
+/// What a background subagent asks for between turns is shown as a turn, but none is cut.
+#[test]
+fn a_restart_while_only_a_background_subagent_asks_tells_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("denrei.db");
+    let open = || Engine::new(Config::default(), Store::open(&db).unwrap()).unwrap();
+    let host = {
+        let mut t = Told::of(open());
+        t.phone("phone", &["answer", "done"]);
+        let mut w = launched(&mut t.e);
+        deliver(&mut t.e, &mut w, "go");
+        let agent =
+            json!({"id": "a1", "type": "subagent", "status": "running", "description": "Look"});
+        stop(&mut t.e, json!({"background_tasks": [agent]}));
+        assert_eq!(t.reasons(), [Reason::Done]);
+        let asks = json!({"tool_name": "Bash", "tool_input": {"command": "ls"}, "agent_id": "a1"});
+        let _wait = hook(&mut t.e, "PermissionRequest", asks);
+        let s = t.e.session(SID).unwrap();
+        assert!(s.aside && s.turn == TurnState::AwaitingApproval);
+        assert_eq!(t.reasons(), [Reason::Approval]);
+        t.host.clone()
+    };
+    let mut e = open();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    e.set_notices(tx, &host).unwrap();
+    let s = e.session(SID).unwrap();
+    assert!(!s.aside && s.turn == TurnState::Idle);
+    assert!(rx.try_recv().is_err());
+}
+
 #[test]
 fn a_mac_that_cant_send_keeps_nothing() {
     let mut e = engine();

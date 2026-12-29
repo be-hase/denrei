@@ -185,6 +185,7 @@ CREATE TABLE sessions (
   turn_state          TEXT NOT NULL,       -- idle | running | awaiting_approval | stopping
   turn_gen            INTEGER NOT NULL,    -- +1 for each new turn
   turn_origin         TEXT,                -- pc | device
+  aside               INTEGER NOT NULL DEFAULT 0,  -- 1 while no turn runs and turn_state only shows what a background subagent asks for
   turn_prompt_id      TEXT,                -- unused (NULL)
   delivery_command_id TEXT,                -- instruction handed over that nothing showed the agent received yet
   stop_requested      INTEGER NOT NULL DEFAULT 0,  -- only read, as set by Denrei up to 0.1.4

@@ -51,6 +51,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0041_unread_conversations.sql"),
     include_str!("../migrations/0042_open_modes.sql"),
     include_str!("../migrations/0043_notify.sql"),
+    include_str!("../migrations/0044_aside.sql"),
 ];
 
 /// The last diffs of a session's tools; its terms are those of the index `events_diffs`.
@@ -127,6 +128,9 @@ pub struct SessionRec {
     pub turn: TurnState,
     pub turn_gen: i64,
     pub turn_origin: Option<Origin>,
+    /// No turn runs: the one shown as awaiting approval only stands for what background
+    /// subagents ask for (`Engine::aside_turn`).
+    pub aside: bool,
     pub delivery_command_id: Option<String>,
     pub stop_requested: bool,
     pub approval_seq: i64,
@@ -738,7 +742,7 @@ impl Store {
                     turn_state, turn_gen, turn_origin, delivery_command_id, stop_requested,
                     approval_seq, created_by, created_at, last_active_at, closed_at, last_seq,
                     transcript_path, transcript_offset, title, transcript_file,
-                    transcript_echoes, transcript_reply_at
+                    transcript_echoes, transcript_reply_at, aside
              FROM sessions",
         )?;
         let rows = stmt.query_map([], session_from_row)?;
@@ -1513,8 +1517,8 @@ fn upsert_session(tx: &rusqlite::Transaction<'_>, s: &SessionRec) -> rusqlite::R
         "INSERT INTO sessions (id, agent, agent_session_id, cwd, label, surface, status, rc, rc_epoch, rc_epoch_at,
            synced, turn_state, turn_gen, turn_origin, delivery_command_id, stop_requested,
            approval_seq, created_by, created_at, last_active_at, closed_at, last_seq, transcript_path, transcript_offset,
-           title, transcript_file, transcript_echoes, transcript_reply_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)
+           title, transcript_file, transcript_echoes, transcript_reply_at, aside)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)
          ON CONFLICT (id) DO UPDATE SET cwd = excluded.cwd, label = excluded.label, surface = excluded.surface,
            status = excluded.status, rc = excluded.rc, rc_epoch = excluded.rc_epoch, rc_epoch_at = excluded.rc_epoch_at,
            synced = excluded.synced, turn_state = excluded.turn_state, turn_gen = excluded.turn_gen,
@@ -1525,7 +1529,7 @@ fn upsert_session(tx: &rusqlite::Transaction<'_>, s: &SessionRec) -> rusqlite::R
            transcript_path = excluded.transcript_path, transcript_offset = excluded.transcript_offset,
            check_turn = 0, title = excluded.title,
            transcript_file = excluded.transcript_file, transcript_echoes = excluded.transcript_echoes,
-           transcript_reply_at = excluded.transcript_reply_at",
+           transcript_reply_at = excluded.transcript_reply_at, aside = excluded.aside",
         params![
             s.id,
             s.agent.as_str(),
@@ -1556,6 +1560,7 @@ fn upsert_session(tx: &rusqlite::Transaction<'_>, s: &SessionRec) -> rusqlite::R
             (!s.transcript_echoes.is_empty())
                 .then(|| serde_json::to_string(&s.transcript_echoes).unwrap_or_default()),
             s.transcript_reply_at.map(|o| o as i64),
+            s.aside,
         ],
     )?;
     Ok(())
@@ -1595,6 +1600,7 @@ fn session_from_row(r: &Row<'_>) -> rusqlite::Result<SessionRec> {
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default(),
         transcript_reply_at: r.get::<_, Option<i64>>(27)?.map(|o| o.max(0) as u64),
+        aside: r.get(28)?,
     })
 }
 
@@ -1619,6 +1625,7 @@ mod tests {
             turn: TurnState::AwaitingApproval,
             turn_gen: 3,
             turn_origin: Some(Origin::Device),
+            aside: true,
             delivery_command_id: None,
             stop_requested: false,
             approval_seq: 2,

@@ -300,9 +300,6 @@ pub struct Session {
     /// from their files (`mac_agents`; in memory).
     mac_since: Option<i64>,
     mac_agents: Vec<denrei_proto::BackgroundTask>,
-    /// No turn runs: the one shown as awaiting approval only stands for what background
-    /// subagents ask for (`Engine::aside_turn`).
-    aside: bool,
     /// A Codex thread the daemon runs: the device whose stop waits for its driver to send
     /// the interrupt, and the generation it stops (in memory). The approvals the stop
     /// denies are denied only once the interrupt is sent (`codex_interrupt_sent`), so a stop
@@ -366,7 +363,6 @@ impl Session {
             agent_work: HashMap::new(),
             mac_since: None,
             mac_agents: Vec::new(),
-            aside: false,
             stop_denies: None,
             mac_echo: false,
             mac_calls: Vec::new(),
@@ -400,7 +396,7 @@ impl Session {
             background: self.all_background(),
             turn_at_mac: self.turn_active() && self.rec.turn_origin == Some(Origin::Pc),
             turn_gen: self.rec.turn_gen,
-            aside: self.aside,
+            aside: self.rec.aside,
             subagents: self.subagents.clone(),
         }
     }
@@ -1335,7 +1331,7 @@ impl Engine {
             s.tail_hold = None;
         }
         s.rec.turn = state;
-        s.aside &= new_turn.is_none() && state != TurnState::Idle;
+        s.rec.aside &= new_turn.is_none() && state != TurnState::Idle;
         self.dirty.insert(sid.to_owned());
         if changed {
             let (gen_, origin) = (s.rec.turn_gen, s.rec.turn_origin.unwrap_or(Origin::Pc));
@@ -1407,7 +1403,7 @@ impl Engine {
         }
         let want = if s.approvals.iter().any(|a| a.n.is_some()) {
             TurnState::AwaitingApproval
-        } else if s.aside {
+        } else if s.rec.aside {
             return self.aside_over(sid);
         } else {
             TurnState::Running
@@ -2562,6 +2558,7 @@ impl Engine {
                 turn: TurnState::Idle,
                 turn_gen: floor,
                 turn_origin: None,
+                aside: false,
                 delivery_command_id: None,
                 stop_requested: false,
                 approval_seq: floor,
@@ -3011,7 +3008,7 @@ impl Engine {
             return None;
         }
         // What a background subagent asks for is answered first.
-        if self.sessions.get(sid).is_some_and(|s| s.aside) {
+        if self.sessions.get(sid).is_some_and(|s| s.rec.aside) {
             return None;
         }
         // Its images are kept no more (past their time, or their session's gone): it isn't
@@ -3928,7 +3925,8 @@ impl Engine {
                     s.bound.insert(id.clone());
                 }
                 let position = s.queue.len();
-                let waiting = !s.aside && s.waiter.as_ref().is_some_and(|w| w.delivering.is_none());
+                let waiting =
+                    !s.rec.aside && s.waiter.as_ref().is_some_and(|w| w.delivering.is_none());
                 let busy = s.turn_active() || s.rec.turn == TurnState::Stopping;
                 if let Some(w) = &s.waiter {
                     let _ = w.tx.send(WaitSignal::Wake);
@@ -3999,7 +3997,7 @@ impl Engine {
                     return CommandResult::ok(id, Some(Text::nothing_running()));
                 }
                 // Nor is there one to stop while only a background subagent asks for something.
-                if self.sessions[sid].aside {
+                if self.sessions[sid].rec.aside {
                     return CommandResult::ok(id, Some(Text::nothing_running()));
                 }
                 let owner = Self::owner_of(device, device_id);

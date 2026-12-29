@@ -33,7 +33,7 @@ impl Engine {
         let origin = s.rec.turn_origin.unwrap_or(Origin::Device);
         self.set_turn(sid, TurnState::AwaitingApproval, Some(origin));
         if let Some(s) = self.sessions.get_mut(sid) {
-            s.aside = true;
+            s.rec.aside = true;
             s.own_turn = true;
         }
         self.carry_aside(sid);
@@ -95,7 +95,7 @@ impl Engine {
         let idle = self
             .sessions
             .get(sid)
-            .is_some_and(|s| s.rec.turn == TurnState::Idle || s.aside);
+            .is_some_and(|s| s.rec.turn == TurnState::Idle || s.rec.aside);
         if current && idle && self.rc_is_on(sid) {
             self.release_waiter(sid);
             self.background_turn(sid);
