@@ -39,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
@@ -286,8 +287,31 @@ private fun ModelChip(state: ComposerState, modifier: Modifier, onClick: () -> U
     ) {
         if (s.restarting) Spinner(14.dp)
         val style = MaterialTheme.typography.bodyMedium
-        Text(name, Modifier.weight(1f, false), MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = Ellipsis, style = style)
-        effort?.let { Text(it, color = MaterialTheme.colorScheme.outline, maxLines = 1, style = style) }
+        // The effort goes first when the row is narrow, then the name is shortened, and gone
+        // where not even a few letters of it would show.
+        Layout(
+            {
+                Text(name, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = Ellipsis, style = style)
+                effort?.let { Text(it, color = MaterialTheme.colorScheme.outline, maxLines = 1, style = style) }
+            },
+            Modifier.weight(1f, false),
+        ) { texts, room ->
+            val gap = 4.dp.roundToPx()
+            val widths = texts.map { it.maxIntrinsicWidth(room.maxHeight) }
+            val fitting = when {
+                widths.sum() + gap * (texts.size - 1) <= room.maxWidth -> texts
+                room.maxWidth < minOf(widths[0], 32.dp.roundToPx()) -> emptyList()
+                else -> texts.take(1)
+            }
+            val shown = fitting.map { it.measure(room.copy(minWidth = 0, minHeight = 0)) }
+            layout(shown.sumOf { it.width } + gap * (shown.size - 1).coerceAtLeast(0), shown.maxOfOrNull { it.height } ?: 0) {
+                var x = 0
+                for (text in shown) {
+                    text.placeRelative(x, 0)
+                    x += text.width + gap
+                }
+            }
+        }
         Icon(Icons.Default.KeyboardArrowDown, null, Modifier.size(16.dp), MaterialTheme.colorScheme.outline)
     }
 }
