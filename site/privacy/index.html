@@ -30,7 +30,7 @@
 
 <main id="main" class="wrap">
   <h1>Privacy Policy</h1>
-  <p class="updated">Last updated: 2026-12-29</p>
+  <p class="updated">Last updated: 2026-12-30</p>
 
   <p>This policy covers Denrei: the Denrei apps for iPhone and iPad, with their extensions, and for Android, Denrei for Mac, and the gateway that the official builds use. Denrei is published by the GitHub user <a href="https://github.com/be-hase">be-hase</a> (“we” below).</p>
 
@@ -99,13 +99,13 @@
     <li><strong>Keys.</strong> The device's signing key is protected by the Secure Enclave where the device has one; its decryption key is kept in the Keychain. Both are kept only on this device, and a backup doesn't move them to another device.</li>
     <li><strong>Paired Macs.</strong> The Macs you paired, with what the app needs to find and reach them: their keys and addresses, and the grants that let the app reach them through the gateway.</li>
     <li><strong>The conversation</strong> is shown from memory and loaded again from the Mac when the app connects. A short list of sessions is kept for the widget and the share sheet.</li>
-    <li><strong>Files in the app's storage:</strong> text, links and images shared from other apps until they are sent or discarded, a request to start a session that the Mac hasn't answered yet, with its first instruction, and a cache of images (at most 200 MiB; an image not used for 7 days is removed).</li>
+    <li><strong>Files in the app's storage:</strong> text, links and images shared from other apps until they are sent or discarded, a request to start a session that the Mac hasn't answered yet, with its first instruction, text you wrote that the Mac doesn't have yet (until it does or you erase it; for a session the Mac no longer lists, until the app next connects to the Mac after 7 days without a change; removed too when you forget the Mac, and never in backups), and a cache of images (at most 200 MiB; an image not used for 7 days is removed).</li>
     <li><strong>Settings</strong>, and a debug log that holds no content, only events, ids, Mac names and network addresses. The debug log stays on the device unless you share it.</li>
   </ul>
   <h3>On your Android device</h3>
   <ul>
     <li><strong>Keys and paired Macs.</strong> The device's signing key is made in the Android Keystore and never leaves it. Its decryption keys and the list of paired Macs are stored encrypted with a key of the Keystore.</li>
-    <li>The conversation, what the widget shows, a request to start a session that waits for an answer, the cache of images, settings and the debug log are handled as on the iPhone. None of it is in Android's backups.</li>
+    <li>The conversation, what the widget shows, a request to start a session that waits for an answer, unsent text, the cache of images, settings and the debug log are handled as on the iPhone. None of it is in Android's backups.</li>
   </ul>
   <p>Images you send are resized, and their location metadata removed, before they leave the device.</p>
 
