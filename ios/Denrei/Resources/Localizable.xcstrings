@@ -4729,6 +4729,16 @@
         }
       }
     },
+    "Resume to edit and send it." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "再開すると、編集して送信できます。"
+          }
+        }
+      }
+    },
     "Resumes a past conversation" : {
       "localizations" : {
         "ja" : {
@@ -7027,6 +7037,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Denreiのロックを解除"
+          }
+        }
+      }
+    },
+    "Unsent Instruction" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未送信の指示"
           }
         }
       }

@@ -60,6 +60,11 @@ class AppModel(
     /** Something shared from another app, until a session for it is chosen. */
     var shared by mutableStateOf<Shared?>(null)
 
+    /** Another one before that comes with it. */
+    fun share(more: Shared) {
+        shared = shared?.plus(more) ?: more
+    }
+
     /** How many sessions need the user changed. */
     var attentionChanged: () -> Unit = {}
 

@@ -83,7 +83,7 @@ class MainActivity : FragmentActivity() {
             model.openHost = host
             model.openSession = host to session
         }
-        Shared.of(intent, packageName)?.let { model.shared = it }
+        Shared.of(intent, packageName)?.let(model::share)
         val link = intent.data ?: return
         // Asked about before anything is sent (PairSheet).
         if (link.scheme == "denrei" && link.host == "pair") model.pendingLink = link.toString()

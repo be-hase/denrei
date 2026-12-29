@@ -108,6 +108,13 @@ final class NewSessionForm: Identifiable {
         images.clear(keeping: Set(keeps))
     }
 
+    /// What is written goes to the composer of `session`, which is opened in place of this form.
+    func give(to session: SessionModel) {
+        let given = images.handOver()
+        host.launching.lend(given)
+        session.does(CoreCall("given", ["text": prompt, "images": given.map(\.id.uuidString)]))
+    }
+
     // MARK: Picking
 
     func pick(agent: Agent) {

@@ -258,8 +258,9 @@ class ImageDraft {
         }
     }
 
-    /** Its images, for another draft: they stay as they are, uploads included. */
-    fun handOver(): List<ImageChip> = list.toList().also { list.clear() }
+    /** Its images, or those of [ids], for another draft: they stay as they are, uploads included. */
+    fun handOver(ids: Set<String>? = null): List<ImageChip> =
+        list.filter { ids == null || it.id in ids }.also { list.removeAll(it) }
 
     fun take(given: List<ImageChip>, host: HostConnection) {
         if (given.isEmpty()) return

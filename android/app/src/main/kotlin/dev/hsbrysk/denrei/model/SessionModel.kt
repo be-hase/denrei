@@ -215,6 +215,20 @@ class SessionModel(summary: SessionSummary, val host: HostConnection) {
     /** The core has it do [what]: its answer, with what changed shown. */
     private fun did(what: String, vararg fields: Pair<String, Any?>): JsonElement? = host.did(id, what, *fields)
 
+    /** What follows the slash command of [written] in the composer, or null if it isn't there any more. */
+    fun follows(written: String): String? {
+        val command = written.trim().takeWhile { !it.isWhitespace() }.ifEmpty { return null }
+        val now = draft.trim()
+        if (!now.startsWith(command)) return null
+        val rest = now.drop(command.length)
+        return if (rest.isEmpty() || rest.first().isWhitespace()) rest.trim() else null
+    }
+
+    /** Words and images written elsewhere for it: they go after what the composer has. */
+    fun given(text: String, images: List<String>) {
+        did("given", "text" to text, "images" to images)
+    }
+
     // The approval
 
     val approvalActionable get() = approval != null && !catchingUp

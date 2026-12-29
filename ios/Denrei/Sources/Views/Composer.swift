@@ -398,3 +398,34 @@ struct ComposerBackdrop: View {
         .allowsHitTesting(false)
     }
 }
+
+/// What an ended session's composer still has, while **Resume** is in its place.
+struct UnsentView: View {
+    let session: SessionModel
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Unsent Instruction").font(.footnote).foregroundStyle(.secondary)
+                Spacer()
+                if !session.draft.isEmpty {
+                    Button(copied ? "Copied" : "Copy") {
+                        UIPasteboard.general.string = session.draft
+                        copied = true
+                    }
+                    .font(.footnote)
+                }
+            }
+            ImageChipsView(draft: session.images, locked: true)
+            if !session.draft.isEmpty {
+                Text(session.draft).lineLimit(4).frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Text("Resume to edit and send it.").font(.footnote).foregroundStyle(.secondary)
+        }
+        .padding(12)
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20))
+        .padding(.top, 8)
+        .onChange(of: session.draft) { copied = false }
+    }
+}

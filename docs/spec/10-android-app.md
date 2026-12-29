@@ -49,7 +49,8 @@ The look is Material's, in the colors of [the iOS app](07-ios-app.md#colors), it
 The app takes text and images from other apps' share sheets. It shows what was shared and the sessions that haven't ended, by Mac, the most recently used first; a Mac that isn't connected can be connected to from there. The chosen session opens with the text and the images in its composer, after what was written there, and the user sends them. Nothing is sent before, and nothing is kept for later.
 
 - A page's title, when the app that shares gives it apart from the link, goes on a line before it.
-- Images beyond what an instruction takes are left out.
+- All images come, also past what an instruction takes: the user removes some before sending.
+- What is shared while the sheet still asks for a session is added to what it has.
 - Only what other apps provide is read (`content:` links, none of the app's own files).
 - With the app locked, the sheet comes after it is unlocked.
 

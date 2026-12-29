@@ -236,10 +236,10 @@ final class Launching {
     }
 
     /// The Mac opened the conversation as launch `id`: what was written goes to its composer, the
-    /// text once.
-    func giveDraft(_ text: String?, of id: String, images: ImageDraft? = nil) {
+    /// text once. Of `images`, only those of `only` if that is given.
+    func giveDraft(_ text: String?, of id: String, images: ImageDraft? = nil, only: Set<ImageChip.ID>? = nil) {
         guard let text else { return }
-        let given = images?.handOver() ?? []
+        let given = images?.handOver(only) ?? []
         lend(given)
         does(CoreCall("give_draft", ["text": text, "launch": id, "images": given.map(\.id.uuidString)]))
     }
@@ -459,6 +459,53 @@ extension HostConnection {
             try? await Task.sleep(for: .milliseconds(200))
         }
         return nil
+    }
+
+    /// Launches a new session in `session`'s directory with its settings, and ends that one with
+    /// `end` once the new one has started, so one that can't be launched costs nothing. `args`, what
+    /// follows the command it was asked for with, and the composer's images go to the new one's
+    /// composer then: as they are by then while the command is still there, and as they were if
+    /// something else is written in its place.
+    func renew(_ session: SessionModel, end: Command.Op, args: String) async throws {
+        let s = session.summary
+        let place = session.may.fresh
+        let request = LaunchRequest(
+            agent: s.agent,
+            candidate: LaunchCandidate(name: URL(fileURLWithPath: place.path).lastPathComponent, path: place.path,
+                                       lastUsed: 0, git: place.worktree),
+            worktree: place.worktree, prompt: "", settings: s.launchSettings)
+        // Alone there: something may have come after it since it was asked about.
+        if args.isEmpty, session.draft.hasPrefix("/"), session.follows(session.draft) == "" { session.draft = "" }
+        let (written, images) = (session.draft, Set(session.images.chips.map(\.id)))
+        var ended = false
+        let id: String
+        do {
+            id = try await launch(request)
+        } catch let failed as CommandFailed where failed.code == "limit" {
+            // The list is full: this one makes room.
+            try await send(end)
+            ended = true
+            id = try await launch(request)
+        }
+        openLaunch = id
+        guard let started = await started(launch: id) else {
+            if !ended { session.localNotice(String(localized: "This session is still open: the new one hadn't started after two minutes.")) }
+            return
+        }
+        guard started else { return }
+        if let args = session.follows(written) {
+            session.draft = ""
+            launching.giveDraft(args, of: id, images: session.images)
+        } else {
+            launching.giveDraft(args, of: id, images: session.images, only: images)
+        }
+        if ended { return }
+        do {
+            try await send(end)
+        } catch {
+            // This session's screen is gone: it says so when it is opened.
+            session.localNotice(error.words(for: .end).text, level: .warn)
+        }
     }
 
     /// Asks the Mac for `session`'s slash commands (`commands.list`). `old`: only if there are none, or

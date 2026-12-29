@@ -48,8 +48,9 @@ struct NewSessionView: View {
                             ConversationPicker(form: form, open: { conversation in
                                 let session = "\(agent.rawValue):\(conversation)"
                                 // It is in the list already: there, in place of this form.
-                                guard host.sessions[session].map({ $0.section != .ended }) == true else { return nil }
+                                guard let listed = host.sessions[session], listed.section != .ended else { return nil }
                                 return {
+                                    form.give(to: listed)
                                     dismiss()
                                     model.open(host: host.id, session: session)
                                 }

@@ -164,10 +164,11 @@ final class ImageDraft {
         forgetUploads(ids)
     }
 
-    /// Its images, for another draft: they stay as they are, uploads included.
-    func handOver() -> [ImageChip] {
-        defer { chips = [] }
-        return chips
+    /// Its images, or those of `ids`, for another draft: they stay as they are, uploads included.
+    func handOver(_ ids: Set<ImageChip.ID>? = nil) -> [ImageChip] {
+        let given = chips.filter { ids?.contains($0.id) ?? true }
+        chips.removeAll { chip in given.contains { $0.id == chip.id } }
+        return given
     }
 
     /// Images another draft handed over, all of them, also past what an instruction takes. Those already

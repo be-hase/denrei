@@ -152,6 +152,15 @@ final class SessionModel: Identifiable {
     /// Has the core do `what`, and shows what changed. Its answer.
     func did<Answer: Decodable>(_ what: CoreCall) -> Answer? { host.did(id, what) }
 
+    /// What follows the slash command of `written` in the composer, or nil if it isn't there any more.
+    func follows(_ written: String) -> String? {
+        guard let command = written.split(whereSeparator: \.isWhitespace).first else { return nil }
+        let now = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard now.hasPrefix(command) else { return nil }
+        let rest = now.dropFirst(command.count)
+        return rest.first?.isWhitespace ?? true ? rest.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+    }
+
     func does(_ what: CoreCall) { let _: Nothing? = host.did(id, what) }
 
     // The approval

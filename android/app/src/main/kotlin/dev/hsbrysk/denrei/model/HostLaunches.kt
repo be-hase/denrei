@@ -104,10 +104,13 @@ class Launching(private val host: HostConnection, private val kept: Kept) {
         did("keep", "request" to request.json, "launch" to id, "command" to commandId)
     }
 
-    /** The Mac opened the conversation: what was written goes to its composer, the text once. */
-    fun giveDraft(text: String?, id: String, images: ImageDraft? = null) {
+    /**
+     * The Mac opened the conversation: what was written goes to its composer, the text once. Of
+     * [images], only those of [only] if that is given.
+     */
+    fun giveDraft(text: String?, id: String, images: ImageDraft? = null, only: Set<String>? = null) {
         if (text == null) return
-        val given = images?.handOver().orEmpty()
+        val given = images?.handOver(only).orEmpty()
         given.associateByTo(chips) { it.id }
         did("give_draft", "text" to text, "launch" to id, "images" to given.map { it.id })
     }

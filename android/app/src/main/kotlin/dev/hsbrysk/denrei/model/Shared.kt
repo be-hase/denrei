@@ -6,6 +6,9 @@ import androidx.core.content.IntentCompat
 
 /** What another app shared: put in the composer of the session the user chooses, and sent there. */
 class Shared(val text: String, val images: List<Uri>) {
+    /** Shared before a session was chosen for this: both go there. */
+    operator fun plus(next: Shared) = Shared(appended(text, next.text), images + next.images)
+
     companion object {
         /** Null when it isn't a share, or there is nothing in it that an instruction takes. */
         fun of(intent: Intent, ownPackage: String): Shared? {

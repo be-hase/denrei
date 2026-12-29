@@ -116,7 +116,7 @@ private sealed interface Question {
     data class Compact(val args: String) : Question
 
     /** With the End that goes with it, as the question came up. */
-    data class Renew(val end: Op) : Question
+    data class Renew(val end: Op, val args: String) : Question
 
     data object Plan : Question
 
@@ -163,11 +163,15 @@ private class SessionUi(val host: HostConnection, val session: SessionModel, val
         if (command.isLocal) return local(command.name, args)
         when (command.run) {
             SlashCommand.Run.SETTINGS -> {
-                session.draft = ""
+                // What follows /plan is an instruction: it stays, to be sent once the mode is Plan.
+                if (command.name != "plan" || args.isEmpty()) session.draft = ""
                 val blocked = session.may.settingsBlocked
                 when {
                     command.name != "plan" -> over = Over.SETTINGS
-                    session.summary.settings.mode == "plan" -> toast = tr("This session is already in Plan mode.")
+                    session.summary.settings.mode == "plan" -> {
+                        session.draft = args
+                        toast = tr("This session is already in Plan mode.")
+                    }
                     blocked != null -> error = blocked
                     else -> question = Question.Plan
                 }
@@ -181,7 +185,7 @@ private class SessionUi(val host: HostConnection, val session: SessionModel, val
             SlashCommand.Run.NEW_SESSION -> {
                 val end = host.endCommand(session)
                 // A new worktree doesn't have what wasn't committed in this one.
-                if (session.may.endAsks || session.may.freshWorktree) question = Question.Renew(end) else renew(end)
+                if (session.may.endAsks || session.may.freshWorktree) question = Question.Renew(end, args) else renew(end, args)
             }
             else -> {}
         }
@@ -267,9 +271,11 @@ private class SessionUi(val host: HostConnection, val session: SessionModel, val
     }
 
     fun plan() {
+        val written = session.draft
         main.launch {
             try {
                 apply("plan")
+                session.follows(written)?.let { session.draft = it }
             } catch (e: Trouble) {
                 error = LaunchRefusal.text(e, LaunchRefusal.Kind.SETTINGS)
             }
@@ -278,15 +284,19 @@ private class SessionUi(val host: HostConnection, val session: SessionModel, val
 
     /**
      * Launches a new session in this one's place with its settings, and ends this one once that has
-     * started: one that can't be launched costs nothing.
+     * started: one that can't be launched costs nothing. [args], what follows the command, and the
+     * composer's images go to the new one's composer then: as they are by then while the command is
+     * still there, and as they were if something else is written in its place.
      */
-    fun renew(end: Op) {
+    fun renew(end: Op, args: String) {
         val s = session.summary
         val (path, worktree) = session.may.run { freshPath to freshWorktree }
         val request = LaunchRequest(
             s.agent, LaunchCandidate(fileName(path), path, 0, worktree), worktree = worktree, settings = s.settings,
         )
-        session.draft = ""
+        // Alone there: something may have come after it since it was asked about, shared from another app.
+        if (args.isEmpty() && session.draft.startsWith("/") && session.follows(session.draft) == "") session.draft = ""
+        val (written, images) = session.draft to session.images.chips.map { it.id }.toSet()
         main.launch {
             var ended = false
             try {
@@ -300,16 +310,18 @@ private class SessionUi(val host: HostConnection, val session: SessionModel, val
                     host.launch(request)
                 }
                 if (screens.shows(host, session.id)) screens.launch(host, id)
-                if (ended) return@launch
                 when (host.started(id)) {
                     true -> try {
-                        host.send(end)
+                        val now = session.follows(written)
+                        if (now != null) session.draft = ""
+                        host.launching.giveDraft(now ?: args, id, session.images, images.takeIf { now == null })
+                        if (!ended) host.send(end)
                     } catch (e: Trouble) {
                         // This session's screen is gone: it says so when it is opened.
                         session.notice(LaunchRefusal.words(e, LaunchRefusal.Kind.END), Level.WARN)
                     }
                     false -> {}
-                    null -> session.notice(tr("This session is still open: the new one hadn't started after two minutes."))
+                    null -> if (!ended) session.notice(tr("This session is still open: the new one hadn't started after two minutes."))
                 }
             } catch (e: Trouble) {
                 error = LaunchRefusal.text(e, LaunchRefusal.Kind.START)
@@ -581,6 +593,7 @@ private fun Bottom(ui: SessionUi, composer: ComposerState, room: Dp) = Column(Mo
     if (session.may.openAtMac && s.rc) AtMacBanner(host, session)
     if (mac != null) ElsewhereBanner(host, session, mac, composer.voice.active) else if (session.may.archived) ArchivedBanner(host, session)
     if (session.may.resume) {
+        if (session.draft.isNotBlank() || !session.images.isEmpty) Unsent(session)
         BigButton(tr("Resume"), host.online) { ui.over = Over.RESUME }
     } else {
         Composer(composer, room - 180.dp, { ui.over = Over.SETTINGS }, { ui.over = Over.MODES }, ui::stop)
@@ -711,7 +724,7 @@ private fun Questions(ui: SessionUi) {
                 tr("A new session starts in the same directory with the same settings.")
             },
             tr("End and Start New"), onDismiss = close,
-        ) { ui.renew(asked.end) }
+        ) { ui.renew(asked.end, asked.args) }
         Question.Plan -> Confirm(
             tr("Switch to Plan mode?"),
             when {

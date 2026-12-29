@@ -643,6 +643,17 @@ mod tests {
     }
 
     #[test]
+    fn what_was_written_elsewhere_goes_after_what_is_written() {
+        for (written, left) in [("", "one"), ("two", "two one"), ("one", "one")] {
+            let mut app = App::new();
+            app.write(written);
+            app.call(json!({"s": "a", "do": {"given": {"text": " one\n", "images": ["i1"]}}}));
+            assert_eq!(app.shown["draft"], left, "{written}");
+            assert_eq!(app.told, json!({"take": ["i1"]}));
+        }
+    }
+
+    #[test]
     fn one_cancelled_comes_back_above_what_is_written() {
         // What is written meanwhile, and what is there then.
         for (written, left) in [

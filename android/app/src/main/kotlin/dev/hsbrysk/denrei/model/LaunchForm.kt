@@ -110,6 +110,13 @@ class LaunchForm internal constructor(private val host: HostConnection, private 
         tell("open", jsonOf("agent" to agent, "remembered" to JsonObject(remembered)))
     }
 
+    /** What is written goes to the composer of [session], which is opened in place of this form. */
+    fun give(session: SessionModel) {
+        val given = images.handOver()
+        host.launching.lend(given)
+        session.given(prompt, given.map { it.id })
+    }
+
     /** Given up, not only closed by the lock. */
     fun cancel() {
         val keeps = (did("cancel") as? JsonArray).orEmpty().mapNotNull { it.text }

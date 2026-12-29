@@ -27,6 +27,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -38,6 +39,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -287,5 +289,30 @@ private fun ModelChip(state: ComposerState, modifier: Modifier, onClick: () -> U
         Text(name, Modifier.weight(1f, false), MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = Ellipsis, style = style)
         effort?.let { Text(it, color = MaterialTheme.colorScheme.outline, maxLines = 1, style = style) }
         Icon(Icons.Default.KeyboardArrowDown, null, Modifier.size(16.dp), MaterialTheme.colorScheme.outline)
+    }
+}
+
+/** What an ended session's composer still has, while Resume is in its place. */
+@Composable
+fun Unsent(session: SessionModel) {
+    val context = LocalContext.current
+    Surface(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp), RoundedCornerShape(20.dp), MaterialTheme.colorScheme.surfaceContainerHigh,
+    ) {
+        Column(Modifier.padding(start = 16.dp, end = 4.dp, bottom = 12.dp)) {
+            Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    tr("Unsent Instruction"), Modifier.weight(1f), MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelLarge,
+                )
+                if (session.draft.isNotEmpty()) TextButton({ context.copyText(session.draft) }) { Text(tr("Copy")) }
+            }
+            ImageChips(session.images, true)
+            if (session.draft.isNotEmpty()) Text(session.draft, Modifier.padding(end = 12.dp), maxLines = 4, overflow = Ellipsis)
+            Text(
+                tr("Resume to edit and send it."), Modifier.padding(top = 4.dp), MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
     }
 }

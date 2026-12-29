@@ -28,7 +28,7 @@ fun ShareSheet(shared: Shared, onDismiss: () -> Unit) {
     val resolver = LocalContext.current.contentResolver
     fun choose(host: HostConnection, session: SessionModel) {
         session.draft = Shared.appended(session.draft, shared.text)
-        shared.images.take(session.images.remaining).forEach { uri ->
+        shared.images.forEach { uri ->
             session.images.add(model.preferences.images) { resolver.openInputStream(uri)?.use { it.readImage() } }
         }
         if (!host.online) model.connect(host.id)

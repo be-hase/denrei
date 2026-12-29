@@ -24,6 +24,8 @@ struct SessionView: View {
     @State private var renewing: SlashCommand?
     /// The End that goes before the new session, as its confirmation came up.
     @State private var renewingEnd: Command.Op?
+    /// What is written after `/clear`, for the new session's composer.
+    @State private var renewingWith = ""
     /// `/plan` chosen, until it is confirmed.
     @State private var planning = false
     /// `/rename` chosen without a name: the name being written.
@@ -131,10 +133,13 @@ struct SessionView: View {
                 }
                 if session.may.resume {
                     // Ended: in place of the composer, what goes on with its conversation.
-                    ProminentButton("Resume") { resuming = host.resuming(session) }
-                        .disabled(host.state != .online)
+                    VStack(spacing: 0) {
+                        if !session.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !session.images.isEmpty { UnsentView(session: session) }
+                        ProminentButton("Resume") { resuming = host.resuming(session) }
+                            .disabled(host.state != .online)
+                            .padding(.vertical, 8)
+                    }
                         .padding(.horizontal, TextStyles.side)
-                        .padding(.vertical, 8)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
                 } else {
                     Composer(session: session, host: host,
@@ -447,8 +452,10 @@ struct SessionView: View {
         if command.isLocal { return local(command.name, args) }
         switch command.run {
         case .settings where command.name == "plan":
-            session.draft = ""
+            // What follows it is an instruction: it stays, to be sent once the mode is Plan.
+            if args.isEmpty { session.draft = "" }
             if session.summary.launchSettings.mode == "plan" {
+                session.draft = args
                 toast = String(localized: "This session is already in Plan mode.")
             } else if let blocked = session.may.settingsBlocked {
                 error = blocked
@@ -467,6 +474,7 @@ struct SessionView: View {
             run(command: command.name, args)
         case .newSession:
             renewingEnd = session.endCommand
+            renewingWith = args
             // A new worktree doesn't have what wasn't committed in this one.
             if session.may.endAsks || session.may.fresh.worktree { renewing = command } else { renew() }
         default:
@@ -508,9 +516,11 @@ struct SessionView: View {
 
     /// `/plan`: the settings it runs with, in Plan mode, as Model and Effort would apply them.
     private func plan() {
+        let written = session.draft
         Task {
             do {
                 try await apply(mode: "plan")
+                if let args = session.follows(written) { session.draft = args }
             } catch {
                 self.error = error.words(for: .settings).text
             }
@@ -537,46 +547,11 @@ struct SessionView: View {
         if session.may.endAsks { ending = request } else { run(request.command, quiet: true) }
     }
 
-    /// Launches a new session in this one's directory with its settings, and ends this one once
-    /// that has started, so one that can't be launched costs nothing; the new launch's screen
-    /// shows how it starts.
+    /// Starts a new session in this one's place, whose launch's screen shows how it starts.
     private func renew() {
-        let s = session.summary
-        let place = session.may.fresh
-        let request = LaunchRequest(
-            agent: s.agent,
-            candidate: LaunchCandidate(name: URL(fileURLWithPath: place.path).lastPathComponent, path: place.path,
-                                       lastUsed: 0, git: place.worktree),
-            worktree: place.worktree, prompt: "", settings: s.launchSettings)
-        let end = renewingEnd ?? session.endCommand
-        session.draft = ""
+        let (end, args) = (renewingEnd ?? session.endCommand, renewingWith)
         Task {
-            var ended = false
-            do {
-                let id: String
-                do {
-                    id = try await host.launch(request)
-                } catch let failed as HostConnection.CommandFailed where failed.code == "limit" {
-                    // The list is full: this one makes room.
-                    try await host.send(end)
-                    ended = true
-                    id = try await host.launch(request)
-                }
-                host.openLaunch = id
-                guard !ended, let started = await host.started(launch: id) else {
-                    if !ended { session.localNotice(String(localized: "This session is still open: the new one hadn't started after two minutes.")) }
-                    return
-                }
-                guard started else { return }
-                do {
-                    try await host.send(end)
-                } catch {
-                    // This session's screen is gone: it says so when it is opened.
-                    session.localNotice(error.words(for: .end).text, level: .warn)
-                }
-            } catch {
-                self.error = error.words(for: .start).text
-            }
+            do { try await host.renew(session, end: end, args: args) } catch { self.error = error.words(for: .start).text }
         }
     }
 

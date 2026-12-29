@@ -263,10 +263,11 @@ fun NewSessionSheet(host: HostConnection, launched: (String) -> Unit, open: (Str
             form.past, form.picked,
             open = { c ->
                 // It is in the list of sessions already: there, in place of this form.
-                "${form.agent}:${c.id}".takeIf { id -> host.sessions[id]?.let { it.section != Section.ENDED } == true }?.let { id ->
+                host.sessions["${form.agent}:${c.id}"]?.takeIf { it.section != Section.ENDED }?.let { session ->
                     {
+                        form.give(session)
                         close()
-                        open(id)
+                        open(session.id)
                     }
                 }
             },

@@ -87,6 +87,11 @@ enum Do {
     Write {
         text: String,
     },
+    /// Words and images written elsewhere for it: they go after what the composer has.
+    Given {
+        text: String,
+        images: Vec<String>,
+    },
     /// Something in the composer.
     Composer(ComposerCall),
     /// An instruction goes out: the command to send it with.
@@ -587,6 +592,7 @@ impl Host {
         };
         match what {
             Do::Write { text } => session.draft = text,
+            Do::Given { text, images } => session.given(text.trim(), images),
             Do::Attempt {
                 text,
                 attachments,
