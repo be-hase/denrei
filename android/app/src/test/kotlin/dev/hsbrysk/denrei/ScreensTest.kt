@@ -171,6 +171,11 @@ class ScreensTest {
             tap("New Session")
             tap("shop")
         }
+        visit("new-session-sent", null) {
+            tap("New Session")
+            tap("shop")
+            tap("Launch")
+        }
         visit("new-session-settings", null) {
             tap("New Session")
             tap("Model and Permissions")

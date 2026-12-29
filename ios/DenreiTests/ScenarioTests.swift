@@ -90,7 +90,7 @@ final class ScenarioRun {
     private var answers: [String: JSONValue] = [:]
     private var tasks: [String: BackgroundTasks] = [:]
     /// New Session, while it is open, and the launch it closed with.
-    private var form: NewSessionForm?
+    private(set) var form: NewSessionForm?
     private var opened: String?
     private var resume: ResumeForm?
     /// The composer of the session on screen, and the slash commands it had the app run.
@@ -638,6 +638,7 @@ final class ScenarioRun {
             "conversations_error": text(form.past.error), "conversation": text(form.picked?.id),
             "conversation_title": text(form.picked?.title), "written": flag(form.hasWritten), "reads": flag(form.reads),
             "ready": flag(form.ready), "locked": flag(form.locked), "editing": flag(form.editing), "launching": flag(form.launching),
+            "tells_unanswered": flag(form.tellsUnanswered),
             "asks": form.asking.map { .string(AtMac.label($0)) }, "alert": text(form.error),
         ]) { $1 }
     }

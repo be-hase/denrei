@@ -62,6 +62,8 @@ final class NewSessionForm: Identifiable {
     /// sent: one sent unchanged keeps its command id, so the Mac doesn't start it twice.
     private(set) var editing = false
     private(set) var launching = false
+    /// The unanswered request is shown, with what can be done about it: not while one is sent for the first time.
+    private(set) var tellsUnanswered = false
     private var asked: AtMac?
     /// What the past conversation picked does at the Mac, while what becomes of that is asked.
     var asking: AtMac? {
@@ -358,6 +360,7 @@ extension NewSessionForm: CoreMirror {
         case "locked": try set(\.locked, name, fields)
         case "editing": try set(\.editing, name, fields)
         case "launching": try set(\.launching, name, fields)
+        case "tells_unanswered": try set(\.tellsUnanswered, name, fields)
         case "asking": try set(\.asked, name, fields)
         case "error": try set(\.failure, name, fields)
         case "launched": try set(\.launched, name, fields)

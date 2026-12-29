@@ -110,7 +110,7 @@ struct NewSessionView: View {
                     .font(.title3)
                 }
                 .disabled(locked)
-                if let unanswered = host.unansweredLaunch {
+                if form.tellsUnanswered, let unanswered = host.unansweredLaunch {
                     Section {
                         let r = unanswered.request
                         Text(r.worktree
@@ -134,9 +134,12 @@ struct NewSessionView: View {
                     } header: {
                         Text("Not answered yet")
                     } footer: {
-                        Text(form.editing
-                             ? "Launch sends the request as changed below; sent unchanged, it still won't start twice."
-                             : "The Mac didn't answer this launch. Launch sends it again, so it won't start twice.")
+                        // Sent again, it is waited for: there is nothing to tap.
+                        if !form.launching {
+                            Text(form.editing
+                                 ? "Launch sends the request as changed below; sent unchanged, it still won't start twice."
+                                 : "The Mac didn't answer this launch. Launch sends it again, so it won't start twice.")
+                        }
                     }
                     .disabled(form.launching)
                 }

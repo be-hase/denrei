@@ -146,7 +146,7 @@ fun NewSessionSheet(host: HostConnection, launched: (String) -> Unit, open: (Str
     ) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding(), contentPadding = PaddingValues(bottom = 32.dp)) {
             if (!host.online) item("offline") { Footnote(tr("Launches are sent only while connected to the Mac.")) }
-            launching.unanswered?.let { item("unanswered") { Unanswered(host, form) } }
+            if (form.tellsUnanswered) item("unanswered") { Unanswered(host, form) }
             item("agent") {
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(16.dp)) {
                     Agent.all.forEachIndexed { i, agent ->
@@ -295,6 +295,8 @@ private fun Unanswered(host: HostConnection, form: LaunchForm) {
             SmallButton(tr("Change the Request"), !form.launching, onClick = form::change)
         }
     }
+    // Sent again, it is waited for: there is nothing to tap.
+    if (form.launching) return
     Footnote(
         if (form.editing) {
             tr("Launch sends the request as changed below; sent unchanged, it still won't start twice.")

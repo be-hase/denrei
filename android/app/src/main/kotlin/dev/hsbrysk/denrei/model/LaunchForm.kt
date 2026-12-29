@@ -80,6 +80,10 @@ class LaunchForm internal constructor(private val host: HostConnection, private 
     var launching by mutableStateOf(false)
         private set
 
+    /** The unanswered request is shown, with what can be done about it: not while one is sent for the first time. */
+    var tellsUnanswered by mutableStateOf(false)
+        private set
+
     /** What the conversation picked does at the Mac, while what becomes of that is asked. */
     var asking by mutableStateOf<AtMac?>(null)
         private set
@@ -285,6 +289,7 @@ class LaunchForm internal constructor(private val host: HostConnection, private 
             "locked" -> locked = value.isTrue
             "editing" -> editing = value.isTrue
             "launching" -> launching = value.isTrue
+            "tells_unanswered" -> tellsUnanswered = value.isTrue
             "asking" -> asking = AtMac.of(o)
             "error" -> failure = value
             "launched" -> launched = value.text

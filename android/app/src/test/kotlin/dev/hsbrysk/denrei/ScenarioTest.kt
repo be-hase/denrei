@@ -676,6 +676,7 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
         "conversations_more" to form.past.more, "conversations_loading" to form.past.loading, "conversations_error" to form.past.error,
         "conversation" to form.picked?.id, "conversation_title" to form.picked?.title, "written" to form.hasWritten, "reads" to form.opens,
         "ready" to form.ready, "locked" to form.locked, "editing" to form.editing, "launching" to form.launching,
+        "tells_unanswered" to form.tellsUnanswered,
         "asks" to form.asking?.let<AtMac, String>(::atMacLabel), "alert" to (host.launching.settled?.refusal ?: form.error),
     )
 

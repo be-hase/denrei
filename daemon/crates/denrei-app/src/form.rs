@@ -126,6 +126,8 @@ pub(crate) struct Form {
     /// The unanswered launch is being changed. It stays kept until another request is sent.
     editing: bool,
     launching: bool,
+    /// What is being launched wasn't sent before: there is no answer to miss yet.
+    first: bool,
     /// The uploads for the launch were asked for again.
     again_uploaded: bool,
     /// What the conversation picked does at the Mac, while what becomes of that is asked.
@@ -322,7 +324,7 @@ impl Form {
         self.picked.as_ref()?.mac.as_ref()
     }
 
-    fn view(&self, mac: &Mac, unanswered: bool) -> [(&'static str, Value); 23] {
+    fn view(&self, mac: &Mac, unanswered: bool) -> [(&'static str, Value); 24] {
         let resending = unanswered && !self.editing;
         let draft = self.draft(mac);
         let resumes = mac.resumes(&self.agent) && !self.past.unsupported;
@@ -356,6 +358,11 @@ impl Form {
             ("locked", (self.launching || resending).into()),
             ("editing", self.editing.into()),
             ("launching", self.launching.into()),
+            // The unanswered request is shown, with what can be done about it.
+            (
+                "tells_unanswered",
+                (unanswered && !(self.launching && self.first)).into(),
+            ),
             ("asking", json!(self.asking)),
             ("error", json!(self.error)),
             ("launched", json!(self.launched)),
@@ -711,6 +718,7 @@ impl Host {
             FormDo::Unsendable { why } => form.error = Some(why),
             FormDo::Upload {} => {
                 form.launching = true;
+                form.first = false;
                 form.again_uploaded = false;
                 let refused = launches.refused.iter().cloned().collect();
                 form.images.push(ImageDo::Forget(refused));
@@ -863,6 +871,7 @@ impl Host {
         let own = Draft::own(&agent, Choice::of(o), &self.mac, &o.text("path"));
         form.remembered.insert(agent, own.clone());
         form.launching = true;
+        form.first = !resent;
         let mut send = serde_json::to_value(&attempt)?;
         send["resent"] = resent.into();
         send["own"] = json!(own);
