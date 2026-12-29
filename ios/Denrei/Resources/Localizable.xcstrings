@@ -2792,7 +2792,7 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "非常に高い"
+            "value" : "Extra High"
           }
         }
       }
@@ -3025,7 +3025,7 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "高い"
+            "value" : "High"
           }
         }
       }
@@ -3705,7 +3705,7 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "低い"
+            "value" : "Low"
           }
         }
       }
@@ -3757,7 +3757,7 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "最大"
+            "value" : "Max"
           }
         }
       }
@@ -3800,7 +3800,7 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "中程度"
+            "value" : "Medium"
           }
         }
       }
@@ -3812,7 +3812,7 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "最小限"
+            "value" : "Minimal"
           }
         }
       }
@@ -4025,7 +4025,7 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "なし"
+            "value" : "None"
           }
         }
       }
@@ -4517,7 +4517,7 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "持続"
+            "value" : "Persistent"
           }
         }
       }
@@ -6976,7 +6976,7 @@
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "ウルトラ"
+            "value" : "Ultra"
           }
         }
       }

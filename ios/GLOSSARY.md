@@ -58,7 +58,7 @@ The apps are in English (the source) and Japanese. These are the words their Jap
 | Directory | ディレクトリ | Not フォルダ, but in the Mac's file dialogs, which say フォルダ |
 | Model (of a device) | 機種 | |
 | Model (of an agent) | モデル | The picker: AI Model, AIモデル |
-| Effort | エフォート | Its levels: None なし, Minimal 最小限, Low 低い, Medium 中程度, High 高い, Extra High 非常に高い, Max 最大, Ultra ウルトラ, Persistent 持続; a level the app has no name for stays as the Mac gave it. The model's own default: 中程度（モデルのデフォルト） |
+| Effort | エフォート | Its levels stay in English in Japanese too, as the agents say them: None, Minimal, Low, Medium, High, Extra High, Max, Ultra, Persistent; a level the app has no name for stays as the Mac gave it. The model's own default: Medium（モデルのデフォルト） |
 | Permission mode | 権限モード | Claude Code's modes: Ask 手動, Accept Edits 編集を承認, Plan プラン, Auto 自動, Don't Ask 確認しない. Codex's: Ask for Approval 承認を確認, Auto-review おまかせ承認, Plan プラン; Auto-review's reviewer: Codexのレビュアー. The composer's sheet: Choose Mode, モードを選択 |
 | Default (a setting) | デフォルト | |
 | This device | このデバイス | The iPhone or iPad the app runs on |
