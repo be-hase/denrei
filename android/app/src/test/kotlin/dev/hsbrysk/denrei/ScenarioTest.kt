@@ -507,6 +507,8 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
             "resume_open" -> if (resume == null && form == null) {
                 resume = host.resuming(session(), preferences) {
                     opened = it
+                    // As its screen does when it goes.
+                    resume?.close()
                     resume = null
                 }
             }
