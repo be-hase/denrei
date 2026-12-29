@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::commands::{self, Case, Commands, Instruction, Offered, Typed};
@@ -33,7 +33,7 @@ const AGAIN: i64 = 600_000;
 
 /// An instruction as it goes to the Mac. Sent again unchanged, it keeps its command, so it runs
 /// once.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Attempt {
     pub text: String,
     pub attachments: Vec<String>,
@@ -117,7 +117,7 @@ enum SentState {
 
 /// The composer as an unanswered instruction left it: its words stay there, to be sent again.
 pub(crate) struct Left {
-    command_id: String,
+    pub command_id: String,
     pub draft: String,
     /// What came back above that since: words, or none when only images did.
     pub above: Option<String>,
@@ -501,6 +501,11 @@ impl Session {
 
     pub fn unanswered(&self) -> &[Arc<Attempt>] {
         &self.unanswered
+    }
+
+    /// One sent before the app was started again.
+    pub fn await_again(&mut self, attempt: Arc<Attempt>) {
+        self.unanswered.push(attempt);
     }
 
     /// Whether the Mac got it isn't known yet.

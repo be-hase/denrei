@@ -13,6 +13,7 @@
 
 mod commands;
 mod compose;
+mod drafts;
 mod ends;
 mod event;
 mod form;
@@ -38,6 +39,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Error, Value};
 
 use compose::ComposerCall;
+use drafts::Drafts;
 use ends::End;
 use event::{AsSent, Body, Event, PromptCommand, Summary};
 use form::{Form, FormCall, FormChanges, Going};
@@ -266,6 +268,9 @@ struct Answer<'a> {
     /// What End Sessions lists, when it is another than before.
     #[serde(skip_serializing_if = "Option::is_none")]
     ends: Option<&'a [End]>,
+    /// What is written and not sent, for the app to keep in place of what it has.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    drafts: Option<Value>,
     changes: Vec<Changed>,
 }
 
@@ -300,6 +305,7 @@ pub struct Host {
     titles: HashMap<String, String>,
     /// What End Sessions lists, as the app has it.
     ends: Vec<End>,
+    drafts: Drafts,
 }
 
 /// A question whose answer depends on nothing but what is in it.
@@ -373,6 +379,7 @@ impl Host {
         let unanswered = self.launches.unanswered.is_some();
         let shown = self.form.as_mut().filter(|_| form);
         let form = shown.and_then(|f| f.changes(&self.mac, unanswered));
+        let drafts = self.drafts_to_keep(call.now)?;
         let (known, mac) = (&self.launches, &self.mac);
         let mut changes = self
             .sessions
@@ -397,6 +404,7 @@ impl Host {
             form,
             resume,
             ends,
+            drafts,
             changes,
         })
     }
@@ -439,6 +447,7 @@ impl Host {
                 self.replaying = false;
                 self.all().for_each(Session::caught_up);
                 self.launches_caught_up();
+                self.drop_old_drafts(now);
             }
             Some("event") => {
                 if let Some(event) = Event::of(o, &sent, json) {
@@ -514,7 +523,8 @@ impl Host {
             view: View::default(),
             touched: true,
         };
-        self.sessions.insert(id, shown);
+        self.sessions.insert(id.clone(), shown);
+        self.write_again(&id);
     }
 
     fn happened(&mut self, event: Event, images: Images, now: i64) {

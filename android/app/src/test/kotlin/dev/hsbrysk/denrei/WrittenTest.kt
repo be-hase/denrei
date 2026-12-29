@@ -24,10 +24,12 @@ import dev.hsbrysk.denrei.core.HostStore
 import dev.hsbrysk.denrei.model.AppModel
 import dev.hsbrysk.denrei.model.Attention
 import dev.hsbrysk.denrei.model.Core
+import dev.hsbrysk.denrei.model.HostConnection
 import dev.hsbrysk.denrei.model.ImageCache
 import dev.hsbrysk.denrei.model.Notifications
 import dev.hsbrysk.denrei.model.Preferences
 import dev.hsbrysk.denrei.model.Shared
+import dev.hsbrysk.denrei.model.jsonOf
 import dev.hsbrysk.denrei.model.obj
 import dev.hsbrysk.denrei.model.parseObject
 import dev.hsbrysk.denrei.model.str
@@ -251,6 +253,26 @@ class WrittenTest {
         compose.waitForIdle()
         compose.onNode(hasText("未送信の指示")).assertDoesNotExist()
         assertTrue(session.draft.startsWith("期限切れ"))
+    }
+
+    /** ...and New Session's. */
+    @Test
+    fun whatIsWrittenIsThereWhenTheAppStartsAgain() {
+        val kept = KeptInMemory()
+        fun start() = HostConnection(jsonOf("id" to "h1", "name" to "Desk"), silentCore, kept, host.cache).also {
+            it.event("state", """{"state":"online"}""")
+            it.says("""{"t":"welcome","host":{"name":"Desk"},"sessions":[{${summary("claude:a")}}]}""")
+            it.says("""{"t":"caught_up"}""")
+        }
+        val before = start()
+        before.sessions.getValue("claude:a").draft = "テストを直して"
+        before.newSession(Preferences(kept)).prompt = "READMEも"
+        val after = start()
+        assertEquals("テストを直して", after.sessions.getValue("claude:a").draft)
+        assertEquals("READMEも", after.newSession(Preferences(kept)).prompt)
+        after.launching.forget()
+        assertEquals(null, kept["drafts.h1"])
+        assertEquals("", start().sessions.getValue("claude:a").draft)
     }
 
     /** All of them, and what was shared before one was chosen too. */

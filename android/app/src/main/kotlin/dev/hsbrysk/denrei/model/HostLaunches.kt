@@ -144,6 +144,11 @@ class Launching(private val host: HostConnection, private val kept: Kept) {
         change.obj("kept")?.forEach { (name, value) -> kept[key(name)] = if (value is JsonNull) null else value.toString() }
     }
 
+    /** Keeps what is written and not sent in place of what there is. */
+    internal fun keep(drafts: JsonObject) {
+        kept[key("drafts")] = if (drafts.isEmpty()) null else drafts.toString()
+    }
+
     /** What changed was shown: the images the core doesn't have any more go. */
     internal fun letGo() {
         chips.keys.retainAll(held)
@@ -165,7 +170,7 @@ class Launching(private val host: HostConnection, private val kept: Kept) {
     private companion object {
         val KEPT = listOf(
             "launch.unanswered", "launch.settled", "launches.unseen", "notices.dismissed", "launches.started", "launches.seen",
-            "launches.commands",
+            "launches.commands", "drafts",
         )
     }
 }

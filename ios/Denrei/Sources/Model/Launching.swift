@@ -182,10 +182,12 @@ final class Launching {
 
     private func does(_ what: CoreCall) { host.did(launches: what) }
 
-    /// Gives the core what was kept, as the app starts.
+    /// Gives the core what was kept, as the app starts: what is written and not sent, too.
     func restore() {
         KeptLaunches.bringUp(host: host.id)
-        does(CoreCall("kept", with: KeptLaunches.read(host: host.id)))
+        var kept = KeptLaunches.read(host: host.id)
+        kept["drafts"] = host.drafts?.read()
+        does(CoreCall("kept", with: kept))
     }
 
     #if DEBUG

@@ -174,6 +174,13 @@ impl Composer {
         self.on_their_way.iter_mut().find(|s| s.id == id)
     }
 
+    /// The instructions on their way, from before the channel has them, each with what was written and what came back above
+    /// that since.
+    pub fn going(&self) -> impl Iterator<Item = (&Arc<Attempt>, &String, &Option<String>)> {
+        let going = self.on_their_way.iter();
+        going.filter_map(|s| Some((s.attempt.as_ref()?, &s.raw, &s.above)))
+    }
+
     /// Whether what is sent as `command_id` is still here, because the Mac hasn't answered yet.
     pub fn keeps(&self, command_id: &str) -> bool {
         let mut going = self.on_their_way.iter().flat_map(|s| &s.attempt);

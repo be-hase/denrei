@@ -159,6 +159,7 @@ final class AppModel: DeviceEvents {
 
     func enteredBackground() {
         active = false
+        for host in hosts { host.drafts?.write() }
         // The extensions see the sessions as they were last.
         shareSessions()
         monitor?.cancel()
@@ -530,7 +531,7 @@ final class AppModel: DeviceEvents {
     }
 
     private func connection(for host: PairedHost, earlierLinks: Int64 = 0) -> HostConnection {
-        let connection = HostConnection(host: host, device: device, earlierLinks: earlierLinks)
+        let connection = HostConnection(host: host, device: device, earlierLinks: earlierLinks, drafts: KeptDrafts(host: host.id))
         connection.caughtUpHook = { [weak self, weak connection] fresh in
             guard let self, let connection else { return }
             shareSessions()

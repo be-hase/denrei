@@ -131,6 +131,12 @@ impl Request {
         sent
     }
 
+    /// What was written for it.
+    fn words(&self) -> String {
+        let draft = self.0.string("draft");
+        draft.unwrap_or_else(|| self.0.text("prompt"))
+    }
+
     /// The same launch: what the Mac is sent is equal.
     pub fn same(&self, other: &Request) -> bool {
         alike(&self.sent(), &other.sent())
@@ -829,6 +835,22 @@ impl Launches {
     }
 
     /// New Session is done with the request it had to change. `taken`: the Mac took it.
+    /// A launch with these words has no answer, or was refused, and that wasn't read: they are kept
+    /// with it.
+    pub fn has_words(&self, words: &str) -> bool {
+        let unanswered = self.unanswered.as_ref().map(|u| &u.request);
+        let refused = self.settled.as_ref().and_then(|s| s.request.as_ref());
+        unanswered
+            .into_iter()
+            .chain(refused)
+            .any(|request| same(request.words().trim(), words.trim()))
+    }
+
+    /// Nothing asked for before is to be put in New Session.
+    pub fn asks_anew(&self) -> bool {
+        self.unanswered.is_none() && self.settled.is_none() && !self.change_request
+    }
+
     pub fn changed_request(&mut self, taken: bool) {
         if let Some(changing) = self.changing.take()
             && taken
@@ -1038,6 +1060,9 @@ impl Host {
 
     /// The Mac took the unanswered launch.
     fn took(&mut self, waiting: Unanswered, launch: &str) {
+        if let Some(form) = &mut self.form {
+            form.went_out(&waiting.request.words());
+        }
         self.launches.keep_unanswered(None);
         self.launches.settled = Some(Settled {
             command: waiting.command,
@@ -1090,8 +1115,16 @@ impl Host {
         let known = &mut self.launches;
         known.touched = true;
         match what {
-            HostDo::Kept(kept) => known.restore(&kept),
-            HostDo::Forget {} => known.forget(),
+            HostDo::Kept(kept) => {
+                known.restore(&kept);
+                if let Some(drafts) = kept.get("drafts") {
+                    self.drafts.restore(drafts);
+                }
+            }
+            HostDo::Forget {} => {
+                known.forget();
+                self.drafts.forget();
+            }
             HostDo::Dismiss { notice } => known.dismiss(notice),
             HostDo::SawFailure { launch } => known.saw_failure(&launch),
             HostDo::Sending { attempt, command } => {

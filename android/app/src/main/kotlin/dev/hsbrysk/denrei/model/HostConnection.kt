@@ -190,6 +190,7 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
         }
         said?.obj("form")?.let { form?.take(it) }
         said?.obj("resume")?.let { resume?.take(it) }
+        said?.obj("drafts")?.let(launching::keep)
         said?.list("ends")?.let { ends = it.filterIsInstance<JsonObject>().map(EndItem::of) }
         launching.letGo()
         return said?.get("answer")

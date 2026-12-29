@@ -162,11 +162,15 @@ final class HostConnection: Identifiable {
     var demoChannel: ((Data) -> Void)?
     #endif
 
-    init(host: PairedHost, device: (any DeviceCalls)? = nil, earlierLinks: Int64 = 0) {
+    /// What is written and not sent, across restarts of the app; none in the demo, and in most tests.
+    @ObservationIgnored let drafts: KeptDrafts?
+
+    init(host: PairedHost, device: (any DeviceCalls)? = nil, earlierLinks: Int64 = 0, drafts: KeptDrafts? = nil) {
         id = host.id.text
         self.host = host
         self.device = device
         self.earlierLinks = earlierLinks
+        self.drafts = drafts
         hostName = host.name
         launching.restore()
     }
@@ -646,6 +650,7 @@ final class HostConnection: Identifiable {
         if let form = said.form { self.form?.take(form) }
         if let resume = said.resume { self.resume?.take(resume) }
         if let ends = said.ends { self.ends = EndItem.sorted(ends) }
+        if let written = said.drafts { drafts?.keep(written) }
         launching.letGo()
     }
 

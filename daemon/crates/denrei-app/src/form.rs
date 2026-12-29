@@ -381,6 +381,19 @@ impl Form {
         })
     }
 
+    /// What is written in it, until a launch is there in its place.
+    pub fn unsent(&self) -> Option<&str> {
+        let there = self.launched.is_none() && !self.prompt.trim().is_empty();
+        there.then_some(&*self.prompt)
+    }
+
+    /// A launch started with `words`, maybe while the lock has the form closed.
+    pub fn went_out(&mut self, words: &str) {
+        if !self.editing && same(self.prompt.trim(), words.trim()) {
+            self.prompt.clear();
+        }
+    }
+
     // Picking
 
     fn move_to(&mut self, agent: String) {
@@ -573,7 +586,10 @@ impl Host {
         match what {
             FormDo::Open { agent, remembered } => {
                 self.forms += 1;
+                let anew = self.launches.asks_anew();
+                let written = anew.then(|| self.drafts.take_new()).flatten();
                 self.form = Some(Form {
+                    prompt: written.unwrap_or_default(),
                     n: self.forms,
                     agent,
                     remembered,
@@ -671,6 +687,10 @@ impl Host {
             }
             FormDo::Change {} => {
                 if let Some(unanswered) = &launches.unanswered {
+                    // Changed before, until the app ended.
+                    if form.prompt.trim().is_empty() {
+                        form.prompt = self.drafts.take_new().unwrap_or_default();
+                    }
                     form.restore(&unanswered.request, launches.changed_images.clone());
                     form.editing = true;
                 }
@@ -980,7 +1000,13 @@ impl Host {
             // Of a request put back only to be changed, the reason was shown already.
             self.launches.settled = None;
         }
+        let changed = settled.request.is_some().then(|| self.drafts.take_new());
         let Some(form) = self.form(n) else { return };
+        if let Some(changed) = changed.flatten()
+            && form.prompt.trim().is_empty()
+        {
+            form.prompt = changed;
+        }
         let editing = std::mem::take(&mut form.editing);
         if let Some(launch) = settled.launch {
             if editing {

@@ -36,6 +36,31 @@ struct WrittenTests {
         #expect(session.draft == "まず テストを直して" && session.images.chips.map(\.uploadedID) == ["u1"] && form.images.isEmpty)
     }
 
+    /// A session's, and New Session's.
+    @Test func whatIsWrittenIsThereWhenTheAppStartsAgain() async throws {
+        let mac = FakeHosts().connection.host
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        let file = directory.appending(path: mac.id.bytes.map { String(format: "%02x", $0) }.joined() + ".json")
+        func start() -> HostConnection {
+            let host = HostConnection(host: mac, drafts: KeptDrafts(host: mac.id, directory: directory))
+            host.demo([
+                Data(#"{"t":"welcome","host":{"name":"Desk"},"sessions":[\#(summary(Self.old))]}"#.utf8), Data(#"{"t":"caught_up"}"#.utf8),
+            ], path: .local)
+            return host
+        }
+        let before = start()
+        before.sessions[Self.old]?.draft = "テストを直して"
+        #expect(await eventually { FileManager.default.fileExists(atPath: file.path) }, "by itself")
+        before.newSession().prompt = "READMEも"
+        before.drafts?.write()
+        #expect(try file.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+        let after = start()
+        #expect(after.sessions[Self.old]?.draft == "テストを直して" && after.newSession().prompt == "READMEも")
+        after.launching.forget()
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+        #expect(start().sessions[Self.old]?.draft == "")
+    }
+
     /// Whether the new session starts, and whether the list was full.
     @Test(arguments: [(true, false), (false, false), (true, true)])
     func whatFollowsClearGoesToTheNewSession(starts: Bool, full: Bool) async throws {

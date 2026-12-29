@@ -86,6 +86,8 @@ struct CoreAnswer<Answer: Decodable>: Decodable {
     var resume: ResumeForm.Changes?
     /// What End Sessions lists, when it is another than before.
     var ends: [EndItem]?
+    /// What is written and not sent, to be kept in place of what there is.
+    var drafts: JSONValue?
     var changes: [SessionModel.Changes]
 }
 
