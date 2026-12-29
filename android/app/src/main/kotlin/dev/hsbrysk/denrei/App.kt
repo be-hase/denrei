@@ -79,6 +79,7 @@ class App : Application() {
             override fun onStop(owner: LifecycleOwner) {
                 model?.background()
                 discovery.stop()
+                model?.servicesStopped()
                 network.stop()
             }
         })

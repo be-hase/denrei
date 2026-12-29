@@ -40,6 +40,9 @@ pub(crate) struct Around {
     pub services: Vec<Service>,
     /// The app has no access to the local network, or not yet.
     pub denied: bool,
+    /// Seen before the app last stopped looking, not since: the device may be on another
+    /// network by now. They are tried, but the internet path doesn't wait for them.
+    pub old: bool,
 }
 
 pub(crate) type Services = watch::Receiver<Arc<Around>>;
@@ -77,6 +80,7 @@ impl Search {
         let mut tried: HashSet<(String, Vec<SocketAddr>)> = HashSet::new();
         let mut last = None;
         let mut denied = false;
+        let mut old = false;
         let (mut again, mut retried) = (None, false);
         loop {
             let around = services.borrow_and_update().clone();
@@ -86,6 +90,11 @@ impl Search {
                 ends = Instant::now() + BROWSE;
             }
             denied = around.denied;
+            if old && !around.old {
+                // Seen again: what failed before may work on this network.
+                tried.clear();
+            }
+            old = around.old;
             let over = Instant::now() >= ends && !self.held.load(Ordering::Relaxed)
                 || tags.is_empty() && !denied;
             if again.is_some() && (over || !denied) {
@@ -128,7 +137,7 @@ impl Search {
                 }
                 continue;
             };
-            if announced {
+            if announced && !old {
                 let _ = self.signs.send(Sign::Found);
             }
             let address = addrs[0];
@@ -157,14 +166,16 @@ pub(crate) fn alone() -> Search {
 
 /// Waits up to `within` for a service with one of `tags`, that wasn't there at `since`.
 pub(crate) async fn appears(services: &mut Services, tags: &[String], within: Duration) {
-    let has = |s: &[Service]| {
-        s.iter()
-            .any(|s| tags.iter().any(|t| t.eq_ignore_ascii_case(&s.name)))
+    let has = |a: &Around| {
+        !a.old
+            && a.services
+                .iter()
+                .any(|s| tags.iter().any(|t| t.eq_ignore_ascii_case(&s.name)))
     };
     let end = Instant::now() + within;
-    let mut there = has(&services.borrow_and_update().services);
+    let mut there = has(&services.borrow_and_update());
     while let Ok(Ok(())) = timeout_at(end, services.changed()).await {
-        let now = has(&services.borrow_and_update().services);
+        let now = has(&services.borrow_and_update());
         if now && !there {
             return;
         }
@@ -277,7 +288,7 @@ mod tests {
                 name: "TAG".into(),
                 addrs: vec!["127.0.0.1:9".parse().unwrap()],
             }],
-            denied: false,
+            ..Around::default()
         }));
         let run = |slow: u64, works: bool| {
             let rx = rx.clone();
@@ -313,6 +324,78 @@ mod tests {
         let start = Instant::now();
         assert_eq!(run(0, true).await, Ok(("internet", false)));
         assert_eq!(start.elapsed().as_secs(), 2);
+    }
+
+    /// Races a local path to a service seen before the app stopped looking with an internet path
+    /// of a second. `again`: when it is seen on this network too, and answers from then on.
+    async fn with_an_old_service(after: Duration, again: Option<Duration>) -> (bool, Duration) {
+        let around = |old| {
+            Arc::new(Around {
+                services: vec![Service {
+                    name: "tag".into(),
+                    addrs: vec!["10.0.0.2:5".parse().unwrap()],
+                }],
+                old,
+                ..Around::default()
+            })
+        };
+        let (tx, rx) = watch::channel(around(true));
+        let start = Instant::now();
+        let see = tx.clone();
+        let run = race(
+            after,
+            false,
+            move |search| {
+                boxed(async move {
+                    search
+                        .first(rx, &["tag".into()], None, |_| {
+                            let there = !tx.borrow().old;
+                            async move {
+                                if there {
+                                    return Ok(());
+                                }
+                                // Nobody there: no answer, not even a refusal.
+                                sleep(Duration::from_secs(5)).await;
+                                Err(Fail::timeout("the connection"))
+                            }
+                        })
+                        .await
+                })
+            },
+            Some(Box::new(move || {
+                boxed(async move {
+                    sleep(Duration::from_secs(if again.is_some() { 60 } else { 1 })).await;
+                    Ok(())
+                })
+            })),
+        );
+        let seen = async {
+            if let Some(again) = again {
+                sleep(again).await;
+                see.send_replace(around(false));
+            }
+        };
+        let (r, ()) = tokio::join!(run, seen);
+        (r.unwrap().1, start.elapsed())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_internet_path_does_not_wait_for_a_service_seen_earlier() {
+        let secs = Duration::from_secs;
+        assert_eq!(
+            with_an_old_service(INTERNET_AFTER, None).await,
+            (false, secs(2))
+        );
+        // On a cellular network.
+        assert_eq!(
+            with_an_old_service(Duration::ZERO, None).await.1.as_secs(),
+            1
+        );
+        // Seen again, it is tried again.
+        assert_eq!(
+            with_an_old_service(INTERNET_AFTER, Some(secs(2))).await,
+            (true, secs(5))
+        );
     }
 
     #[tokio::test(start_paused = true)]

@@ -55,7 +55,8 @@ final class Discovery {
         self.browser = browser
     }
 
-    /// What was seen last stays with the core: a quick return tries it at once.
+    /// What was seen last stays with the core: a quick return tries it at once. The core is
+    /// told that this stopped, so that it doesn't wait for what may be gone.
     func stop() {
         again?.cancel()
         again = nil

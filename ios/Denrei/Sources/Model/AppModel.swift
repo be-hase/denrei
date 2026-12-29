@@ -220,6 +220,7 @@ final class AppModel: DeviceEvents {
             && (hosts.contains(where: \.looksAround) || !pairings.isEmpty || !telling.isEmpty)
         guard looks else {
             discovery?.stop()
+            device?.call("services_stopped")
             return
         }
         let discovery = discovery ?? Discovery { [weak self] around in

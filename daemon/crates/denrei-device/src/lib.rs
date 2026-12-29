@@ -264,10 +264,26 @@ impl Device {
     /// The `_denrei._tcp` services seen on the network now. `denied`: the platform gives the
     /// app no access to the local network, or not yet, as while it asks the user.
     pub fn services(&self, services: Vec<Service>, denied: bool) {
-        let around = Arc::new(paths::Around { services, denied });
+        let around = Arc::new(paths::Around {
+            services,
+            denied,
+            old: false,
+        });
         self.core.services.send_if_modified(|now| {
             let new = *now != around;
             *now = around;
+            new
+        });
+    }
+
+    /// The app stopped looking around: what it saw may not be there any more by the time it
+    /// looks again, which may be on another network.
+    pub fn services_stopped(&self) {
+        self.core.services.send_if_modified(|now| {
+            let new = !now.old && !now.services.is_empty();
+            if new {
+                Arc::make_mut(now).old = true;
+            }
             new
         });
     }

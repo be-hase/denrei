@@ -37,6 +37,7 @@ enum Command {
         #[serde(default)]
         denied: bool,
     },
+    ServicesStopped,
     /// The number of the latest link: events say theirs.
     LastLink,
     Hosts,
@@ -115,6 +116,7 @@ impl Device {
                 moved,
             } => self.network(interfaces, no_local, moved),
             Command::Services { services, denied } => self.services(services, denied),
+            Command::ServicesStopped => self.services_stopped(),
             Command::LastLink => return Ok(self.last_link().into()),
             Command::Hosts => return serde_json::to_value(self.hosts()),
             Command::Add { record } => return serde_json::to_value(self.add(record)),

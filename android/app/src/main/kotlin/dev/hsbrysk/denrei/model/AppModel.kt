@@ -108,6 +108,11 @@ class AppModel(
         core.call("network", "interfaces" to state.interfaces.takeIf { changed || first }, "no_local" to state.cellularOnly)
     }
 
+    /** Nobody looks for services until the app is back: those seen may be gone by then. */
+    fun servicesStopped() {
+        core.call("services_stopped")
+    }
+
     fun services(found: List<Service>) {
         core.call("services", "services" to found.map { jsonOf("name" to it.name, "addrs" to it.addrs) })
     }
