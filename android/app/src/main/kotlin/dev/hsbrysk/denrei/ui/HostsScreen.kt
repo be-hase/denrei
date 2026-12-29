@@ -125,7 +125,7 @@ private fun HostRow(host: HostConnection, open: () -> Unit, forget: () -> Unit) 
                 val spoken = tr("%lld sessions need you", host.needsAttention)
                 Text(
                     "${host.needsAttention}",
-                    Modifier.background(Color(0xFFBF5900), CircleShape).padding(horizontal = 8.dp, vertical = 2.dp)
+                    Modifier.background(YELLOW, CircleShape).padding(horizontal = 8.dp, vertical = 2.dp)
                         .semantics { contentDescription = spoken },
                     Color.White, style = MaterialTheme.typography.labelMedium,
                 )

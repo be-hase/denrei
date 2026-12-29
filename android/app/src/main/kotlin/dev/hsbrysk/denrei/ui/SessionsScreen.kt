@@ -179,7 +179,7 @@ fun SessionsScreen(host: HostConnection, screens: Screens) {
                                     val warns = notice.level != Level.INFO
                                     Icon(
                                         if (warns) Icons.Default.Warning else Icons.Default.Info, null, Modifier.size(20.dp),
-                                        if (warns) signals.warning else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        if (warns) signals.attention else MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                 },
                                 trailing = {
@@ -308,7 +308,7 @@ private fun Starting(host: HostConnection, open: (String) -> Unit, end: (Launch)
             val agent = Agent.name(launch.agent)
             ListRow(
                 { open(launch.id) },
-                leading = { if (failed) Icon(Icons.Default.Warning, null, tint = signals.orange) else Spinner(22.dp) },
+                leading = { if (failed) Icon(Icons.Default.Warning, null, tint = signals.red) else Spinner(22.dp) },
                 trailing = {
                     if (failed) {
                         IconButton({ host.launching.sawFailure(launch.id) }) { Icon(Icons.Default.Close, tr("Dismiss")) }

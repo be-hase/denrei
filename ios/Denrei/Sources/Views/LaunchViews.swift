@@ -431,8 +431,15 @@ struct LaunchView: View {
         switch launch.state {
         case .failed, .cancelled, .ended:
             ContentUnavailableView {
-                Label(launch.state == .failed ? "Launch failed" : "Launch ended",
-                      systemImage: launch.state == .failed ? "exclamationmark.triangle" : "stop.circle")
+                Label {
+                    Text(launch.state == .failed ? "Launch failed" : "Launch ended")
+                } icon: {
+                    if launch.state == .failed {
+                        Image(systemName: "exclamationmark.triangle").foregroundStyle(.red)
+                    } else {
+                        Image(systemName: "stop.circle")
+                    }
+                }
             } description: {
                 VStack(spacing: 8) {
                     Text("\(launch.agent.displayName) in \(place)")

@@ -100,7 +100,7 @@ fun NoticeRow(notice: TimelineItem.Notice, times: Int) =
     Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)) {
         when (notice.level) {
             Level.ERROR -> Icon(Icons.Default.Error, tr("Error"), Modifier.size(16.dp), signals.bad)
-            Level.WARN -> Icon(Icons.Default.Warning, tr("Warning"), Modifier.size(16.dp), signals.warning)
+            Level.WARN -> Icon(Icons.Default.Warning, tr("Warning"), Modifier.size(16.dp), signals.attention)
         }
         Text(
             if (times > 1) tr("%@ (%lld times)", notice.text, times) else notice.text,
@@ -118,7 +118,7 @@ fun NoticeCard(step: NextStep, full: String) {
     Surface(Modifier.fillMaxWidth(), RoundedCornerShape(12.dp), MaterialTheme.colorScheme.surfaceContainerLow) {
         Column(Modifier.padding(12.dp), Arrangement.spacedBy(6.dp)) {
             Row(Modifier, Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Default.Warning, null, Modifier.size(20.dp), signals.warning)
+                Icon(Icons.Default.Warning, null, Modifier.size(20.dp), signals.attention)
                 Text(step.title, style = MaterialTheme.typography.titleSmall)
             }
             Quiet(step.next)
@@ -188,7 +188,7 @@ fun UserBubble(
                 if (!fromDevice) Caption("Mac")
                 if (mark != null) {
                     val times = failure?.count ?: 1
-                    if (mark == Delivery.Unconfirmed) Icon(Icons.Default.ErrorOutline, null, Modifier.size(14.dp), signals.warning)
+                    if (mark == Delivery.Unconfirmed) Icon(Icons.Default.ErrorOutline, null, Modifier.size(14.dp), signals.attention)
                     Caption(
                         if (times > 1) tr("Not delivered · %lld times", times) else mark.text,
                         when (mark) {
@@ -324,7 +324,7 @@ private fun ToolState(tool: TimelineItem.Tool) {
         tool.running -> Spinner(14.dp)
         tool.untold -> Icon(Icons.Outlined.RadioButtonUnchecked, null, tint = quiet)
         tool.ok == true -> Icon(Icons.Outlined.CheckCircle, null, tint = quiet)
-        tool.denied -> Icon(Icons.Default.PanTool, null, tint = signals.warning)
+        tool.denied -> Icon(Icons.Default.PanTool, null, tint = quiet)
         else -> Icon(Icons.Default.ErrorOutline, null, tint = signals.bad)
     }
 }
@@ -350,7 +350,7 @@ fun FoldedTools(fold: Fold, cwd: String, host: HostConnection, open: Boolean, on
                 val size = Modifier.size(18.dp)
                 when {
                     fold.failed > 0 -> Icon(Icons.Default.ErrorOutline, null, size, signals.bad)
-                    fold.denied > 0 -> Icon(Icons.Default.PanTool, null, size, signals.warning)
+                    fold.denied > 0 -> Icon(Icons.Default.PanTool, null, size, quiet)
                     else -> Icon(Icons.Outlined.CheckCircle, null, size, quiet)
                 }
                 Text(said(fold), Modifier.weight(1f), quiet, style = MaterialTheme.typography.bodyMedium)

@@ -733,7 +733,7 @@ private struct NoticeRow: View {
                     Image(systemName: "xmark.octagon.fill").foregroundStyle(Color.badText)
                         .accessibilityLabel("Error")
                 case .warn:
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.warningMark)
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.attentionMark)
                         .accessibilityLabel("Warning")
                 default:
                     EmptyView()
@@ -920,7 +920,7 @@ struct NoticeCard: View {
             Label {
                 Text(title).font(.subheadline.weight(.semibold))
             } icon: {
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.warningMark)
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.attentionMark)
             }
             Text(next).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 8) {
@@ -1026,7 +1026,7 @@ private struct UserBubble: View {
                                 Text(failure.map { $0.count > 1 ? String(localized: "Not delivered · \($0.count) times") : mark.text }
                                     ?? mark.text)
                             } icon: {
-                                Image(systemName: mark.symbol).foregroundStyle(mark == .unconfirmed ? AnyShapeStyle(Color.warningMark) : mark.style)
+                                Image(systemName: mark.symbol).foregroundStyle(mark == .unconfirmed ? AnyShapeStyle(Color.attentionMark) : mark.style)
                             }
                                 .labelStyle(.titleAndIcon)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -1145,7 +1145,7 @@ private struct StatusLine: View {
     private var dotColor: Color {
         switch host.state {
         case .failed: .red
-        case .connecting: .orange
+        case .connecting: .accentColor
         default: .secondary
         }
     }
@@ -1409,7 +1409,7 @@ private struct FoldedTools: View {
         if fold.failed > 0 {
             Image(systemName: "xmark.circle").foregroundStyle(Color.badText)
         } else if fold.denied > 0 {
-            Image(systemName: "hand.raised").foregroundStyle(Color.warningMark)
+            Image(systemName: "hand.raised").foregroundStyle(.secondary)
         } else {
             Image(systemName: "checkmark.circle").foregroundStyle(.secondary)
         }
@@ -1518,7 +1518,7 @@ private struct ToolRow: View {
         case nil where tool.untold: Image(systemName: "circle.dashed").foregroundStyle(.secondary)
         case nil: ProgressView().controlSize(.mini)
         case true?: Image(systemName: "checkmark.circle").foregroundStyle(.secondary)
-        case false? where tool.denied: Image(systemName: "hand.raised").foregroundStyle(Color.warningMark)
+        case false? where tool.denied: Image(systemName: "hand.raised").foregroundStyle(.secondary)
         case false?: Image(systemName: "xmark.circle").foregroundStyle(Color.badText)
         }
     }

@@ -34,7 +34,9 @@ struct ApprovalCard: View {
             // Not while a reason is being written here: its keyboard takes the room.
             if available < 200, !denying || reviewing {
                 Button { reviewing = !lock.locked } label: {
-                    Label("Review \(approval.tool)", systemImage: "hand.raised.fill")
+                    Label { Text("Review \(approval.tool)") } icon: {
+                        Image(systemName: "hand.raised.fill").foregroundStyle(Color.attentionMark)
+                    }
                         .lineLimit(1)
                         .padding(12)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -64,7 +66,7 @@ struct ApprovalCard: View {
             if locked { reviewing = false }
         }
         .background(.background, in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).stroke(.orange.opacity(0.6)))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.attentionMark.opacity(0.6)))
         .clipShape(RoundedRectangle(cornerRadius: 14))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Approval for \(approval.tool): \(approval.command ?? approval.summary)")
@@ -74,7 +76,7 @@ struct ApprovalCard: View {
     private func card(height: CGFloat?) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Image(systemName: "hand.raised.fill").foregroundStyle(.orange)
+                Image(systemName: "hand.raised.fill").foregroundStyle(Color.attentionMark)
                     .accessibilityHidden(true)
                 Text(approval.tool).bold()
                     .accessibilityLabel("Approval for \(approval.tool)")

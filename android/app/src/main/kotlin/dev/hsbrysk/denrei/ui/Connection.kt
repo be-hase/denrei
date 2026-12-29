@@ -73,11 +73,11 @@ object ConnectionText {
     }
 }
 
-/** Green online, orange while connecting, red after a failed try, grey otherwise. */
+/** Green online, blue while connecting, red after a failed try, grey otherwise. */
 @Composable
 fun stateColor(state: State): Color = when (state) {
     State.Online -> signals.green
-    State.Connecting -> signals.orange
+    State.Connecting -> MaterialTheme.colorScheme.primary
     is State.Failed -> signals.red
     State.Offline -> MaterialTheme.colorScheme.onSurfaceVariant
 }
@@ -187,7 +187,7 @@ private fun Steps(progress: String, hub: String?) {
                     i < current -> Icon(Icons.Default.CheckCircle, tr("Done"), tint = signals.green)
                     i == current -> Icon(
                         Icons.Default.Pending, tr("Under way"), Modifier.alpha(pulse(true)),
-                        if (progress == "no_answer_yet") signals.orange else MaterialTheme.colorScheme.primary,
+                        if (progress == "no_answer_yet") signals.attention else MaterialTheme.colorScheme.primary,
                     )
                     else -> Icon(Icons.Default.RadioButtonUnchecked, null, tint = MaterialTheme.colorScheme.outline)
                 }

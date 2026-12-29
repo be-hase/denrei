@@ -326,10 +326,10 @@ fun Labeled(icon: ImageVector, text: String, modifier: Modifier = Modifier, colo
         Text(text, color = color)
     }
 
-/** A warning: an orange mark, and what it says in the text's own color. */
+/** A warning: a yellow mark, and what it says in the text's own color. */
 @Composable
 fun Warned(text: String, modifier: Modifier = Modifier, bold: Boolean = false) = Row(modifier, Arrangement.spacedBy(6.dp)) {
-    Icon(Icons.Default.Warning, null, Modifier.size(16.dp), signals.warning)
+    Icon(Icons.Default.Warning, null, Modifier.size(16.dp), signals.attention)
     Text(text, fontWeight = if (bold) FontWeight.Bold else null, style = MaterialTheme.typography.bodySmall)
 }
 

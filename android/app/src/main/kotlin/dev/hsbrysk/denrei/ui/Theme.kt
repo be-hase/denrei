@@ -20,6 +20,10 @@ import androidx.compose.ui.text.font.FontFamily
 private val BLUE = Color(0xFF2B5BE8)
 private val BRIGHT_BLUE = Color(0xFF3B7DFF)
 
+/** Also behind white text, in light and dark. */
+val YELLOW = Color(0xFFB88200)
+private val BRIGHT_YELLOW = Color(0xFFFFC53D)
+
 /** For what Android draws. */
 val brand = BLUE.toArgb()
 
@@ -29,11 +33,13 @@ data class Signals(
     /** Legible as small text on the page, as the iPhone's `TextColors`. */
     val good: Color,
     val bad: Color,
-    /** For the mark of a warning only ([Warned]): its text has the color of any other text. */
-    val warning: Color,
+    /**
+     * For the mark of what waits for the user's answer, and of a warning ([Warned]), which its shape
+     * tells apart: text beside it has the color of any other text.
+     */
+    val attention: Color,
     /** For a mark, a dot or a border, or behind white text: too light for text on a light page. */
     val green: Color,
-    val orange: Color,
     val red: Color,
     val addedLine: Color,
     val removedLine: Color,
@@ -45,8 +51,8 @@ data class Signals(
 )
 
 private val lightSignals = Signals(
-    good = Color(0xFF12732E), bad = Color(0xFFC7171C), warning = Color(0xFFA65200),
-    green = Color(0xFF34C759), orange = Color(0xFFFF8D28), red = Color(0xFFFF383C),
+    good = Color(0xFF12732E), bad = Color(0xFFC7171C), attention = YELLOW,
+    green = Color(0xFF34C759), red = Color(0xFFFF383C),
     addedLine = Color(0x2634C759), removedLine = Color(0x26FF383C), hunkLine = BLUE.copy(alpha = 0.08f),
     bubble = BLUE.copy(alpha = 0.15f), faint = Color(0x1F000000),
     code = CodePalette(
@@ -56,8 +62,8 @@ private val lightSignals = Signals(
 )
 
 private val darkSignals = Signals(
-    good = Color(0xFF30D158), bad = Color(0xFFFF7870), warning = Color(0xFFFF9230),
-    green = Color(0xFF30D158), orange = Color(0xFFFF9230), red = Color(0xFFFF4245),
+    good = Color(0xFF30D158), bad = Color(0xFFFF7870), attention = BRIGHT_YELLOW,
+    green = Color(0xFF30D158), red = Color(0xFFFF4245),
     addedLine = Color(0x2630D158), removedLine = Color(0x26FF4245), hunkLine = BRIGHT_BLUE.copy(alpha = 0.08f),
     bubble = BRIGHT_BLUE.copy(alpha = 0.32f), faint = Color(0x1FFFFFFF),
     code = CodePalette(
@@ -77,7 +83,7 @@ private val light = lightColorScheme(
     primary = BLUE, onPrimary = Color.White,
     primaryContainer = Color(0xFFDDE5FF), onPrimaryContainer = Color(0xFF0A2A87),
     secondary = Color(0xFF8A8A8E), secondaryContainer = Color(0xFFDFE6FC), onSecondaryContainer = BLUE,
-    tertiary = Color(0xFFA65200),
+    tertiary = YELLOW,
     background = Color.White, onBackground = Color.Black, surface = Color.White, onSurface = Color.Black,
     surfaceVariant = Color(0xFFE8E8ED), onSurfaceVariant = Color(0xFF8A8A8E),
     surfaceContainerLowest = Color.White, surfaceContainerLow = Color(0xFFF4F4F5), surfaceContainer = Color(0xFFEFEFF0),
@@ -90,7 +96,7 @@ private val dark = darkColorScheme(
     primary = BRIGHT_BLUE, onPrimary = Color.White,
     primaryContainer = Color(0xFF24408F), onPrimaryContainer = Color(0xFFDDE5FF),
     secondary = Color(0xFF8D8D93), secondaryContainer = Color(0xFF1B2A4C), onSecondaryContainer = BRIGHT_BLUE,
-    tertiary = Color(0xFFFF9230),
+    tertiary = BRIGHT_YELLOW,
     background = Color.Black, onBackground = Color.White, surface = Color.Black, onSurface = Color.White,
     surfaceVariant = Color(0xFF27272A), onSurfaceVariant = Color(0xFF8D8D93),
     surfaceContainerLowest = Color.Black, surfaceContainerLow = Color(0xFF151517), surfaceContainer = Color(0xFF1C1C1F),

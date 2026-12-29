@@ -6,11 +6,11 @@ import SwiftUI
 // also offers to change it.
 
 extension HostConnection.State {
-    /// Green online, orange while connecting, red after a failed try, grey otherwise.
+    /// Green online, blue while connecting, red after a failed try, grey otherwise.
     var tint: Color {
         switch self {
         case .online: .green
-        case .connecting: .orange
+        case .connecting: .accentColor
         case .failed: .red
         case .offline: .secondary
         }
@@ -284,7 +284,7 @@ private struct ConnectionSteps: View {
             Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
         } else if i == current {
             Image(systemName: "circle.dotted.circle")
-                .foregroundStyle(progress == .noAnswerYet ? .orange : .accentColor)
+                .foregroundStyle(progress == .noAnswerYet ? Color.attentionMark : .accentColor)
                 .symbolEffect(.pulse)
         } else {
             Image(systemName: "circle").foregroundStyle(.secondary)

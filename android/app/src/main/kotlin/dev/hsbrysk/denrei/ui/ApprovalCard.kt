@@ -92,11 +92,11 @@ fun ApprovalCard(
     }
     Surface(
         Modifier.fillMaxWidth().padding(horizontal = sideMargin, vertical = 8.dp).semantics { contentDescription = name },
-        RoundedCornerShape(16.dp), border = BorderStroke(1.dp, signals.orange.copy(alpha = 0.6f)),
+        RoundedCornerShape(16.dp), border = BorderStroke(1.dp, signals.attention.copy(alpha = 0.6f)),
     ) {
         // Not while a reason is being written here: its keyboard takes the room.
         if (room < 220.dp && !state.denying) {
-            ListRow({ state.reviewing = true }, leading = { Icon(Icons.Default.PanTool, null, tint = signals.orange) }) {
+            ListRow({ state.reviewing = true }, leading = { Icon(Icons.Default.PanTool, null, tint = signals.attention) }) {
                 Text(tr("Review %@", approval.tool), maxLines = 1, overflow = Ellipsis)
             }
         } else {
@@ -133,7 +133,7 @@ private fun Card(
     send: (String, String?) -> Unit,
 ) = Column(modifier.padding(14.dp), Arrangement.spacedBy(8.dp)) {
     Row(Modifier, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-        Icon(Icons.Default.PanTool, null, Modifier.size(18.dp), signals.orange)
+        Icon(Icons.Default.PanTool, null, Modifier.size(18.dp), signals.attention)
         Text(approval.tool, Modifier.weight(1f).semantics { heading() }, fontWeight = FontWeight.Bold)
         TimeLeft(approval.waitUntil, atMac)
     }
@@ -149,7 +149,7 @@ private fun Card(
             approval.cwd?.let { Where(it, approval.runsOutside(project)) }
             approval.command?.let { Text(it, style = MaterialTheme.typography.bodyMedium.mono) }
             if (approval.diffPartial) {
-                Labeled(Icons.Default.Warning, tr("Diff incomplete: it doesn't show the whole change"), tint = signals.warning)
+                Labeled(Icons.Default.Warning, tr("Diff incomplete: it doesn't show the whole change"), tint = signals.attention)
             }
             approval.diff?.let { DiffView(it, approval.diffDetail) }
             if (inputFirst || state.input) Text(approval.input.indentedJson, style = MaterialTheme.typography.bodySmall.mono)

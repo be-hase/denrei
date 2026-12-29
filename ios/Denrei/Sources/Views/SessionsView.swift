@@ -59,8 +59,13 @@ struct SessionsView: View {
             if !host.hostNotices.isEmpty {
                 Section("From the Mac") {
                     ForEach(host.hostNotices) { notice in
-                        let label = Label(
-                            notice.text, systemImage: notice.level == .warn ? "exclamationmark.triangle" : "info.circle")
+                        let label = Label { Text(notice.text) } icon: {
+                            if notice.level == .warn {
+                                Image(systemName: "exclamationmark.triangle").foregroundStyle(Color.attentionMark)
+                            } else {
+                                Image(systemName: "info.circle")
+                            }
+                        }
                         Group {
                             // About a launch: its page, to End it again.
                             if let launch = notice.launch, host.launches[launch] != nil {
@@ -267,7 +272,7 @@ struct SessionsView: View {
             // the confirmation on it with it.
             case .end:
                 Button("End") { end(s) }.tint(.red)
-            case .disconnect: Button("Disconnect") { disconnecting = s }.tint(.orange)
+            case .disconnect: Button("Disconnect") { disconnecting = s }.tint(.gray)
             case .rename: Button("Rename") { rename(s) }
             }
         }
@@ -345,7 +350,7 @@ private struct StartingSection: View {
                     } label: {
                         HStack {
                             if launch.state == .failed {
-                                Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                                Image(systemName: "exclamationmark.triangle").foregroundStyle(.red)
                                     .accessibilityHidden(true)
                             } else {
                                 ProgressView()

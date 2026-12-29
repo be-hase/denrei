@@ -182,7 +182,7 @@ private struct HostRow: View {
                     .font(.caption.bold())
                     .padding(.horizontal, 7)
                     .padding(.vertical, 2)
-                    .background(Color(red: 0.75, green: 0.35, blue: 0), in: Capsule())
+                    .background(Color.attentionBadge, in: Capsule())
                     .foregroundStyle(.white)
                     .accessibilityLabel("\(host.needsAttention) sessions need you")
             }

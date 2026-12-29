@@ -95,7 +95,7 @@ struct SlashPaletteView: View {
             Label {
                 Text("The commands couldn't be loaded: \(why)")
             } icon: {
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.warningMark)
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.attentionMark)
             }
         case .offline:
             Text("Connect to the Mac to see commands")

@@ -100,8 +100,8 @@ struct AttentionView: View {
                     if entry.count == 0 {
                         Label("All clear", systemImage: "checkmark.circle").foregroundStyle(.green)
                     } else {
-                        // The mark alone has the orange.
-                        Label { Text("Needs you") } icon: { Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange) }
+                        // The mark alone has the color.
+                        Label { Text("Needs you") } icon: { Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Color.attentionMark) }
                     }
                 }
                 .font(.caption)

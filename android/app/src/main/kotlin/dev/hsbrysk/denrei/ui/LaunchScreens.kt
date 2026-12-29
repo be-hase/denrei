@@ -743,7 +743,7 @@ fun LaunchScreen(host: HostConnection, id: String, screens: Screens) {
             } else {
                 Icon(
                     if (failed) Icons.Default.Warning else Icons.Default.StopCircle, null, Modifier.size(40.dp),
-                    if (failed) signals.orange else MaterialTheme.colorScheme.outline,
+                    if (failed) signals.red else MaterialTheme.colorScheme.outline,
                 )
                 Text(if (failed) tr("Launch failed") else tr("Launch ended"), style = MaterialTheme.typography.titleMedium)
                 Text(what, color = MaterialTheme.colorScheme.onSurfaceVariant)

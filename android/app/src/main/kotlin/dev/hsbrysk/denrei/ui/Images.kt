@@ -217,7 +217,10 @@ private fun Chip(chip: ImageChip, locked: Boolean, remove: () -> Unit) {
                     { state.received.toFloat() / maxOf(state.of, 1) }, Modifier.background(MaterialTheme.colorScheme.surface, CircleShape).padding(4.dp).size(24.dp),
                     strokeWidth = 3.dp,
                 )
-                is ImageChip.State.Failed -> Icon(Icons.Default.Warning, null, tint = Color(0xFFFFCC00))
+                is ImageChip.State.Failed -> Icon(
+                    Icons.Default.Warning, null, Modifier.background(MaterialTheme.colorScheme.surface, CircleShape).padding(6.dp).size(20.dp),
+                    signals.red,
+                )
                 else -> {}
             }
         }

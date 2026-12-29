@@ -249,7 +249,9 @@ private struct ChipView: View {
                 .padding(16)
                 .background(.ultraThinMaterial, in: Circle())
         case .failed:
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
+                .padding(8)
+                .background(Color(.systemBackground), in: Circle())
         case .ready, .uploaded:
             EmptyView()
         }
