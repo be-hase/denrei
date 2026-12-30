@@ -7,6 +7,21 @@
     <language>en</language>
     <sparkle:bundleIdentifier>io.github.be-hase.denrei.mac</sparkle:bundleIdentifier>
     <item>
+      <title>Denrei for Mac 0.2.12</title>
+      <pubDate>Wed, 30 Dec 2026 04:55:16 GMT</pubDate>
+      <sparkle:version>18</sparkle:version>
+      <sparkle:shortVersionString>0.2.12</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>https://github.com/be-hase/denrei/releases/tag/v0.2.12</sparkle:fullReleaseNotesLink>
+      <description sparkle:format="markdown"><![CDATA[
+## Changes
+
+- **Videos.** An instruction can take a video, in the versions of the app that offer **Photos and Videos**. The agent gets the file, and pictures cut out of it with their times: agents read images, not videos. Denrei doesn't write out what is said in it.
+- **Notifications.** Your device is told when a turn was cut because Denrei restarted.
+]]></description>
+      <enclosure url="https://github.com/be-hase/denrei/releases/download/v0.2.12/denrei-mac-0.2.12.zip" length="19782665" type="application/octet-stream" sparkle:edSignature="g1q49n/S5fnYrP+LUMlWK1g2II7ijGd66g08FW/BwEpgceDXNnjStgw5F49Le4vS0FsEmmt4R/T2p4kSLa7YAQ=="/>
+    </item>
+    <item>
       <title>Denrei for Mac 0.2.11</title>
       <pubDate>Mon, 28 Dec 2026 22:31:29 GMT</pubDate>
       <sparkle:version>17</sparkle:version>
