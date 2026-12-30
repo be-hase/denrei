@@ -39,7 +39,7 @@ fun notifications(kind: String, application: String): Map<String, String> {
 }
 
 val ndk = "29.0.14206865"
-val appVersion = "0.1.0"
+val appVersion = "0.2.0"
 
 android {
     namespace = "dev.hsbrysk.denrei"
@@ -49,7 +49,7 @@ android {
         applicationId = "dev.hsbrysk.denrei"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
+        versionCode = 2
         versionName = appVersion
         // Said by android/scripts/release.sh, for publish.sh: the plugin's own way finds no repository above android/.
         manifestPlaceholders["commit"] = providers.gradleProperty("denrei.commit").getOrElse("")
