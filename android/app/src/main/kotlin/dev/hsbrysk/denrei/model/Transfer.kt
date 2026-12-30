@@ -1,7 +1,6 @@
 package dev.hsbrysk.denrei.model
 
 import java.io.File
-import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.util.Base64
@@ -144,11 +143,8 @@ object Transfer {
     }
 
     /** The same into [file], for a video. The file isn't to be used when this throws. */
-    suspend fun download(id: String, file: File, send: suspend (Op) -> CommandResult, progress: (Int, Int) -> Unit) {
-        withContext(Dispatchers.IO) { FileOutputStream(file) }.use { out ->
-            download(id, send, progress) { chunk, _, _ -> out.write(chunk) }
-        }
-    }
+    suspend fun download(id: String, file: File, send: suspend (Op) -> CommandResult, progress: (Int, Int) -> Unit) =
+        download(id, send, progress) { chunk, at, _ -> if (at == 0) file.writeBytes(chunk) else file.appendBytes(chunk) }
 
     /** [take] gets each piece, where it starts and how many bytes there are in all, off the main thread. */
     private suspend fun download(

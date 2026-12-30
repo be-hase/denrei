@@ -22,6 +22,7 @@ import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -481,6 +482,11 @@ class ImageCache(private val directory: File, private val limit: Long = 200L * 1
     /** Moves on when a host is forgotten: a transfer begun before stores nothing. */
     private val epochs = mutableMapOf<String, Int>()
 
+    init {
+        // Left from a time the app was ended while it wrote them.
+        directory.walk().filter { it.name.endsWith(PART) }.forEach { it.delete() }
+    }
+
     private fun folder(host: String) = File(directory, host.filter { it.isLetterOrDigit() || it in "-_" })
 
     private fun place(id: String, host: String): File? =
@@ -506,26 +512,29 @@ class ImageCache(private val directory: File, private val limit: Long = 200L * 1
         }
     }
 
-    suspend fun store(data: ByteBuffer, id: String, host: String, epoch: Int) = store(id, host, epoch) { it.write(data) }
+    suspend fun store(data: ByteBuffer, id: String, host: String, epoch: Int) =
+        store(id, host, epoch) { withContext(Dispatchers.IO) { it.write(data) } }
 
     /**
-     * Keeps what [write] puts in the file it is given. Nothing stays of one that fails, or whose
-     * host is forgotten meanwhile.
+     * Keeps what [write] puts in the file it is given; it runs where this was called. Nothing stays of
+     * one that fails, or whose host is forgotten meanwhile.
      */
-    suspend fun store(id: String, host: String, epoch: Int, write: suspend (File) -> Unit): Unit = withContext(Dispatchers.IO) {
-        val file = place(id, host) ?: return@withContext
-        val part = File(folder(host), "$id.${UUID.randomUUID()}.part")
+    suspend fun store(id: String, host: String, epoch: Int, write: suspend (File) -> Unit) {
+        val file = place(id, host) ?: return
+        val part = File(folder(host), "$id.${UUID.randomUUID()}$PART")
         try {
-            synchronized(lock) { if (epoch == (epochs[host] ?: 0)) folder(host).mkdirs() }
+            withContext(Dispatchers.IO) { synchronized(lock) { if (epoch == (epochs[host] ?: 0)) folder(host).mkdirs() } }
             write(part)
-            synchronized(lock) {
-                if (epoch == (epochs[host] ?: 0)) part.renameTo(file)
-                trim()
+            withContext(Dispatchers.IO) {
+                synchronized(lock) {
+                    if (epoch == (epochs[host] ?: 0)) part.renameTo(file)
+                    trim()
+                }
             }
         } catch (_: IOException) {
             // No room, or the host is forgotten.
         } finally {
-            part.delete()
+            withContext(NonCancellable + Dispatchers.IO) { part.delete() }
         }
     }
 
@@ -542,8 +551,10 @@ class ImageCache(private val directory: File, private val limit: Long = 200L * 1
         val oldest = System.currentTimeMillis() - MAX_AGE
         val (old, files) = directory.walk().filter { it.isFile }.partition { it.lastModified() < oldest }
         old.forEach { it.delete() }
-        var total = files.sumOf { it.length() }
-        for (file in files.sortedBy { it.lastModified() }) {
+        // One that is still being written is let be.
+        val whole = files.filterNot { it.name.endsWith(PART) }
+        var total = whole.sumOf { it.length() }
+        for (file in whole.sortedBy { it.lastModified() }) {
             if (total <= limit) break
             total -= file.length()
             file.delete()
@@ -551,6 +562,8 @@ class ImageCache(private val directory: File, private val limit: Long = 200L * 1
     }
 
     private companion object {
+        const val PART = ".part"
+
         /** An image not shown or sent for this long goes, whatever the room. */
         const val MAX_AGE = 7L * 24 * 3600 * 1000
     }

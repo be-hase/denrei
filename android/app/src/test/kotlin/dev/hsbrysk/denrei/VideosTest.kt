@@ -144,6 +144,31 @@ class VideosTest {
     }
 
     @Test
+    fun `one being fetched outlives the cache's limit, and is fetched where it was asked for`() {
+        val folder = File.createTempFile("denrei", "").apply { delete() }
+        val cache = ImageCache(folder, limit = 10)
+        runBlocking {
+            val here = Thread.currentThread()
+            cache.store("a", "mac", cache.epoch("mac")) { file ->
+                assertEquals(here, Thread.currentThread())
+                file.writeBytes(ByteArray(8))
+                file.setLastModified(System.currentTimeMillis() - 60_000)
+                cache.store(ByteBuffer.wrap(ByteArray(9)), "b", "mac", cache.epoch("mac"))
+                assertTrue(file.isFile)
+                folder.walk().first { it.name == "b" }.setLastModified(System.currentTimeMillis() - 30_000)
+                // The last of it arrives.
+                file.appendBytes(ByteArray(1))
+            }
+            assertEquals(9, cache.data("a", "mac")?.size)
+            assertNull(cache.data("b", "mac"))
+        }
+        val left = File(folder, "mac/c.1.part").apply { writeBytes(ByteArray(1)) }
+        ImageCache(folder)
+        assertFalse(left.exists())
+        folder.deleteRecursively()
+    }
+
+    @Test
     fun `the Mac says whether it takes videos, and how long one is`() {
         fun welcome(host: String) = (ServerMessage.of("""{"t":"welcome","host":$host}""") as ServerMessage.Welcomed).welcome
         assertEquals(52_428_800, welcome("""{"name":"Desk","video_bytes":52428800}""").videoBytes)
