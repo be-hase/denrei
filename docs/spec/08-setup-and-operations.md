@@ -2,7 +2,7 @@
 
 Related ADRs: [0003](../adr/0003-rust-host.md), [0009](../adr/0009-direct-connections-only.md), [0010](../adr/0010-mac-app-runs-the-daemon.md), [0011](../adr/0011-official-builds-and-push-gateway.md), [0013](../adr/0013-mac-distribution.md), [0015](../adr/0015-local-network-only.md), [0017](../adr/0017-signaling-through-a-relay.md), [0018](../adr/0018-reaching-a-mac-through-another-mac.md), [0019](../adr/0019-letting-connections-go-in-the-background.md)
 
-Denrei for Mac has official builds (section 1). At the Mac, the app is named Denrei; "Denrei for Mac" tells it from the apps on the devices. The iOS app isn't on the App Store, so on the iPhone the way to run Denrei is to build it yourself: [Building it yourself](#building-it-yourself) walks through it, from the Apple Developer setup to pairing. Sections 1 to 3 describe installing the official builds; section 3 applies once the iOS app is on the App Store. Everything from [Connecting](#connecting) on applies to both.
+Denrei for Mac has official builds (section 1). At the Mac, the app is named Denrei; "Denrei for Mac" tells it from the apps on the devices. The iOS app is on the App Store. Sections 1 to 3 describe installing the official builds. [Building it yourself](#building-it-yourself) walks through your own, from the Apple Developer setup to pairing. Everything from [Connecting](#connecting) on applies to both.
 
 ## What you need
 
