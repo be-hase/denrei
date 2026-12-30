@@ -169,7 +169,9 @@ struct Composer: View {
                     // At the largest text sizes, an approval above it needs the room.
                     .lineLimit(1...(oneLine ? 1 : !large ? 8 : session.approval == nil ? 3 : 1))
                     .focused($focused)
-                    .disabled(sending)
+                    // Not before the keyboard is closed: a field disabled while it is written in takes
+                    // the focus back once enabled, and the keyboard opens again.
+                    .disabled(sending && !focused)
                     .padding(.horizontal, 4)
                     .padding(.vertical, voice.active ? 0 : 6)
                     .frame(height: voice.active ? 0 : nil)

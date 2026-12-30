@@ -15,6 +15,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.fragment.app.FragmentActivity
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
@@ -211,6 +212,22 @@ class CancelledTest {
             session.images.remove(session.images.chips.first())
             eventually { composing.canSend }
         }
+    }
+
+    @Test
+    fun anAttachedImageOpensOnATapAndTheCrossRemovesIt() = play("") { n ->
+        if (n != 3) return@play
+        session.images.add(ImageSettings()) { picture(Color.RED) }
+        eventually { session.images.chips.singleOrNull()?.usable == true }
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("送信する画像").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("閉じる").performClick()
+        compose.waitForIdle()
+        assertEquals(1, session.images.chips.size)
+        compose.onNodeWithContentDescription("画像を削除").performClick()
+        compose.waitForIdle()
+        assertTrue(session.images.isEmpty)
     }
 
     @OptIn(ExperimentalRoborazziApi::class)

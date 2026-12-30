@@ -242,7 +242,7 @@ fun NewSessionSheet(host: HostConnection, launched: (String) -> Unit, open: (Str
                         form.prompt, { form.prompt = it }, Modifier.fillMaxWidth(), !form.locked,
                         placeholder = { Text(tr("What should it do?")) }, minLines = 3, maxLines = 10,
                     )
-                    ImageChips(form.images, form.locked)
+                    ImageChips(form.images, host, form.locked)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         AddImages(form.images, host.videoBytes, !form.locked)
                         Spacer(Modifier.weight(1f))

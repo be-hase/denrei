@@ -121,7 +121,9 @@ import dev.hsbrysk.denrei.model.said
 import dev.hsbrysk.denrei.model.words
 import dev.hsbrysk.denrei.tr
 import java.io.File
+import java.io.IOException
 import java.text.NumberFormat
+import java.util.UUID
 import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -215,13 +217,15 @@ fun AddImages(draft: ImageDraft, videoBytes: Int?, enabled: Boolean = true, comm
     }
 }
 
-/** The images and video of an instruction before it is sent: removable, with how each is doing. */
+/** The images and video of an instruction before it is sent: removable, with how each is doing. One tapped opens. */
 @Composable
-fun ImageChips(draft: ImageDraft, locked: Boolean) {
+fun ImageChips(draft: ImageDraft, host: HostConnection, locked: Boolean) {
     if (draft.isEmpty) return
+    val context = LocalContext.current
+    var viewing by remember { mutableStateOf<ImageChip?>(null) }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 8.dp), Arrangement.spacedBy(8.dp)) {
-            draft.chips.forEach { Chip(it, locked) { draft.remove(it) } }
+            draft.chips.forEach { Chip(it, locked, { viewing = it }) { draft.remove(it) } }
         }
         if (draft.tooMany) {
             Problem(
@@ -235,13 +239,44 @@ fun ImageChips(draft: ImageDraft, locked: Boolean) {
         if (draft.tooManyVideos) Problem(tr("An instruction takes one video. Remove the others to send it."))
         draft.chips.forEach { chip -> (chip.state as? ImageChip.State.Failed)?.let { Problem(it.why) } }
     }
+    viewing?.let { first ->
+        val shown = draft.chips.filter { it.usable }
+        val files = File(context.cacheDir, "viewed")
+        DisposableEffect(Unit) { onDispose { files.deleteRecursively() } }
+        if (first in shown) ImageViewer(shown.map { viewed(it, host, files) }, shown.indexOf(first)) { viewing = null }
+        else LaunchedEffect(Unit) { viewing = null }
+    }
+}
+
+/** What a chip will be sent as: as it is here, or as the Mac has it. A player plays a file, kept in [files]. */
+@Composable
+private fun viewed(chip: ImageChip, host: HostConnection, files: File): ViewedImage {
+    val video: suspend ((Float) -> Unit) -> File = { progress ->
+        when (val data = chip.prepared?.data) {
+            null -> host.video(chip.uploadedId.orEmpty(), progress)
+            else -> File(files, "${UUID.randomUUID()}.mp4").also { file ->
+                try {
+                    withContext(Dispatchers.IO) {
+                        files.mkdirs()
+                        file.writeBytes(data)
+                    }
+                } catch (e: Exception) {
+                    // Closed meanwhile, or no room: a part of it, or all, may be written.
+                    file.delete()
+                    throw e
+                }
+            }
+        }
+    }
+    val name = if (chip.video) tr("Video to send") else tr("Image to send")
+    return ViewedImage(chip.id, name, { chip.preview }, if (chip.video) video else null) { chip.prepared?.data ?: host.image(chip.uploadedId.orEmpty()) }
 }
 
 @Composable
 private fun Problem(text: String) = Text(text, color = signals.bad, style = MaterialTheme.typography.bodySmall)
 
 @Composable
-private fun Chip(chip: ImageChip, locked: Boolean, remove: () -> Unit) {
+private fun Chip(chip: ImageChip, locked: Boolean, view: () -> Unit, remove: () -> Unit) {
     val state = chip.state
     val name = if (chip.video) tr("Video to send") else tr("Image to send")
     val spoken = when (state) {
@@ -253,26 +288,24 @@ private fun Chip(chip: ImageChip, locked: Boolean, remove: () -> Unit) {
     }
     Box {
         Box(
-            Modifier.size(68.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest).semantics {
-                contentDescription = name
-                stateDescription = spoken
-            },
+            Modifier.size(68.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                .clickable(chip.usable, onClick = view).semantics {
+                    contentDescription = name
+                    stateDescription = spoken
+                },
             Alignment.Center,
         ) {
             chip.preview?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
-            chip.seconds?.let { VideoLength(it, Modifier.align(Alignment.BottomCenter)) }
             when (state) {
-                ImageChip.State.Preparing -> Spinner(24.dp)
-                is ImageChip.State.Uploading -> CircularProgressIndicator(
-                    { state.received.toFloat() / maxOf(state.of, 1) }, Modifier.background(MaterialTheme.colorScheme.surface, CircleShape).padding(4.dp).size(24.dp),
-                    strokeWidth = 3.dp,
-                )
+                ImageChip.State.Preparing -> Underway(null)
+                is ImageChip.State.Uploading -> Underway(state.received.toFloat() / maxOf(state.of, 1))
                 is ImageChip.State.Failed -> Icon(
                     Icons.Default.Warning, null, Modifier.background(MaterialTheme.colorScheme.surface, CircleShape).padding(6.dp).size(20.dp),
                     signals.red,
                 )
                 else -> {}
             }
+            chip.seconds?.let { VideoLength(it, Modifier.align(Alignment.BottomCenter)) }
         }
         if (!locked) {
             IconButton(
@@ -280,6 +313,17 @@ private fun Chip(chip: ImageChip, locked: Boolean, remove: () -> Unit) {
                 colors = IconButtonDefaults.iconButtonColors(Color.Black.copy(alpha = 0.6f), Color.White),
             ) { Icon(Icons.Default.Close, if (chip.video) tr("Remove video") else tr("Remove image"), Modifier.size(14.dp)) }
         }
+    }
+}
+
+/** Over a picture that is being prepared, or uploaded: [done] of it, 0 to 1. */
+@Composable
+internal fun Underway(done: Float?) = Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.4f)), Alignment.Center) {
+    val track = Color.White.copy(alpha = 0.35f)
+    if (done == null) {
+        CircularProgressIndicator(Modifier.size(24.dp), Color.White, strokeWidth = 3.dp, trackColor = track)
+    } else {
+        CircularProgressIndicator({ done }, Modifier.size(24.dp), Color.White, strokeWidth = 3.dp, trackColor = track, gapSize = 0.dp)
     }
 }
 
@@ -468,6 +512,8 @@ private fun VideoPage(viewed: ViewedImage, fetch: suspend ((Float) -> Unit) -> F
                 })
                 prepare()
             }
+        } catch (_: IOException) {
+            error = tr("This video can't be read.")
         } catch (e: Trouble) {
             error = e.words(JsonPrimitive("image")).said()
         }

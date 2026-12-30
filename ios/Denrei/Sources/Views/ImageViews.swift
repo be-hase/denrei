@@ -200,6 +200,8 @@ extension View {
 struct ImageChipsView: View {
     let draft: ImageDraft
     var locked = false
+    @State private var viewing: ImageChip?
+    @Namespace private var thumbnails
 
     var body: some View {
         if !draft.isEmpty {
@@ -207,10 +209,13 @@ struct ImageChipsView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(draft.chips) { chip in
-                            ChipView(chip: chip, locked: locked) { draft.remove(chip) }
+                            ChipView(chip: chip, locked: locked, thumbnails: thumbnails, view: { viewing = chip }, remove: { draft.remove(chip) })
                         }
                     }
                     .padding(.top, 6)
+                }
+                .fullScreenCover(item: $viewing, onDismiss: ImageChip.forgetViewed) { chip in
+                    ImageViewer(images: draft.chips.filter(\.usable).map(\.viewed), first: chip.id.uuidString, sources: thumbnails)
                 }
                 if draft.tooMany {
                     Group {
@@ -239,40 +244,49 @@ struct ImageChipsView: View {
 private struct ChipView: View {
     let chip: ImageChip
     let locked: Bool
+    let thumbnails: Namespace.ID
+    let view: () -> Void
     let remove: () -> Void
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
-            Group {
-                if let preview = chip.preview {
-                    Image(uiImage: preview).resizable().scaledToFill()
-                } else {
-                    Color.secondary.opacity(0.15)
-                }
-            }
-            .frame(width: 64, height: 64)
-            .overlay(alignment: .bottom) { if let seconds = chip.seconds { VideoLength(seconds: seconds) } }
-            .clipShape(RoundedRectangle(cornerRadius: 10))
-            .overlay { overlay }
-            .accessibilityElement(children: .ignore)
-            .accessibilityAddTraits(.isImage)
-            .accessibilityLabel(chip.video ? "Video to send" : "Image to send")
-            .accessibilityValue(state)
+            Button(action: view) { picture }
+                .buttonStyle(.plain)
+                .disabled(!chip.usable)
+                // On the picture alone: it cuts off what is outside, and the cross is a little.
+                .matchedTransitionSource(id: chip.id.uuidString, in: thumbnails)
+                .accessibilityLabel(chip.video ? "Video to send" : "Image to send")
+                .accessibilityValue(state)
             if !locked {
                 Button(action: remove) {
                     Image(systemName: "xmark.circle.fill")
                         .symbolRenderingMode(.palette)
                         .foregroundStyle(.white, .black.opacity(0.6))
-                        .offset(x: 6, y: -6)
-                        // Larger to touch than to see: the corner of the chip.
-                        .frame(width: 44, height: 44, alignment: .topTrailing)
+                        // Larger to touch than to see, but only at the corner: the rest opens the image.
+                        .frame(width: 32, height: 32, alignment: .topTrailing)
                         .contentShape(Rectangle())
                 }
+                .offset(x: 6, y: -6)
                 // The chip doesn't grow, so neither does this: it would cover the image.
                 .dynamicTypeSize(...DynamicTypeSize.xLarge)
                 .accessibilityLabel(chip.video ? "Remove video" : "Remove image")
             }
         }
+    }
+
+    private var picture: some View {
+        Group {
+            if let preview = chip.preview {
+                Image(uiImage: preview).resizable().scaledToFill()
+            } else {
+                Color.secondary.opacity(0.15)
+            }
+        }
+        .frame(width: 64, height: 64)
+        .overlay { overlay }
+        .overlay(alignment: .bottom) { if let seconds = chip.seconds { VideoLength(seconds: seconds) } }
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .contentShape(RoundedRectangle(cornerRadius: 10))
     }
 
     /// How the image is doing, for VoiceOver.
@@ -290,12 +304,9 @@ private struct ChipView: View {
     private var overlay: some View {
         switch chip.state {
         case .preparing:
-            ProgressView()
+            Underway(done: nil)
         case let .uploading(received, total):
-            ProgressView(value: Double(received), total: Double(max(total, 1)))
-                .progressViewStyle(.circular)
-                .padding(16)
-                .background(.ultraThinMaterial, in: Circle())
+            Underway(done: Double(received) / Double(max(total, 1)))
         case .failed:
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
                 .padding(8)
@@ -330,6 +341,73 @@ private extension Attachment {
         guard let seconds else { return String(localized: "Image, \(width) by \(height)") }
         let length = Duration.seconds(seconds).formatted(.units(allowed: [.minutes, .seconds], width: .wide))
         return String(localized: "Video, \(length)")
+    }
+
+    var viewed: ViewedImage {
+        let id = id
+        var viewed = ViewedImage(id: id, name: name, preview: thumb) { try await $0.image(id) }
+        if seconds != nil { viewed.video = { try await $0.video(id, progress: $1) } }
+        return viewed
+    }
+}
+
+private extension ImageChip {
+    /// What it will be sent as.
+    var viewed: ViewedImage {
+        var viewed = ViewedImage(
+            id: id.uuidString,
+            name: video ? String(localized: "Video to send") : String(localized: "Image to send"),
+            preview: preview?.jpegData(compressionQuality: 0.8)
+        ) { try await self.data(from: $0) }
+        if video { viewed.video = { try await self.file(from: $0, progress: $1) } }
+        return viewed
+    }
+
+    /// As it is here, or as the Mac has it.
+    private func data(from host: HostConnection) async throws -> Data {
+        if let prepared { return prepared.data }
+        return try await host.image(uploadedID ?? "")
+    }
+
+    /// A player plays a file.
+    private func file(from host: HostConnection, progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
+        guard let data = prepared?.data else { return try await host.video(uploadedID ?? "", progress: progress) }
+        let file = Self.viewedFiles.appending(path: UUID().uuidString + ".mp4")
+        do {
+            try await Task.detached {
+                try FileManager.default.createDirectory(at: Self.viewedFiles, withIntermediateDirectories: true)
+                try data.write(to: file)
+            }.value
+            try Task.checkCancellation()
+        } catch {
+            // Closed meanwhile, or no room: a part of it, or all, may be written.
+            try? FileManager.default.removeItem(at: file)
+            throw error
+        }
+        return file
+    }
+
+    nonisolated static var viewedFiles: URL { FileManager.default.temporaryDirectory.appending(path: "viewed", directoryHint: .isDirectory) }
+
+    static func forgetViewed() { try? FileManager.default.removeItem(at: viewedFiles) }
+}
+
+/// Over a picture that is being prepared, or uploaded: `done` of it, 0 to 1.
+struct Underway: View {
+    let done: Double?
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.4)
+            if let done {
+                Circle().stroke(.white.opacity(0.35), lineWidth: 3)
+                    .overlay { Circle().trim(to: done).stroke(.white, style: .init(lineWidth: 3, lineCap: .round)).rotationEffect(.degrees(-90)) }
+                    .frame(width: 24, height: 24)
+                    .animation(.linear(duration: 0.2), value: done)
+            } else {
+                ProgressView().tint(.white)
+            }
+        }
     }
 }
 
@@ -387,11 +465,7 @@ struct AttachmentThumbnails: View {
         }
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         .fullScreenCover(item: $viewing) { attachment in
-            ImageViewer(images: attachments.map { one in
-                ViewedImage(
-                    id: one.id, name: one.name, preview: one.thumb, video: one.seconds != nil
-                ) { try await $0.image(one.id) }
-            }, first: attachment.id, sources: thumbnails)
+            ImageViewer(images: attachments.map(\.viewed), first: attachment.id, sources: thumbnails)
         }
     }
 }
@@ -422,7 +496,8 @@ struct ViewedImage: Identifiable {
     let name: String
     /// Shown until the full image is here.
     var preview: Data?
-    var video = false
+    /// A video, as the file to play; it says how much of it is here, 0 to 1.
+    var video: ((HostConnection, @escaping @Sendable (Double) -> Void) async throws -> URL)?
     let fetch: (HostConnection) async throws -> Data
 }
 
@@ -448,7 +523,7 @@ struct ImageViewer: View {
             TabView(selection: $shown) {
                 ForEach(Array(images.enumerated()), id: \.element.id) { at, image in
                     Group {
-                        if image.video {
+                        if image.video != nil {
                             VideoPage(video: image, current: at == index)
                         } else {
                             ImagePage(image: image, current: at == index, near: abs(at - index) <= 1)
@@ -519,7 +594,7 @@ private struct VideoPage: View {
         if let player { return player.play() }
         error = nil
         do {
-            let file = try await host.video(video.id) { part in Task { @MainActor in here = part } }
+            guard let file = try await video.video?(host, { part in Task { @MainActor in here = part } }) else { return }
             guard !Task.isCancelled else { return }
             let player = AVPlayer(playerItem: AVPlayerItem(asset: VideoPreparation.asset(file)))
             self.player = player
@@ -598,7 +673,8 @@ private struct ZoomableImage: UIViewRepresentable {
     let current: Bool
 
     func makeUIView(context: Context) -> UIScrollView {
-        let scroll = UIScrollView()
+        let scroll = ZoomScrollView()
+        scroll.picture = image.size
         scroll.delegate = context.coordinator
         scroll.minimumZoomScale = 1
         scroll.maximumZoomScale = 6
@@ -638,9 +714,33 @@ private struct ZoomableImage: UIViewRepresentable {
 
         func viewForZooming(in scrollView: UIScrollView) -> UIView? { view }
 
+        func scrollViewDidZoom(_ scrollView: UIScrollView) { (scrollView as? ZoomScrollView)?.keepToPicture() }
+
         @objc func doubleTapped(_ tap: UITapGestureRecognizer) {
             guard let scroll = tap.view as? UIScrollView else { return }
             scroll.setZoomScale(scroll.zoomScale > 1 ? 1 : 3, animated: true)
         }
+    }
+}
+
+/// Scrolls over the picture only, not over the empty room beside it that zooming enlarges too.
+final class ZoomScrollView: UIScrollView {
+    var picture = CGSize.zero
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        keepToPicture()
+    }
+
+    func keepToPicture() {
+        guard picture.width > 0, picture.height > 0, bounds.width > 0, bounds.height > 0 else { return }
+        let fit = min(bounds.width / picture.width, bounds.height / picture.height)
+        // A side the picture doesn't fill stays in the middle.
+        func inset(_ room: CGFloat, _ side: CGFloat) -> CGFloat {
+            -min((room - side * fit) / 2 * zoomScale, room * (zoomScale - 1) / 2)
+        }
+        let x = inset(bounds.width, picture.width), y = inset(bounds.height, picture.height)
+        let insets = UIEdgeInsets(top: y, left: x, bottom: y, right: x)
+        if contentInset != insets { contentInset = insets }
     }
 }

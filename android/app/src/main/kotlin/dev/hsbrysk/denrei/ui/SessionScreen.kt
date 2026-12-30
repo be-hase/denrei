@@ -593,7 +593,7 @@ private fun Bottom(ui: SessionUi, composer: ComposerState, room: Dp) = Column(Mo
     if (session.may.openAtMac && s.rc) AtMacBanner(host, session)
     if (mac != null) ElsewhereBanner(host, session, mac, composer.voice.active) else if (session.may.archived) ArchivedBanner(host, session)
     if (session.may.resume) {
-        if (session.draft.isNotBlank() || !session.images.isEmpty) Unsent(session)
+        if (session.draft.isNotBlank() || !session.images.isEmpty) Unsent(session, host)
         BigButton(tr("Resume"), host.online) { ui.over = Over.RESUME }
     } else {
         Composer(composer, room - 180.dp, { ui.over = Over.SETTINGS }, { ui.over = Over.MODES }, ui::stop)

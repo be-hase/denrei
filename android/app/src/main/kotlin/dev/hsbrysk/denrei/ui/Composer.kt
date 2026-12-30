@@ -157,7 +157,7 @@ fun Composer(state: ComposerState, room: Dp, openSettings: () -> Unit, openModes
             } else {
                 state.note?.let { Message(it, false) }
             }
-            Box(Modifier.padding(horizontal = 8.dp)) { ImageChips(session.images, state.sending) }
+            Box(Modifier.padding(horizontal = 8.dp)) { ImageChips(session.images, host, state.sending) }
             state.hint?.let { Text(it, Modifier.padding(horizontal = 10.dp), MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall.mono) }
             ComposerRows(oneLine) {
                 if (voice.active) {
@@ -318,7 +318,7 @@ private fun ModelChip(state: ComposerState, modifier: Modifier, onClick: () -> U
 
 /** What an ended session's composer still has, while Resume is in its place. */
 @Composable
-fun Unsent(session: SessionModel) {
+fun Unsent(session: SessionModel, host: HostConnection) {
     val context = LocalContext.current
     Surface(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp), RoundedCornerShape(20.dp), MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -331,7 +331,7 @@ fun Unsent(session: SessionModel) {
                 )
                 if (session.draft.isNotEmpty()) TextButton({ context.copyText(session.draft) }) { Text(tr("Copy")) }
             }
-            ImageChips(session.images, true)
+            ImageChips(session.images, host, true)
             if (session.draft.isNotEmpty()) Text(session.draft, Modifier.padding(end = 12.dp), maxLines = 4, overflow = Ellipsis)
             Text(
                 tr("Resume to edit and send it."), Modifier.padding(top = 4.dp), MaterialTheme.colorScheme.onSurfaceVariant,
