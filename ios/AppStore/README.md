@@ -12,6 +12,7 @@ What the iOS app's record in App Store Connect says, and how to fill it in. The 
 | `<locale>/subtitle.txt` | Subtitle | 30 characters |
 | `<locale>/promotional_text.txt` | Promotional Text (changes without a review) | 170 characters |
 | `<locale>/description.txt` | Description | 4000 characters |
+| `<locale>/release_notes.txt` | What's New in This Version | 4000 characters |
 | `<locale>/keywords.txt` | Keywords, separated by commas | 100 bytes (a Japanese character takes 3) |
 | `<locale>/support_url.txt`, `marketing_url.txt`, `privacy_url.txt` | Support URL, Marketing URL, Privacy Policy URL | |
 | `copyright.txt` | Copyright | |
