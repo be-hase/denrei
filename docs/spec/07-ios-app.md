@@ -319,7 +319,7 @@ Besides the table, Settings covers these:
 ### Videos
 
 - Source: Photos only, where the Mac's `welcome` has `host.video_bytes`. To another Mac the picker offers images. A Live Photo goes as an image.
-- Before upload: a video becomes an MP4 of at most 1280×720 (720×1280 upright), without its metadata (no location). iOS stops this while the app is off the screen, and the app starts it again once it is back; Android lets it go on. One that is larger than the Mac takes even then, or longer than 15 minutes, can't be sent, and its chip says so.
+- Before upload: a video becomes an MP4 of at most 1280×720 (720×1280 upright) with about 3 Mbit for each second, so that some two minutes fit in the 50 MB the Mac takes, without its metadata (no location). iOS stops this while the app is off the screen, and the app starts it again once it is back; Android lets it go on. One that is larger than the Mac takes even then, or longer than 15 minutes, can't be sent, and its chip says so.
 - One video goes with an instruction, together with images up to the 6 it takes.
 - A video shows as its first picture, with a play mark and its length on a dark edge at the foot, in the composer and in the timeline.
 - Opened, it plays in the images' viewer with the system's controls, once all of it is here: from this device's cache, or from the Mac. It is fetched when it is shown, not when the image beside it is.

@@ -24,6 +24,10 @@ public enum VideoPreparation {
     /// Longer than this, it would be far past the limit however it is compressed: said at once.
     static let longest: TimeInterval = 15 * 60
 
+    /// What a second of it takes, about, as in the Android app: the preset alone takes two or three
+    /// times that for a recording of a screen, whose text is as easy to read with less.
+    static let bitsPerSecond = 3_000_000.0
+
     /// Compresses the video in `file` to an MP4 of at most 1280x720 (or 720x1280), without its
     /// metadata (no location). `limit`: the most bytes the Mac takes.
     public static func prepare(_ file: URL, limit: Int) async throws -> PreparedImage {
@@ -38,6 +42,8 @@ public enum VideoPreparation {
         }
         export.metadataItemFilter = .forSharing()
         export.shouldOptimizeForNetworkUse = true
+        // Something to aim at: a video that needs more is larger, not cut short.
+        export.fileLengthLimit = Int64(bitsPerSecond / 8 * duration)
         let made = FileManager.default.temporaryDirectory.appending(path: "video-\(UUID().uuidString).mp4")
         defer { try? FileManager.default.removeItem(at: made) }
         do {
