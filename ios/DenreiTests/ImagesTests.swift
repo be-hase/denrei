@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreGraphics
 import DenreiKit
 import Foundation
@@ -252,6 +253,89 @@ struct ImagesTests {
         let started = ImageCache(directory: dir, limit: 1000, maxAge: 3600)
         #expect(await started.data(for: "new", host: mac) == nil)
         #expect(await started.data(for: "a", host: other) != nil)
+    }
+
+    /// Two seconds of video, upright.
+    nonisolated static func video(_ width: Int = 900, _ height: Int = 1600) async throws -> URL {
+        let file = FileManager.default.temporaryDirectory.appending(path: "test-\(UUID().uuidString).mov")
+        let writer = try AVAssetWriter(outputURL: file, fileType: .mov)
+        let place = AVMutableMetadataItem()
+        place.identifier = .quickTimeMetadataLocationISO6709
+        place.value = "+35.0000+139.0000/" as NSString
+        place.dataType = kCMMetadataBaseDataType_UTF8 as String
+        writer.metadata = [place]
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height,
+        ])
+        let frames = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
+        writer.add(input)
+        try #require(writer.startWriting())
+        writer.startSession(atSourceTime: .zero)
+        for n in 0..<21 {
+            var made: CVPixelBuffer?
+            CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, nil, &made)
+            let buffer = try #require(made)
+            CVPixelBufferLockBaseAddress(buffer, [])
+            memset(CVPixelBufferGetBaseAddress(buffer)!, Int32(n * 10), CVPixelBufferGetDataSize(buffer))
+            CVPixelBufferUnlockBaseAddress(buffer, [])
+            while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(2)) }
+            frames.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(n), timescale: 10))
+        }
+        input.markAsFinished()
+        await writer.finishWriting()
+        try #require(writer.status == .completed)
+        return file
+    }
+
+    @Test func aVideoIsMadeSmallerAndLosesItsPlace() async throws {
+        let file = try await Self.video()
+        defer { try? FileManager.default.removeItem(at: file) }
+        #expect(try await !AVURLAsset(url: file).load(.metadata).isEmpty)
+        let made = try await VideoPreparation.prepare(file, limit: 50_000_000)
+        #expect(made.mime == "video/mp4" && made.seconds == 2)
+        #expect(made.height == 1280 && made.width == 720)
+        // Kept without a name that says what it is, it is still read.
+        let kept = FileManager.default.temporaryDirectory.appending(path: "kept\(UUID().uuidString)")
+        try made.data.write(to: kept)
+        defer { try? FileManager.default.removeItem(at: kept) }
+        let look = try #require(await VideoPreparation.look(kept))
+        #expect(look.width == 720 && look.height == 1280 && look.seconds == 2)
+        #expect(await VideoPreparation.still(kept, edge: 100)?.height == 100)
+        let asset = VideoPreparation.asset(kept)
+        #expect(try await asset.load(.metadata).allSatisfy { $0.identifier != .quickTimeMetadataLocationISO6709 })
+
+        await #expect(throws: VideoPreparation.Failure.tooLarge) { try await VideoPreparation.prepare(file, limit: 1000) }
+        try Data("words".utf8).write(to: kept)
+        await #expect(throws: VideoPreparation.Failure.unreadable) { try await VideoPreparation.prepare(kept, limit: 1000) }
+    }
+
+    private func until(_ what: () -> Bool) async throws {
+        for _ in 0..<400 {
+            if what() { return }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        Issue.record("it took too long")
+    }
+
+    @Test func anInstructionTakesOneVideo() async throws {
+        let draft = ImageDraft()
+        for _ in 0..<2 {
+            let file = try await Self.video(320, 180)
+            draft.prepareVideo(into: draft.reserve(), limit: 50_000_000) { file }
+        }
+        #expect(draft.busy && draft.hasVideo)
+        try await until { !draft.busy }
+        #expect(draft.chips.map(\.seconds) == [2, 2])
+        #expect(draft.chips.allSatisfy { $0.preview != nil })
+        #expect(draft.tooManyVideos && !draft.sendable)
+        draft.remove(draft.chips[0])
+        #expect(draft.sendable)
+        // One that can't be read says so.
+        let chip = draft.reserve()
+        draft.prepareVideo(into: chip, limit: 50_000_000) { nil }
+        try await until { !draft.busy }
+        guard case .failed = chip.state else { Issue.record("\(chip.state)"); return }
+        #expect(!draft.sendable)
     }
 
     @Test func slotsLetSoManyAtATime() async {

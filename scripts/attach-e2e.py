@@ -6,7 +6,8 @@ dev-client`) starts a session, uploads a PNG and sends it with an instruction; t
 gets the instruction with the image's path, its Read of that path is allowed while another
 session's is refused, an image the session reads from its project reaches the device as a
 smaller JPEG, and the device fetches it and checks it; an image in a tool's result reaches it
-too. An upload not sent is discarded. Last, the device asks for the project's words for
+too. A video comes with its path and stills of it, which `denrei-video` (built here from
+mac/DenreiVideo) cuts out. An upload not sent is discarded. Last, the device asks for the project's words for
 speech recognition.
 
     cargo build --manifest-path daemon/Cargo.toml --features dev-client
@@ -20,6 +21,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import stat
 import struct
 import subprocess
@@ -32,6 +34,49 @@ from e2e_support import Daemon, pair_dev_client, read_until, spawn
 from fake_agents import owned_gone, records, use_fakes, wait_for
 
 DENREI = None  # the denrei binary, set by the command line
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# Writes three seconds of video, 640x360, that gets lighter.
+VIDEO = """
+import AVFoundation
+let out = URL(fileURLWithPath: CommandLine.arguments[1])
+let writer = try AVAssetWriter(outputURL: out, fileType: .mp4)
+let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+    AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 640, AVVideoHeightKey: 360])
+let frames = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
+writer.add(input)
+guard writer.startWriting() else { exit(1) }
+writer.startSession(atSourceTime: .zero)
+for n in 0..<31 {
+    var buffer: CVPixelBuffer?
+    CVPixelBufferCreate(nil, 640, 360, kCVPixelFormatType_32BGRA, nil, &buffer)
+    guard let buffer else { exit(1) }
+    CVPixelBufferLockBaseAddress(buffer, [])
+    memset(CVPixelBufferGetBaseAddress(buffer)!, Int32(n * 8), CVPixelBufferGetDataSize(buffer))
+    CVPixelBufferUnlockBaseAddress(buffer, [])
+    while !input.isReadyForMoreMediaData { usleep(1000) }
+    frames.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(n), timescale: 10))
+}
+input.markAsFinished()
+await writer.finishWriting()
+exit(writer.status == .completed ? 0 : 1)
+"""
+
+
+def with_video(work):
+    """A copy of the denrei binary with `denrei-video` next to it, and a video."""
+    bin = os.path.join(work, "app")
+    os.makedirs(bin)
+    shutil.copy2(DENREI, bin)
+    source, maker, video = (os.path.join(work, n) for n in ("video.swift", "make-video", "clip.mp4"))
+    with open(source, "w") as f:
+        f.write(VIDEO)
+    builds = [subprocess.Popen(["swiftc", "-swift-version", "6", *args]) for args in (
+        ["-o", os.path.join(bin, "denrei-video"), os.path.join(ROOT, "mac/DenreiVideo/main.swift")],
+        ["-o", maker, source])]
+    assert [b.wait(timeout=120) for b in builds] == [0, 0]
+    subprocess.run([maker, video], check=True, timeout=60)
+    return os.path.join(bin, os.path.basename(DENREI)), video
 
 
 def png(path, width, height):
@@ -73,7 +118,9 @@ def attached(log, prompt):
 
 
 def main(work):
+    global DENREI
     work = os.path.realpath(work)
+    DENREI, clip = with_video(work)
     project = os.path.join(work, "project")
     os.makedirs(project)
     with open(os.path.join(project, "render_chart.py"), "w") as f:
@@ -195,6 +242,29 @@ def main(work):
         until(lambda l: l.startswith("  error (bad_attachment)"), "a sent image kept")
         assert os.path.exists(path)
         print("an upload not sent was discarded")
+
+        # A video: its file and stills of it, which the session may read.
+        send(f"/attach {clip}")
+        line = until(lambda l: l.startswith("  attached image ") or "failed" in l, "the video's upload")
+        m = re.match(r"  attached image ([a-z2-7]{16}) \(video/mp4, 640x360, ", line)
+        assert m, line
+        send("what happens here?")
+        got = wait_for(log, lambda r: (r.get("delivered") or "").startswith("what happens here?\n"),
+                       "the instruction with its video")["delivered"]
+        lines = got.split("\n\n", 1)[1].splitlines()
+        file = os.path.join(attachments, f"{m.group(1)}.mp4")
+        assert lines[0] == f"[denrei] Attached video, 0:03 long, 640x360: {file}", got
+        assert lines[1] == "Stills of it in order, each with its time (view them before answering):", got
+        with open(file, "rb") as f, open(clip, "rb") as g:
+            assert f.read() == g.read()
+        sheets = [l.removeprefix("- ") for l in lines[2:]]
+        assert sheets, got
+        for sheet in sheets:
+            with open(sheet, "rb") as f:
+                assert f.read(3) == b"\xff\xd8\xff", sheet
+            assert pre_tool(log, sheet, sid)["permissionDecision"] == "allow"
+        until(lambda l: f"◆ read {os.path.basename(sheets[0])}" in l, "the reply about the video")
+        print("the session got a video's path and its stills")
 
         # A page that a reply names, and an image beside it that it shows.
         report = os.path.join(project, "report.html")

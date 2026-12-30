@@ -23,8 +23,12 @@ enum SessionExport {
                 flush()
                 let who = origin == .pc ? String(localized: "You, at the Mac") : String(localized: "You")
                 var body = text
-                if !attachments.isEmpty {
-                    body += (body.isEmpty ? "" : "\n\n") + String(localized: "(\(attachments.count) images)")
+                let images = attachments.count { $0.seconds == nil }
+                if images > 0 {
+                    body += (body.isEmpty ? "" : "\n\n") + String(localized: "(\(images) images)")
+                }
+                if images < attachments.count {
+                    body += (body.isEmpty ? "" : "\n\n") + String(localized: "(1 video)")
                 }
                 out += ["", "## \(who) · \(time(item.at))", "", body]
             case let .assistant(markdown, _):

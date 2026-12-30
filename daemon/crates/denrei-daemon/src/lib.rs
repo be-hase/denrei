@@ -32,6 +32,7 @@ pub mod task_log;
 pub mod tasks;
 pub mod transcript;
 pub mod util;
+pub mod video;
 pub mod vocab;
 
 use std::sync::{Arc, Mutex};
@@ -85,6 +86,7 @@ pub async fn run(
     match attach::ensure_dir(&paths.attachments()) {
         Ok(dir) => {
             engine.set_attachments_dir(dir.clone());
+            engine.set_video_tool(video::tool());
             attach::sweep(&dir, &engine.attachment_files());
         }
         Err(e) => {

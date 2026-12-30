@@ -6,7 +6,7 @@ import UIKit
 // Images sent with an instruction, and those the timeline shows
 // (docs/spec/07-ios-app.md#images).
 
-/// One image in the composer: prepared, then uploaded when the instruction is sent.
+/// One image or video in the composer: prepared, then uploaded when the instruction is sent.
 @MainActor
 @Observable
 final class ImageChip: Identifiable {
@@ -35,6 +35,12 @@ final class ImageChip: Identifiable {
     var uploadedID: String? { attachment?.id ?? keptID }
     /// It can be uploaded, or needn't be.
     var usable: Bool { prepared != nil || keptID != nil }
+    /// It is a video, known before it is read.
+    fileprivate(set) var video = false
+    /// How long the video is.
+    private(set) var seconds: Int?
+    /// Its preparing, stopped when it is removed.
+    fileprivate var work: Task<Void, Never>?
 
     fileprivate func set(_ state: State) { self.state = state }
 
@@ -48,9 +54,12 @@ final class ImageChip: Identifiable {
 
     fileprivate func ready(_ image: PreparedImage, preview: UIImage?) {
         prepared = image
+        seconds = image.seconds
         self.preview = preview
         state = .ready
     }
+
+    fileprivate func show(_ preview: UIImage?) { self.preview = preview }
 
     fileprivate func uploaded(_ attachment: Attachment) {
         self.attachment = attachment
@@ -66,6 +75,8 @@ final class ImageChip: Identifiable {
     /// no longer takes the id.
     fileprivate func restore(_ image: PreparedImage, preview: UIImage?) {
         prepared = image
+        seconds = image.seconds
+        video = image.seconds != nil
         // Refused meanwhile: it can be uploaded again now.
         if keptID == nil, case .failed = state { state = .ready }
         self.preview = preview
@@ -84,7 +95,7 @@ final class ImageChip: Identifiable {
     }
 }
 
-/// The images of one instruction. It holds more than one takes (`AttachmentTransfer.maxPerMessage`)
+/// The images and the video of one instruction. It holds more than one takes (`AttachmentTransfer.maxPerMessage`)
 /// when more are given to it, so that none is lost, and isn't sent until some are removed.
 @MainActor
 @Observable
@@ -95,6 +106,8 @@ final class ImageDraft {
     private weak var uploadedTo: HostConnection?
     /// At most two images are prepared at a time: each takes a lot of memory.
     nonisolated private static let preparing = Slots(2)
+    /// One video at a time: each needs room for its copy and what it becomes.
+    nonisolated private static let compressing = Slots(1)
 
     /// Every draft there is: an upload another one holds isn't discarded.
     private static var all: [Weak] = []
@@ -123,8 +136,11 @@ final class ImageDraft {
     }
     /// More than one instruction takes.
     var tooMany: Bool { chips.count > AttachmentTransfer.maxPerMessage }
+    /// One instruction takes one video.
+    var tooManyVideos: Bool { chips.count(where: \.video) > 1 }
+    var hasVideo: Bool { chips.contains(where: \.video) }
     /// Each can be sent: none is still preparing or can't be read, and there aren't too many.
-    var sendable: Bool { !busy && !tooMany && chips.allSatisfy(\.usable) }
+    var sendable: Bool { !busy && !tooMany && !tooManyVideos && chips.allSatisfy(\.usable) }
 
     /// What `upload` gave: the ids to send, and the chips they came from.
     struct Uploaded {
@@ -186,6 +202,14 @@ final class ImageDraft {
             chips.append(chip)
             Task {
                 guard let data = await ImageCache.shared.data(for: id, host: host) else { return }
+                // `ftyp`: an MP4.
+                if data.dropFirst(4).starts(with: Data("ftyp".utf8)), let file = await ImageCache.shared.file(for: id, host: host) {
+                    guard let look = await VideoPreparation.look(file) else { return }
+                    let still = await VideoPreparation.still(file, edge: 256)
+                    let video = PreparedImage(data: data, mime: Attachment.video, width: look.width, height: look.height,
+                                              seconds: look.seconds)
+                    return chip.restore(video, preview: still.map { UIImage(cgImage: $0) })
+                }
                 let read = await Task.detached(priority: .userInitiated) { () -> (PreparedImage, UIImage?)? in
                     guard let image = UIImage(data: data), let cg = image.cgImage else { return nil }
                     // The cache holds what was uploaded: a PNG or a JPEG.
@@ -227,10 +251,44 @@ final class ImageDraft {
         }
     }
 
+    /// Reads a video from Photos with `load`, a file of its own, and compresses it into a reserved
+    /// chip; the file goes. Compressing stops while the app is off the screen, and starts again.
+    func prepareVideo(into chip: ImageChip, limit: Int, load: @escaping @Sendable () async -> URL?) {
+        chip.video = true
+        chip.work = Task {
+            await Self.compressing.take()
+            defer { Task { await Self.compressing.give() } }
+            guard !Task.isCancelled else { return }
+            let file = await load()
+            defer { if let file { try? FileManager.default.removeItem(at: file) } }
+            do {
+                guard let file else { throw VideoPreparation.Failure.unreadable }
+                try Task.checkCancellation()
+                chip.show(await VideoPreparation.still(file, edge: 256).map { UIImage(cgImage: $0) })
+                var tries = 0
+                while true {
+                    do {
+                        let video = try await VideoPreparation.prepare(file, limit: limit)
+                        return chip.ready(video, preview: chip.preview)
+                    } catch let failure as VideoPreparation.Failure
+                        where tries < 5 && (failure == .interrupted
+                            || failure == .unreadable && UIApplication.shared.applicationState != .active) {
+                        tries += 1
+                        repeat { try await Task.sleep(for: .milliseconds(500)) }
+                        while UIApplication.shared.applicationState != .active
+                    }
+                }
+            } catch {
+                chip.set(.failed(.plain(error.userText)))
+            }
+        }
+    }
+
     /// Removed before it was sent: its upload is discarded on the Mac (so it no longer counts
     /// against this device's share there), and its cached copy goes.
     func remove(_ chip: ImageChip) {
         chips.removeAll { $0.id == chip.id }
+        chip.work?.cancel()
         letGo([chip])
     }
 
@@ -239,6 +297,7 @@ final class ImageDraft {
     func clear(keeping: Set<String> = []) {
         let gone = chips
         chips = []
+        for chip in gone { chip.work?.cancel() }
         letGo(gone, keeping: keeping)
     }
 
@@ -383,6 +442,20 @@ extension HostConnection {
         return got.data
     }
 
+    /// The video `id` as a file to play, from the cache or the Mac. `progress`: how much is here, 0 to 1.
+    func video(_ id: String, progress: @escaping @Sendable (Double) -> Void) async throws -> URL {
+        if let file = await ImageCache.shared.file(for: id, host: host.id) { return file }
+        let epoch = await ImageCache.shared.epoch(host.id)
+        let send: AttachmentTransfer.Send = { [weak self] op in
+            guard let self else { throw ConnectionFailed.closed }
+            return try await self.result(of: op)
+        }
+        let got = try await AttachmentTransfer.download(id, send: send) { progress(Double($0) / Double(max($1, 1))) }
+        await ImageCache.shared.store(got.data, for: id, host: host.id, epoch: epoch)
+        guard let file = await ImageCache.shared.file(for: id, host: host.id) else { throw VideoPreparation.Failure.unreadable }
+        return file
+    }
+
     /// A file that a reply names, from the Mac as it is now; with `asset`, one its page needs.
     func file(_ path: String, of reply: ReplyFiles, asset: String? = nil) async throws -> (data: Data, mime: String) {
         try await FileTransfer.download(session: reply.session, seq: reply.seq, path: path, asset: asset) { [weak self] op in
@@ -397,7 +470,7 @@ extension HostConnection {
     }
 }
 
-/// Full images by host and attachment id, on disk under Caches, the least recently used let
+/// Full images and videos by host and attachment id, on disk under Caches, the least recently used let
 /// go past `limit` bytes. Each host has its own folder: an id names an image on its Mac only.
 actor ImageCache {
     static let shared = ImageCache()
@@ -436,6 +509,11 @@ actor ImageCache {
     }
 
     func data(for id: String, host: KeyID) -> Data? {
+        file(for: id, host: host).flatMap { try? Data(contentsOf: $0) }
+    }
+
+    /// Where it is kept, if it is.
+    func file(for id: String, host: KeyID) -> URL? {
         guard let url = url(id, host: host) else { return nil }
         // Past its age: gone, even before the next trim.
         if let used = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
@@ -443,10 +521,10 @@ actor ImageCache {
             try? FileManager.default.removeItem(at: url)
             return nil
         }
-        guard let data = try? Data(contentsOf: url) else { return nil }
+        guard FileManager.default.isReadableFile(atPath: url.path) else { return nil }
         // Used: the newest.
         try? FileManager.default.setAttributes([.modificationDate: Date.now], ofItemAtPath: url.path)
-        return data
+        return url
     }
 
     /// The host's epoch now, to store with what a transfer brings.

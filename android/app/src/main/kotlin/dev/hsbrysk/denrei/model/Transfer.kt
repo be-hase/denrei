@@ -2,7 +2,9 @@ package dev.hsbrysk.denrei.model
 
 import java.security.MessageDigest
 import java.util.Base64
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -26,13 +28,18 @@ object Transfer {
     /** The most bytes in one `attach.chunk`. */
     private const val CHUNK = 131_072
 
-    /** The largest file, the most pixels on a side, and the most in one instruction the Mac takes. */
+    /** The largest video read from a Mac; how large one sent may be is its own to say ([Welcome.videoBytes]). */
+    private const val MAX_VIDEO_BYTES = 52_428_800
+
+    /** The largest image, the most pixels on a side, and the most in one instruction the Mac takes. */
     const val MAX_BYTES = 10_485_760
     const val MAX_SIDE = 8192
     const val MAX_PER_MESSAGE = 6
 
-    fun sha256(data: ByteArray): String =
+    /** Off the main thread: a video takes a while. */
+    private suspend fun sha256(data: ByteArray): String = withContext(Dispatchers.Default) {
         MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
+    }
 
     private fun answer(r: CommandResult): JsonObject {
         if (!r.ok) throw TransferRefused(r.code ?: "refused", r.message)
@@ -115,7 +122,7 @@ object Transfer {
     }
 
     /** Downloads attachment [id] whole, and checks it against the SHA-256 the Mac gives. */
-    suspend fun download(id: String, send: suspend (Op) -> CommandResult): ByteArray {
+    suspend fun download(id: String, send: suspend (Op) -> CommandResult, progress: (Int, Int) -> Unit = { _, _ -> }): ByteArray {
         var data = ByteArray(0)
         var filled = 0
         var sha = ""
@@ -123,7 +130,7 @@ object Transfer {
             val got = answer(send(Op.attachGet(id, filled)))
             val bytes = got.int("bytes") ?: 0
             val chunk = got.str("data")?.let { runCatching { Base64.getDecoder().decode(it) }.getOrNull() }
-            if (bytes !in 1..MAX_BYTES || chunk == null || chunk.isEmpty() || (got.int("offset") ?: filled) != filled ||
+            if (bytes !in 1..MAX_VIDEO_BYTES || chunk == null || chunk.isEmpty() || (got.int("offset") ?: filled) != filled ||
                 filled + chunk.size > bytes || filled > 0 && bytes != data.size
             ) {
                 throw BadAnswer("attach.get")
@@ -134,6 +141,7 @@ object Transfer {
             }
             chunk.copyInto(data, filled)
             filled += chunk.size
+            progress(filled, bytes)
         } while (filled < data.size)
         if (sha256(data) != sha.lowercase()) throw NotIntact()
         return data

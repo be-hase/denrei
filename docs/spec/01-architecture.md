@@ -50,7 +50,7 @@ The daemon runs as a child of the Mac app. It also runs on its own (`denrei daem
 | `…/host_sign.pem`, `…/host_box.pem` | The host keys (`0600`), in a build that isn't signed with a team identifier. A signed build keeps them in the login keychain instead, and moves files it finds here into it ([06-security](06-security.md#host-key-storage)) |
 | `…/control.sock` | The local control socket |
 | `…/daemon.lock` | Held (`flock`) by the running daemon, so that only one daemon starts |
-| `…/attachments/` | Uploaded and agent images ([02-agent-adapters](02-agent-adapters.md#attachments)) |
+| `…/attachments/` | Uploaded images and videos, stills of the videos, and agent images ([02-agent-adapters](02-agent-adapters.md#attachments)) |
 | `~/.config/denrei/config.toml` | The configuration (`0600`, in a `0700` directory) ([08-setup-and-operations](08-setup-and-operations.md#configuration)); `DENREI_CONFIG` names another file. The daemon writes it on first start, every item commented out at its default |
 | `~/Library/Logs/denrei/` | Logs (`0700`) ([08-setup-and-operations](08-setup-and-operations.md#logs)) |
 | `~/Library/Preferences/<bundle ID>.plist` | The Mac app's preferences, such as whether it checks for updates automatically and when it last did |

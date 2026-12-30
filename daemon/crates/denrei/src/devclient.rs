@@ -845,7 +845,7 @@ async fn request(conn: &mut Conn, st: &mut State, op: CommandOp) -> anyhow::Resu
     }
 }
 
-/// Uploads an image (docs/spec/05-protocol.md#attachments).
+/// Uploads an image or a video (docs/spec/05-protocol.md#attachments).
 async fn upload(
     conn: &mut Conn,
     st: &mut State,
@@ -856,8 +856,10 @@ async fn upload(
         "image/png"
     } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
         "image/jpeg"
+    } else if bytes.get(4..8) == Some(b"ftyp") {
+        denrei_daemon::attach::VIDEO
     } else {
-        bail!("{} is not a JPEG or PNG", file.display());
+        bail!("{} is not a JPEG, PNG or MP4", file.display());
     };
     let begun = request(
         conn,

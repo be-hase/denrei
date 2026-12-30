@@ -106,8 +106,7 @@ private val dark = darkColorScheme(
 )
 
 @Composable
-fun DenreiTheme(content: @Composable () -> Unit) {
-    val isDark = isSystemInDarkTheme()
+fun DenreiTheme(isDark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
     CompositionLocalProvider(LocalSignals provides if (isDark) darkSignals else lightSignals) {
         MaterialTheme(if (isDark) dark else light, typography = Typography(), content = content)
     }

@@ -1,26 +1,32 @@
 import CryptoKit
 import Foundation
 
-/// An image sent with an instruction, or one the agent read
+/// An image or a video sent with an instruction, or an image the agent read
 /// (docs/spec/05-protocol.md#attachments).
 public struct Attachment: Decodable, Sendable, Equatable, Hashable, Identifiable {
+    /// The type of a video.
+    public static let video = "video/mp4"
+
     /// 16 lowercase letters and digits.
     public var id: String
-    /// `image/jpeg` or `image/png`.
+    /// `image/jpeg`, `image/png` or `video/mp4`.
     public var mime: String
     public var bytes: Int
     public var width: Int
     public var height: Int
     /// The daemon's JPEG preview (long edge at most 256 pixels), when it made one.
     public var thumb: Data?
+    /// A video: how long it is.
+    public var seconds: Int?
 
-    public init(id: String, mime: String, bytes: Int, width: Int, height: Int, thumb: Data? = nil) {
+    public init(id: String, mime: String, bytes: Int, width: Int, height: Int, thumb: Data? = nil, seconds: Int? = nil) {
         self.id = id
         self.mime = mime
         self.bytes = bytes
         self.width = width
         self.height = height
         self.thumb = thumb
+        self.seconds = seconds
     }
 
     public init(from decoder: any Decoder) throws {
@@ -31,6 +37,7 @@ public struct Attachment: Decodable, Sendable, Equatable, Hashable, Identifiable
         width = c.get("width", 0)
         height = c.get("height", 0)
         thumb = (c.opt("thumb") as String?).flatMap { Data(base64Encoded: $0) }
+        seconds = c.opt("seconds")
     }
 }
 
@@ -39,8 +46,11 @@ public struct Attachment: Decodable, Sendable, Equatable, Hashable, Identifiable
 public enum AttachmentTransfer {
     /// The most bytes in one `attach.chunk` or `attach.get`.
     public static let chunkSize = 131_072
-    /// The largest file the daemon takes.
+    /// The largest image the daemon takes.
     public static let maxBytes = 10_485_760
+    /// The largest video read from a Mac; how large one sent to it may be is its own to say
+    /// (`Welcome.Host.videoBytes`).
+    public static let maxVideoBytes = 52_428_800
     /// The most pixels on a side the daemon takes.
     public static let maxSide = 8192
     /// The most attachments in one instruction.
@@ -166,8 +176,10 @@ public enum AttachmentTransfer {
         var mime = ""
         var sha = ""
         repeat {
+            // No longer wanted: the rest stays there.
+            try Task.checkCancellation()
             let got = try answer(try await send(.attachGet(id: id, offset: data.count)))
-            guard let bytes = int(got["bytes"]), bytes > 0, bytes <= maxBytes, case .string(let piece)? = got["data"],
+            guard let bytes = int(got["bytes"]), bytes > 0, bytes <= maxVideoBytes, case .string(let piece)? = got["data"],
                   let chunk = Data(base64Encoded: piece), !chunk.isEmpty, int(got["offset"]) ?? data.count == data.count,
                   data.count + chunk.count <= bytes, total < 0 || bytes == total
             else { throw Failure.badAnswer("attach.get") }

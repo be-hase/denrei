@@ -28,8 +28,8 @@ use crate::util::{now_ms, truncate_chars};
 
 pub const STOP_REASON: &str =
     "Stopped from Denrei. Do not use more tools; report the current state and finish.";
-/// What the list of an instruction's images starts with, after its text.
-pub const ATTACHED: &str = "\n\n[denrei] Attached images";
+/// What the list of an instruction's images and videos starts with, after its text.
+pub const ATTACHED: &str = "\n\n[denrei] Attached ";
 const MAX_EVENT_TEXT: usize = 64 * 1024;
 /// How many tool calls at the Mac may wait for their results.
 const MAX_MAC_CALLS: usize = 256;
@@ -558,6 +558,8 @@ pub struct Engine {
     attachments_dir: Option<std::path::PathBuf>,
     /// Which directory that is.
     attachments_dir_id: Option<crate::attach::FileId>,
+    /// What looks at videos, where there is one: without it, none are taken.
+    video_tool: Option<std::path::PathBuf>,
     file_finder: crate::files::Finder,
     /// The file the `PreToolUse` being handled reads, checked off the lock.
     hook_read: Option<crate::attach::ReadCheck>,
@@ -800,6 +802,7 @@ impl Engine {
             ops: Vec::new(),
             dirty: HashSet::new(),
             next_id: 1,
+            video_tool: None,
             attachments: attachments::Attachments::default(),
             attachments_dir: None,
             attachments_dir_id: None,
@@ -4391,6 +4394,7 @@ impl Engine {
                     .unwrap_or_default(),
                 side_chat: Some(true),
                 prompt_cancel: Some(true),
+                video_bytes: self.takes_videos().then_some(crate::attach::MAX_VIDEO),
                 notify: self.notices.takes().then_some(true),
                 hub_notify: self.hub_notify.then_some(true),
             },

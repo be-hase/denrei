@@ -12,8 +12,11 @@ use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-/// The largest upload.
+/// The largest upload: an image, and a video.
 pub const MAX_UPLOAD: u64 = 10 * 1024 * 1024;
+pub const MAX_VIDEO: u64 = 50 * 1024 * 1024;
+/// The type of a video.
+pub const VIDEO: &str = "video/mp4";
 /// The most data in one `attach.chunk` or `attach.get`.
 pub const MAX_CHUNK: usize = 128 * 1024;
 /// The largest side of an image, in pixels.
@@ -43,6 +46,8 @@ pub const AGENT_PER_SESSION: usize = 200;
 /// How long reading and converting an agent image may take, and checking an upload.
 pub const AGENT_TIME: Duration = Duration::from_secs(5);
 pub const UPLOAD_TIME: Duration = Duration::from_secs(10);
+/// The same for a video: more than `denrei-video` takes at the most, less than a device waits.
+pub const VIDEO_TIME: Duration = Duration::from_secs(25);
 /// Previews: long edge, and the most base64 text.
 pub const THUMB_EDGE: u32 = 256;
 pub const THUMB_MAX: usize = 16 * 1024;
@@ -208,6 +213,7 @@ pub fn ext_of(mime: &str) -> Option<&'static str> {
     match mime {
         "image/jpeg" => Some("jpg"),
         "image/png" => Some("png"),
+        VIDEO => Some("mp4"),
         _ => None,
     }
 }
@@ -328,7 +334,7 @@ pub fn read_chunk(path: &Path, offset: u64, max: usize) -> std::io::Result<Vec<u
     Ok(buf)
 }
 
-/// An image's size and preview.
+/// An upload's size and preview.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Checked {
     pub width: u32,
@@ -336,13 +342,33 @@ pub struct Checked {
     pub thumb: Option<String>,
     /// The ended file.
     pub file: Option<FileStat>,
+    /// A video: how long it is, and its stills.
+    pub seconds: Option<u32>,
+    pub sheets: Vec<Sheet>,
+}
+
+/// Stills of a video, written next to it under an id of their own.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sheet {
+    pub id: String,
+    pub bytes: u64,
+    pub sha256: String,
+    pub width: u32,
+    pub height: u32,
+    pub thumb: Option<String>,
+    pub file: FileStat,
+}
+
+/// The file of the image `id` that the daemon made.
+pub fn made_name(id: &str) -> String {
+    format!("{id}.jpg")
 }
 
 #[derive(Debug)]
 pub enum EndError {
     /// Its SHA-256 isn't the one declared.
     Checksum,
-    /// Not an image of the declared type, or too large.
+    /// Not an image or a video of the declared type, or too large.
     BadImage,
     Io(std::io::Error),
     /// Not checked now (too much image work waiting).
@@ -386,8 +412,81 @@ pub fn finish_upload(
             height: img.height(),
             thumb: thumb(&img),
             file: None,
+            seconds: None,
+            sheets: Vec::new(),
         })
     })();
+    place(checked, part, done, tmp, current)
+}
+
+/// The same for a video, which `tool` looks at. `tmp` ends in `.mp4`: macOS goes by it. Its stills
+/// are written to the directory it is in; they go again if it isn't kept.
+pub fn finish_video(
+    tool: &Path,
+    part: &Path,
+    done: &Path,
+    tmp: &Path,
+    bytes: u64,
+    sha256: &str,
+    current: &dyn Fn() -> bool,
+) -> Result<Checked, EndError> {
+    let dir = done.parent().unwrap_or(Path::new("/"));
+    let mut sheets = Vec::new();
+    let checked = (|| {
+        let mut f = open_own(part, false).map_err(EndError::Io)?;
+        let mut hash = Sha256::new();
+        let size = std::io::copy(&mut (&mut f).take(bytes + 1), &mut hash).map_err(EndError::Io)?;
+        if size != bytes || data_encoding::HEXLOWER.encode(&hash.finalize()) != sha256 {
+            return Err(EndError::Checksum);
+        }
+        drop(f);
+        let _ = std::fs::remove_file(tmp);
+        std::fs::hard_link(part, tmp).map_err(EndError::Io)?;
+        let look = crate::video::look(tool, tmp);
+        let _ = std::fs::remove_file(tmp);
+        let look = look.map_err(EndError::Io)?.ok_or(EndError::BadImage)?;
+        let jpeg = [ImageFormat::Jpeg];
+        let first = decode(&look.first, &jpeg).ok_or(EndError::BadImage)?;
+        for bytes in &look.sheets {
+            let img = decode(bytes, &jpeg).ok_or(EndError::BadImage)?;
+            let id = new_id();
+            let file = write_new(&dir.join(made_name(&id)), bytes).map_err(EndError::Io)?;
+            sheets.push(Sheet {
+                id,
+                bytes: bytes.len() as u64,
+                sha256: sha256_hex(bytes),
+                width: img.width(),
+                height: img.height(),
+                thumb: thumb(&img),
+                file,
+            });
+        }
+        Ok(Checked {
+            width: look.width,
+            height: look.height,
+            thumb: thumb(&first),
+            file: None,
+            seconds: Some(look.seconds),
+            sheets: sheets.clone(),
+        })
+    })();
+    let placed = place(checked, part, done, tmp, current);
+    // Given up meanwhile: nobody will know of the sheets.
+    if placed.is_err() || !current() {
+        let names: Vec<String> = sheets.iter().map(|s| made_name(&s.id)).collect();
+        remove_files(dir, &names);
+    }
+    placed
+}
+
+/// Moves a checked upload to its own name.
+fn place(
+    checked: Result<Checked, EndError>,
+    part: &Path,
+    done: &Path,
+    tmp: &Path,
+    current: &dyn Fn() -> bool,
+) -> Result<Checked, EndError> {
     match checked {
         Ok(_) if !current() => Err(EndError::NotRun),
         Ok(c) => {

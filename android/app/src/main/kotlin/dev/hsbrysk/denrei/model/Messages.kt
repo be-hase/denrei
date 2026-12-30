@@ -260,7 +260,7 @@ class Op internal constructor(val name: String, internal val fields: JsonObjectB
 
 // Daemon to device
 
-/** An image of an instruction, or one the agent read. */
+/** An image or a video of an instruction, or an image the agent read. */
 data class Attachment(
     val id: String,
     val mime: String,
@@ -269,11 +269,19 @@ data class Attachment(
     val height: Int,
     /** The Mac's JPEG preview, base64. */
     val thumb: String? = null,
+    /** A video: how long it is. */
+    val seconds: Int? = null,
 ) {
     companion object {
+        /** The type of a video. */
+        const val VIDEO = "video/mp4"
+
         fun of(o: JsonObject?): Attachment? {
             val id = o?.some("id") ?: return null
-            return Attachment(id, o.str("mime").orEmpty(), o.int("bytes") ?: 0, o.int("width") ?: 0, o.int("height") ?: 0, o.str("thumb"))
+            return Attachment(
+                id, o.str("mime").orEmpty(), o.int("bytes") ?: 0, o.int("width") ?: 0, o.int("height") ?: 0, o.str("thumb"),
+                o.int("seconds"),
+            )
         }
     }
 }
@@ -576,7 +584,11 @@ data class CommandResult(
     }
 }
 
-data class Welcome(val name: String)
+data class Welcome(
+    val name: String,
+    /** The most bytes of a video the Mac takes with an instruction; null: it takes none. */
+    val videoBytes: Int? = null,
+)
 
 /** A message of the Mac's on the channel: what the app needs of it beside the core. */
 sealed interface ServerMessage {
@@ -598,7 +610,7 @@ sealed interface ServerMessage {
             return when (o.str("t")) {
                 "welcome" -> {
                     val host = o.obj("host") ?: return null
-                    Welcomed(Welcome(host.str("name").orEmpty()))
+                    Welcomed(Welcome(host.str("name").orEmpty(), host.int("video_bytes")))
                 }
                 "caught_up" -> CaughtUp
                 "event" -> Event.of(o)?.let(::Happened)

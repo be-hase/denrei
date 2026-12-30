@@ -3,20 +3,23 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-/// An image ready to upload: JPEG or PNG, oriented, within the size limits, with no
+/// An image or a video ready to upload: JPEG, PNG or MP4, oriented, within the size limits, with no
 /// metadata (no location) (docs/spec/07-ios-app.md#images).
 public struct PreparedImage: Sendable, Equatable {
     public var data: Data
-    /// `image/jpeg` or `image/png`.
+    /// `image/jpeg`, `image/png` or `video/mp4`.
     public var mime: String
     public var width: Int
     public var height: Int
+    /// A video: how long it is.
+    public var seconds: Int?
 
-    public init(data: Data, mime: String, width: Int, height: Int) {
+    public init(data: Data, mime: String, width: Int, height: Int, seconds: Int? = nil) {
         self.data = data
         self.mime = mime
         self.width = width
         self.height = height
+        self.seconds = seconds
     }
 }
 

@@ -729,6 +729,9 @@ fixed! {
     attachment_gone = "an image of it is no longer kept";
     upload_mismatch = "the upload doesn't match its sha256; send it again";
     not_an_image = "not a JPEG or PNG image of the declared type, at most 8192 pixels a side and 256 MiB decoded";
+    one_video = "at most one video goes with an instruction";
+    video_too_large = "a video is at most 50 MiB";
+    not_a_video = "not a video that can be read, at most 8192 pixels a side";
     turned_off_at_pc = "turned off at the Mac";
     turned_off_from_device = "turned off from a device";
     turned_off_daemon_off = "turned off with denrei off";

@@ -30,8 +30,12 @@ object SessionExport {
         for (item in items) {
             when (val kind = item.kind) {
                 is TimelineItem.User -> {
-                    val images = kind.attachments.size.takeIf { it > 0 }?.let { tr("(%lld images)", it) }
-                    val text = listOfNotNull(kind.text.takeIf { it.isNotEmpty() }, images).joinToString("\n\n")
+                    val (videos, images) = kind.attachments.partition { it.seconds != null }
+                    val text = listOfNotNull(
+                        kind.text.takeIf { it.isNotEmpty() },
+                        images.size.takeIf { it > 0 }?.let { tr("(%lld images)", it) },
+                        if (videos.isEmpty()) null else tr("(1 video)"),
+                    ).joinToString("\n\n")
                     part(if (kind.fromDevice) tr("You") else tr("You, at the Mac"), item.at, text)
                 }
                 is TimelineItem.Assistant -> part(name, item.at, kind.markdown)

@@ -52,6 +52,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0042_open_modes.sql"),
     include_str!("../migrations/0043_notify.sql"),
     include_str!("../migrations/0044_aside.sql"),
+    include_str!("../migrations/0045_videos.sql"),
 ];
 
 /// The last diffs of a session's tools; its terms are those of the index `events_diffs`.
@@ -330,11 +331,11 @@ pub struct TaskRec {
     pub output: Option<TaskOutput>,
 }
 
-/// An image the daemon stores (docs/spec/05-protocol.md#attachments).
+/// An image or a video the daemon stores (docs/spec/05-protocol.md#attachments).
 #[derive(Debug, Clone, PartialEq)]
 pub struct AttachmentRec {
     pub id: String,
-    /// `upload` (from a device) or `agent` (an image the agent read).
+    /// `upload` (from a device), `agent` (an image the agent read) or `sheet` (stills of a video).
     pub kind: String,
     pub device_id: Option<String>,
     pub session_id: Option<String>,
@@ -355,6 +356,9 @@ pub struct AttachmentRec {
     pub touched_at: i64,
     /// A session's events name it: paired devices may get it.
     pub shown: bool,
+    /// A video: how long it is, and its sheets by id.
+    pub seconds: Option<u32>,
+    pub sheets: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -585,12 +589,15 @@ impl Store {
                 StoreOp::Attachment(a) => {
                     tx.execute(
                         "INSERT INTO attachments (id, kind, device_id, session_id, launch_id, file, mime, bytes,
-                           sha256, received, state, width, height, thumb, source_sha256, created_at, touched_at, shown)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+                           sha256, received, state, width, height, thumb, source_sha256, created_at, touched_at, shown,
+                           seconds, sheets)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
+                           ?19, ?20)
                          ON CONFLICT (id) DO UPDATE SET session_id = excluded.session_id,
                            launch_id = excluded.launch_id, received = excluded.received,
                            state = excluded.state, width = excluded.width, height = excluded.height,
-                           thumb = excluded.thumb, touched_at = excluded.touched_at, shown = excluded.shown",
+                           thumb = excluded.thumb, touched_at = excluded.touched_at, shown = excluded.shown,
+                           seconds = excluded.seconds, sheets = excluded.sheets",
                         params![
                             a.id,
                             a.kind,
@@ -609,7 +616,9 @@ impl Store {
                             a.source_sha256,
                             a.created_at,
                             a.touched_at,
-                            a.shown
+                            a.shown,
+                            a.seconds,
+                            serde_json::to_string(&a.sheets).unwrap_or_else(|_| "[]".into())
                         ],
                     )?;
                 }
@@ -846,7 +855,8 @@ impl Store {
     pub fn load_attachments(&self) -> rusqlite::Result<Vec<AttachmentRec>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, kind, device_id, session_id, launch_id, file, mime, bytes, sha256, received,
-                    state, width, height, thumb, source_sha256, created_at, touched_at, shown
+                    state, width, height, thumb, source_sha256, created_at, touched_at, shown,
+                    seconds, sheets
              FROM attachments ORDER BY created_at, rowid",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -869,6 +879,8 @@ impl Store {
                 created_at: r.get(15)?,
                 touched_at: r.get(16)?,
                 shown: r.get(17)?,
+                seconds: r.get(18)?,
+                sheets: serde_json::from_str(&r.get::<_, String>(19)?).unwrap_or_default(),
             })
         })?;
         rows.collect()

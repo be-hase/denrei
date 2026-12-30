@@ -2240,14 +2240,43 @@ async fn offlock_command(
             // Bounded: one that takes longer is given up (its late result changes nothing),
             // and the upload can be ended again.
             let (shared, aid, token) = (engine.clone(), plan.id.clone(), plan.token);
-            let checked = image_work(crate::attach::UPLOAD_TIME, true, move || {
+            let tool = plan.video_tool.clone();
+            let limit = match tool {
+                Some(_) => crate::attach::VIDEO_TIME,
+                None => crate::attach::UPLOAD_TIME,
+            };
+            let checked = image_work(limit, true, move || {
                 // Moved into place only while this end is still the upload's.
                 let current = || lock(&shared).attach_op_current(&aid, token);
-                crate::attach::finish_upload(&part, &done, &tmp, bytes, &sha256, &mime, &current)
+                match tool {
+                    Some(tool) => crate::attach::finish_video(
+                        &tool, &part, &done, &tmp, bytes, &sha256, &current,
+                    ),
+                    None => crate::attach::finish_upload(
+                        &part, &done, &tmp, bytes, &sha256, &mime, &current,
+                    ),
+                }
             })
             .await
             .unwrap_or(Err(crate::attach::EndError::NotRun));
-            let r = lock(engine).attach_end_done(id, &plan, checked);
+            let sheets: Vec<String> = checked
+                .iter()
+                .flat_map(|c| &c.sheets)
+                .map(|s| crate::attach::made_name(&s.id))
+                .collect();
+            let (r, known) = {
+                let mut engine = lock(engine);
+                (
+                    engine.attach_end_done(id, &plan, checked),
+                    sheets.is_empty() || engine.has_attachment_files(&sheets),
+                )
+            };
+            // Given up just before: its sheets are no one's.
+            if !known && let Some(dir) = plan.done.parent().map(std::path::Path::to_owned) {
+                let _ =
+                    tokio::task::spawn_blocking(move || crate::attach::remove_files(&dir, &sheets))
+                        .await;
+            }
             // Recorded as ended, or dropped: the partial file isn't needed any more.
             if r.ok || matches!(r.code.as_deref(), Some("checksum" | "bad_image")) {
                 let part = plan.part.clone();

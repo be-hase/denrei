@@ -187,7 +187,7 @@ struct Composer: View {
                     DictationWave(voice: voice).padding(.horizontal, 6)
                         .composerPart(.middle)
                 } else {
-                    ImageAddMenu(draft: images, commands: composing.pristine ? { session.draft = "/"; focused = true } : nil)
+                    ImageAddMenu(draft: images, videoBytes: host.videoBytes, commands: composing.pristine ? { session.draft = "/"; focused = true } : nil)
                         .disabled(sending)
                         .composerPart(.lead)
                     if !oneLine {

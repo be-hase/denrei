@@ -339,6 +339,7 @@ struct AttachmentTests {
         #expect(try attachment(#"{"id":"a1","mime":"image/jpeg","bytes":10,"width":4,"height":3,"thumb":"dA=="}"#)
             == DenreiKit.Attachment(id: "a1", mime: "image/jpeg", bytes: 10, width: 4, height: 3, thumb: Data("t".utf8)))
         #expect(try attachment(#"{"id":"a2","mime":"image/png","bytes":5,"width":1,"height":1}"#).thumb == nil)
+        #expect(try attachment(#"{"id":"a3","mime":"video/mp4","bytes":5,"width":1,"height":1,"seconds":24}"#).seconds == 24)
         #expect(throws: (any Error).self) { try attachment(#"{"mime":"x"}"#) }
 
         let vocab = Vocabulary(data: .object([

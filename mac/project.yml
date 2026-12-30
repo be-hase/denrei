@@ -34,6 +34,13 @@ targets:
     dependencies:
       - package: DenreiControl
       - package: Sparkle
+      # Next to the daemon, which looks for it there.
+      - target: DenreiVideo
+        embed: true
+        codeSign: true
+        copy:
+          destination: wrapper
+          subpath: Contents/Helpers
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(DENREI_MAC_BUNDLE_ID)
@@ -86,6 +93,21 @@ targets:
         script: exec "${SRCROOT}/scripts/prepare-sparkle.sh"
         basedOnDependencyAnalysis: false
         showEnvVars: false
+  # denrei-video: what a video from a device is, for the daemon
+  # (docs/spec/02-agent-adapters.md#videos).
+  DenreiVideo:
+    type: tool
+    platform: macOS
+    sources:
+      - DenreiVideo
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(DENREI_MAC_BUNDLE_ID).video
+        PRODUCT_NAME: denrei-video
+        PRODUCT_MODULE_NAME: DenreiVideo
+        SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
+        ENABLE_HARDENED_RUNTIME: YES
+        SKIP_INSTALL: YES
 schemes:
   DenreiMac:
     build:

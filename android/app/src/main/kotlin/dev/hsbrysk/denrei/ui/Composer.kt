@@ -176,7 +176,7 @@ fun Composer(state: ComposerState, room: Dp, openSettings: () -> Unit, openModes
                         focus.requestFocus()
                         Unit
                     }
-                    Box(Modifier.part(Part.LEAD)) { AddImages(session.images, !state.sending, if (state.pristine) commands else null) }
+                    Box(Modifier.part(Part.LEAD)) { AddImages(session.images, host.videoBytes, !state.sending, if (state.pristine) commands else null) }
                     if (!oneLine && session.may.settings) {
                         Row(Modifier.part(Part.MIDDLE), verticalAlignment = Alignment.CenterVertically) {
                             val s = session.summary

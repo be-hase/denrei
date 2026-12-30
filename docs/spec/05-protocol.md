@@ -169,6 +169,7 @@ Daemon → device:
 | `host.prompt_cancel` | True when an instruction that waits in the queue can be cancelled ([prompt.cancel](#promptcancel)). Absent: false |
 | `host.notify` | True when the Mac takes notification addresses ([notify.set](#notifyset)). Absent: false, also while it has no way to send any: the internet path is on but no gateway is set |
 | `host.hub_notify` | True when a hub passes on notifications of other Macs ([04-transport](04-transport.md#through-a-hub-to-the-gateway)). Absent: false |
+| `host.video_bytes` | The most bytes of a video the Mac takes with an instruction ([Attachments](#attachments)). Absent: it takes none |
 | `clock` | The daemon's clock |
 | `sessions` | A summary of every active session, in the form of `session.updated` (without `t`, `s`, `seq`, `at` and `kind`). A closed session named by a `resume` cursor has no summary here, but its events are still replayed |
 | `launches` | The launches that count toward `maxLaunched`: `starting` ones, and `bound` ones whose session is rc on. In the form of `launch.updated` (without `t`, `s`, `seq`, `at` and `kind`). Absent when there are none. A bound session's summary also carries its `launch` |
@@ -766,6 +767,9 @@ Each code, and its English. Where the English says "the PC", the apps say "the M
 | `images_busy` | the Mac is busy with other images; try again |
 | `upload_mismatch` | the upload doesn't match its sha256; send it again |
 | `not_an_image` | not a JPEG or PNG image of the declared type, at most 8192 pixels a side and 256 MiB decoded |
+| `one_video` | at most one video goes with an instruction |
+| `video_too_large` | a video is at most 50 MiB |
+| `not_a_video` | not a video that can be read, at most 8192 pixels a side |
 | `db_unwritable` | the Denrei daemon can't write its database |
 | `db_unreadable` | the Denrei daemon can't read its database |
 | `daemon_stopping` | the Denrei daemon is stopping |
@@ -1296,11 +1300,11 @@ A daemon that doesn't know these commands answers `unsupported`: the app then sh
 
 ### Attachments
 
-Images a device sends with an instruction are uploaded first, then named by id in `prompt.send` or `launch.start`. How they reach the agent is in [02-agent-adapters](02-agent-adapters.md#attachments).
+Images and videos a device sends with an instruction are uploaded first, then named by id in `prompt.send` or `launch.start`. How they reach the agent is in [02-agent-adapters](02-agent-adapters.md#attachments).
 
 **Upload.**
 
-- `attach.begin` declares the file: `mime` (`image/jpeg` or `image/png`; another type is `bad_request`), `bytes` (1 to 10,485,760; outside that `too_large`) and `sha256` (64 lowercase hex digits).
+- `attach.begin` declares the file: `mime` (`image/jpeg`, `image/png`, or `video/mp4` where the `welcome` has `host.video_bytes`; another type is `bad_request`), `bytes` (1 to 10,485,760, for a video to `host.video_bytes`, 52,428,800; outside that `too_large`) and `sha256` (64 lowercase hex digits).
 - The result is `{"attachment_id": "…", "received": 0}`. The id is 16 characters of lowercase base32 (`a`–`z`, `2`–`7`), and `received` is how many bytes the daemon has.
 - `attach.chunk` sends `data` from `offset`, in order. An `offset` above `received` is refused (`bad_offset`, with `data.received`). Bytes the daemon already has are skipped, and data past `bytes` is `bad_request`. A chunk that arrives while another step of the same upload is under way is `busy`.
 - `received` counts only bytes written to disk (synced) and recorded. After a crash, the daemon takes the smaller of the recorded count and the partial file's size, and forgets an upload whose partial file is gone.
@@ -1308,11 +1312,12 @@ Images a device sends with an instruction are uploaded first, then named by id i
 **End of upload.** `attach.end` needs all bytes (`incomplete` otherwise). It then checks:
 
 - the SHA-256 (`checksum` otherwise: the upload is dropped);
-- that the file is an image of the declared type, at most 8,192 pixels on each side and at most 256 MiB once decoded, that is 8,192 × 8,192 pixels of 8-bit RGBA; a 16-bit image that large is too large (`bad_image` otherwise: dropped too).
+- that the file is an image of the declared type, at most 8,192 pixels on each side and at most 256 MiB once decoded, that is 8,192 × 8,192 pixels of 8-bit RGBA; a 16-bit image that large is too large (`bad_image` otherwise: dropped too);
+- for a video, that the Mac can cut stills out of it, and that it is at most 8,192 pixels on each side (`bad_image` too).
 
 It returns the attachment object; a repeated `attach.end` returns it again. Two failures keep the upload:
 
-- `busy`: the Mac is checking other images, or the check took longer than 10 seconds. Try again shortly.
+- `busy`: the Mac is checking other images, or the check took longer than 10 seconds (25 for a video). Try again shortly.
 - `storage`: the file couldn't be read. `received` goes back to 0, and the upload is sent again from the start.
 
 **Resuming.** After a reconnect, the device sends `attach.begin` again, with a new `command_id`. An upload of the same device with the same `mime`, `bytes` and `sha256` that is still in progress, or ended and not yet used, is resumed. It keeps its `attachment_id`, and `received` says where to go on: `bytes` once it has ended, and then `attach.end` returns the object without sending anything again. There is no separate status query.
@@ -1321,14 +1326,14 @@ It returns the attachment object; a repeated `attach.end` returns it again. Two 
 
 | Limit | Value | Beyond it |
 | --- | --- | --- |
-| Per device, uploads in progress or ended and unused | At most 12, together at most 64 MiB | `attach.begin` is `limit` |
+| Per device, uploads in progress or ended and unused, with a video's stills once they are cut out | At most 12, together at most 64 MiB | `attach.begin` is `limit` |
 | All attachments on the host | 2 GiB | `attach.begin` is `limit` |
 | Per session, uploads and the agent's images together | 256 MiB | A `prompt.send` whose new attachments would go past it is `limit`; agent images past it aren't stored |
 | An upload not used | Deleted an hour after its last `attach.begin`, `attach.chunk` or `attach.end` | Its id is then unknown (`not_found`) |
 
 A device that won't send an upload after all (the user removed it, or dropped the draft) discards it at once with `attach.discard`.
 
-**Use.** `prompt.send` and `launch.start` take up to 6 ids; more, or the same id twice, is `bad_request`.
+**Use.** `prompt.send` and `launch.start` take up to 6 ids; more, the same id twice, or more than one video is `bad_request`.
 
 - Each must be an ended upload of the same device that isn't used by another session or launch (`bad_attachment` otherwise). One already used by the same session can be used again.
 - From then on, it belongs to that session (for `launch.start`, to the launch, and to its session once bound), and is deleted with it ([02](02-agent-adapters.md#attachments)).
@@ -1336,9 +1341,10 @@ A device that won't send an upload after all (the user removed it, or dropped th
 
 #### Attachment object
 
-`{"id", "mime", "bytes", "width", "height", "thumb"?}`, as in `attach.end`, `message.user` and `tool.finished`.
+`{"id", "mime", "bytes", "width", "height", "thumb"?, "seconds"?}`, as in `attach.end`, `message.user` and `tool.finished`.
 
-- `thumb` is a JPEG preview the daemon made (long edge at most 256 pixels), base64, at most 16 KiB encoded, so six fit in one event. It is absent when it couldn't be made small enough.
+- `thumb` is a JPEG preview the daemon made (long edge at most 256 pixels), base64, at most 16 KiB encoded, so six fit in one event. It is absent when it couldn't be made small enough. A video's is its first still.
+- `seconds` is how long a video is, rounded, at least 1. Images have none.
 - `message.user` leaves the previews out when its text is long: the masked text and the previews together over 192 KiB. A text over 192 KiB once masked is shown shortened in `message.user`; the agent gets all of it.
 - Images and these fields aren't masked ([06-security](06-security.md#masking)).
 - `message.user` lists the attachments of a device's instruction when it is delivered. `tool.finished.image` is an image the agent read or a tool returned, stored by the daemon ([02](02-agent-adapters.md#mirroring)).

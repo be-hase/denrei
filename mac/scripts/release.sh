@@ -85,6 +85,7 @@ verify_app() {
   entitlements=$(mktemp "${TMPDIR:-/tmp}/denrei-entitlements.XXXXXX")
   local info="$app/Contents/Info.plist" sparkle="$app/Contents/Frameworks/Sparkle.framework"
   [[ -x "$helper" ]] || fail "$app has no Contents/Helpers/denrei"
+  [[ -x "$helper-video" ]] || fail "$app has no Contents/Helpers/denrei-video"
   "$root/scripts/check-release-build.sh" "$helper" >/dev/null ||
     fail "the bundled daemon was built with a test feature"
   # Debug builds draw made-up screens when this is in their environment.
@@ -123,8 +124,8 @@ verify_app() {
 
   # The code in the app, inside out, each with its executable: nothing else may be in it.
   local code details file arch archs i files
-  local codes=("$helper" "$sparkle/Versions/B/Autoupdate" "$sparkle/Versions/B/Updater.app" "$sparkle" "$app")
-  local executables=("$helper" "$sparkle/Versions/B/Autoupdate" "$sparkle/Versions/B/Updater.app/Contents/MacOS/Updater"
+  local codes=("$helper" "$helper-video" "$sparkle/Versions/B/Autoupdate" "$sparkle/Versions/B/Updater.app" "$sparkle" "$app")
+  local executables=("$helper" "$helper-video" "$sparkle/Versions/B/Autoupdate" "$sparkle/Versions/B/Updater.app/Contents/MacOS/Updater"
     "$sparkle/Versions/B/Sparkle" "$app/Contents/MacOS/$app_name")
   files=$(mktemp "${TMPDIR:-/tmp}/denrei-files.XXXXXX")
   find "$app" -type f -print0 >"$files" || fail "can't list the files in $app"
@@ -161,7 +162,7 @@ check_signed() {
   verify_app "$1" developer-id "$team"
   # Universal, all the code in it.
   local code sparkle="$1/Contents/Frameworks/Sparkle.framework/Versions/B"
-  for code in "$1/Contents/MacOS/$app_name" "$1/Contents/Helpers/denrei" "$sparkle/Sparkle" "$sparkle/Autoupdate" \
+  for code in "$1/Contents/MacOS/$app_name" "$1/Contents/Helpers/denrei" "$1/Contents/Helpers/denrei-video" "$sparkle/Sparkle" "$sparkle/Autoupdate" \
     "$sparkle/Updater.app/Contents/MacOS/Updater"; do
     lipo "$code" -verify_arch arm64 x86_64 || fail "$code isn't universal (it has: $(lipo -archs "$code"))"
   done
@@ -223,13 +224,14 @@ if [[ "${1:-}" == --local-check ]]; then
     public_key=$(plist "$app/Contents/Info.plist" SUPublicEDKey) || public_key=
     check_updates "$feed" "$public_key" no
   fi
-  # As the build signs: Sparkle's helpers and Sparkle, the daemon, then the app around them.
+  # As the build signs: Sparkle's helpers and Sparkle, the daemon and what looks at videos, then the app around them.
   bundle_id=$(plist "$app/Contents/Info.plist" CFBundleIdentifier)
   sparkle="$app/Contents/Frameworks/Sparkle.framework"
   for code in "$sparkle/Versions/B/Autoupdate" "$sparkle/Versions/B/Updater.app" "$sparkle"; do
     codesign --force --options runtime --sign - "$code"
   done
   codesign --force --options runtime --identifier "$bundle_id.denrei" --sign - "$app/Contents/Helpers/denrei"
+  codesign --force --options runtime --identifier "$bundle_id.video" --sign - "$app/Contents/Helpers/denrei-video"
   codesign --force --options runtime --sign - "$app"
   verify_app "$app" adhoc
   echo "spctl (an ad hoc signature is rejected; a notarized release says 'accepted' and 'source=Notarized Developer ID'):"

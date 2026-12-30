@@ -298,6 +298,10 @@ pub struct HostInfo {
     /// false.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_cancel: Option<bool>,
+    /// The most bytes of a video the Mac takes with an instruction
+    /// (docs/spec/05-protocol.md#attachments). Absent: it takes none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_bytes: Option<u64>,
     /// True: the Mac takes notification addresses (`notify.set`). Absent: false, also while it
     /// has no way to send any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -774,7 +778,7 @@ pub struct LaunchInfo {
     pub settings: LaunchSettings,
 }
 
-/// An image the daemon stores: a device's upload or the agent's image
+/// An image or a video the daemon stores: a device's upload or the agent's image
 /// (docs/spec/05-protocol.md#attachments).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AttachmentRef {
@@ -786,6 +790,9 @@ pub struct AttachmentRef {
     /// A JPEG preview, base64.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thumb: Option<String>,
+    /// A video: how long it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seconds: Option<u32>,
 }
 
 /// A file on the Mac that a reply names: a page or an image

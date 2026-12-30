@@ -4,11 +4,15 @@ import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.icu.text.MeasureFormat
+import android.icu.util.Measure
+import android.icu.util.MeasureUnit
 import android.net.Uri
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.OptIn
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
@@ -25,7 +29,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.HorizontalPager
@@ -40,6 +47,7 @@ import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.CircularProgressIndicator
@@ -47,9 +55,12 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -66,12 +77,14 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -84,6 +97,17 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.compose.SURFACE_TYPE_TEXTURE_VIEW
+import androidx.media3.ui.compose.material3.Player as VideoPlayer
+import androidx.media3.ui.compose.material3.PlayerDefaults
 import dev.hsbrysk.denrei.model.Attachment
 import dev.hsbrysk.denrei.model.HostConnection
 import dev.hsbrysk.denrei.model.ImageChip
@@ -91,6 +115,7 @@ import dev.hsbrysk.denrei.model.ImageDraft
 import dev.hsbrysk.denrei.model.ImagePreparation
 import dev.hsbrysk.denrei.model.Transfer
 import dev.hsbrysk.denrei.model.Trouble
+import dev.hsbrysk.denrei.model.VideoPreparation
 import dev.hsbrysk.denrei.model.readImage
 import dev.hsbrysk.denrei.model.said
 import dev.hsbrysk.denrei.model.words
@@ -100,23 +125,34 @@ import java.text.NumberFormat
 import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonPrimitive
 
-/** The +: a menu with Commands, Photos, Camera, and Paste while the clipboard has an image. */
+/**
+ * The +: a menu with Commands, Photos, Camera, and Paste while the clipboard has an image.
+ * [videoBytes]: the most the Mac takes of a video; null: images only.
+ */
 @Composable
-fun AddImages(draft: ImageDraft, enabled: Boolean = true, commands: (() -> Unit)? = null) {
+fun AddImages(draft: ImageDraft, videoBytes: Int?, enabled: Boolean = true, commands: (() -> Unit)? = null) {
     val context = LocalContext.current
     val preferences = LocalShell.current.preferences
     val resolver = context.contentResolver
     var open by remember { mutableStateOf(false) }
     var photo by rememberSaveable { mutableStateOf<String?>(null) }
     val add = { uri: Uri -> draft.add(preferences.images) { resolver.openInputStream(uri)?.use { it.readImage() } } }
-    val several = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(Transfer.MAX_PER_MESSAGE)) { picked ->
-        picked.take(draft.remaining).forEach { add(it) }
+    val picked = { uri: Uri ->
+        if (videoBytes != null && resolver.getType(uri)?.startsWith("video/") == true) {
+            draft.addVideo { turn -> VideoPreparation.prepare(context, uri, videoBytes, turn) }
+        } else {
+            add(uri)
+        }
     }
-    val one = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { it?.let(add) }
+    val several = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(Transfer.MAX_PER_MESSAGE)) { uris ->
+        uris.take(draft.remaining).forEach { picked(it) }
+    }
+    val one = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { it?.let(picked) }
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { taken ->
         val file = photo?.let(::File) ?: return@rememberLauncherForActivityResult
         photo = null
@@ -148,9 +184,11 @@ fun AddImages(draft: ImageDraft, enabled: Boolean = true, commands: (() -> Unit)
                     commands()
                 }
             }
-            MenuItem(tr("Photos"), Icons.Default.PhotoLibrary, enabled = !full) {
+            MenuItem(if (videoBytes == null) tr("Photos") else tr("Photos and Videos"), Icons.Default.PhotoLibrary, enabled = !full) {
                 open = false
-                val images = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                val images = PickVisualMediaRequest(
+                    if (videoBytes == null) ActivityResultContracts.PickVisualMedia.ImageOnly else ActivityResultContracts.PickVisualMedia.ImageAndVideo,
+                )
                 if (draft.remaining > 1) several.launch(images) else one.launch(images)
             }
             if (hasCamera()) {
@@ -168,12 +206,16 @@ fun AddImages(draft: ImageDraft, enabled: Boolean = true, commands: (() -> Unit)
                     clipboard.primaryClip?.let { clip -> (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).uri }.take(draft.remaining).forEach { add(it) } }
                 }
             }
-            if (full) Footnote(tr("Up to %lld images", Transfer.MAX_PER_MESSAGE))
+            if (full) {
+                Footnote(
+                    if (videoBytes == null) tr("Up to %lld images", Transfer.MAX_PER_MESSAGE) else tr("Up to %lld images and videos", Transfer.MAX_PER_MESSAGE),
+                )
+            }
         }
     }
 }
 
-/** The images of an instruction before it is sent: removable, with how each is doing. */
+/** The images and video of an instruction before it is sent: removable, with how each is doing. */
 @Composable
 fun ImageChips(draft: ImageDraft, locked: Boolean) {
     if (draft.isEmpty) return
@@ -182,8 +224,15 @@ fun ImageChips(draft: ImageDraft, locked: Boolean) {
             draft.chips.forEach { Chip(it, locked) { draft.remove(it) } }
         }
         if (draft.tooMany) {
-            Problem(tr("An instruction takes up to %lld images. Remove some to send it.", Transfer.MAX_PER_MESSAGE))
+            Problem(
+                if (draft.hasVideo) {
+                    tr("An instruction takes up to %lld images and videos. Remove some to send it.", Transfer.MAX_PER_MESSAGE)
+                } else {
+                    tr("An instruction takes up to %lld images. Remove some to send it.", Transfer.MAX_PER_MESSAGE)
+                },
+            )
         }
+        if (draft.tooManyVideos) Problem(tr("An instruction takes one video. Remove the others to send it."))
         draft.chips.forEach { chip -> (chip.state as? ImageChip.State.Failed)?.let { Problem(it.why) } }
     }
 }
@@ -194,7 +243,7 @@ private fun Problem(text: String) = Text(text, color = signals.bad, style = Mate
 @Composable
 private fun Chip(chip: ImageChip, locked: Boolean, remove: () -> Unit) {
     val state = chip.state
-    val name = tr("Image to send")
+    val name = if (chip.video) tr("Video to send") else tr("Image to send")
     val spoken = when (state) {
         ImageChip.State.Preparing -> tr("Getting ready")
         is ImageChip.State.Uploading ->
@@ -211,6 +260,7 @@ private fun Chip(chip: ImageChip, locked: Boolean, remove: () -> Unit) {
             Alignment.Center,
         ) {
             chip.preview?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+            chip.seconds?.let { VideoLength(it, Modifier.align(Alignment.BottomCenter)) }
             when (state) {
                 ImageChip.State.Preparing -> Spinner(24.dp)
                 is ImageChip.State.Uploading -> CircularProgressIndicator(
@@ -228,18 +278,44 @@ private fun Chip(chip: ImageChip, locked: Boolean, remove: () -> Unit) {
             IconButton(
                 remove, Modifier.align(Alignment.TopEnd).size(28.dp).padding(3.dp),
                 colors = IconButtonDefaults.iconButtonColors(Color.Black.copy(alpha = 0.6f), Color.White),
-            ) { Icon(Icons.Default.Close, tr("Remove image"), Modifier.size(14.dp)) }
+            ) { Icon(Icons.Default.Close, if (chip.video) tr("Remove video") else tr("Remove image"), Modifier.size(14.dp)) }
         }
     }
 }
 
-/** Images in the timeline: the Mac's preview at once; opened, the full image. */
+/** Marks a video, with how long it is, at the foot of its picture. */
+@Composable
+private fun VideoLength(seconds: Int, modifier: Modifier) = Row(
+    modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.75f))))
+        .padding(start = 4.dp, end = 6.dp, top = 12.dp, bottom = 3.dp),
+    Arrangement.SpaceBetween, Alignment.CenterVertically,
+) {
+    Icon(Icons.Default.PlayArrow, null, Modifier.size(14.dp), Color.White)
+    // The picture doesn't grow with the text size, so this grows little.
+    val size = MaterialTheme.typography.labelSmall.fontSize
+    val scale = LocalDensity.current.fontScale
+    Text(
+        "${seconds / 60}:${"%02d".format(seconds % 60)}", color = Color.White, maxLines = 1,
+        style = MaterialTheme.typography.labelSmall.copy(fontSize = size * (minOf(scale, 1.3f) / scale)),
+    )
+}
+
+/** What it is, for TalkBack. */
+@Composable
+private fun spoken(attachment: Attachment): String {
+    val seconds = attachment.seconds ?: return tr("Image, %lld by %lld", attachment.width, attachment.height)
+    val units = MeasureFormat.getInstance(LocalConfiguration.current.locales[0], MeasureFormat.FormatWidth.WIDE)
+    val parts = listOfNotNull((seconds / 60).takeIf { it > 0 }?.let { Measure(it, MeasureUnit.MINUTE) }, Measure(seconds % 60, MeasureUnit.SECOND))
+    return tr("Video, %@", units.formatMeasures(*parts.toTypedArray()))
+}
+
+/** Images and videos in the timeline: the Mac's preview at once; opened, the full image. */
 @Composable
 fun Thumbnails(attachments: List<Attachment>, host: HostConnection) {
     var viewing by remember { mutableStateOf<Attachment?>(null) }
     Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(6.dp)) {
         for (attachment in attachments) {
-            val spoken = tr("Image, %lld by %lld", attachment.width, attachment.height)
+            val spoken = spoken(attachment)
             Box(
                 Modifier.size(96.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest)
                     .clickable { viewing = attachment }.semantics { contentDescription = spoken },
@@ -251,12 +327,14 @@ fun Thumbnails(attachments: List<Attachment>, host: HostConnection) {
                 } else {
                     Icon(Icons.Default.Image, null, tint = MaterialTheme.colorScheme.outline)
                 }
+                attachment.seconds?.let { VideoLength(it, Modifier.align(Alignment.BottomCenter)) }
             }
         }
     }
     viewing?.let {
         val images = attachments.map { one ->
-            ViewedImage(one.id, tr("Image, %lld by %lld", one.width, one.height), { thumbnail(one) }) { host.image(one.id) }
+            val video = one.seconds?.let { _ -> suspend { progress: (Float) -> Unit -> host.video(one.id, progress) } }
+            ViewedImage(one.id, spoken(one), { thumbnail(one) }, video) { host.image(one.id) }
         }
         ImageViewer(images, attachments.indexOf(it)) { viewing = null }
     }
@@ -267,12 +345,13 @@ private fun thumbnail(attachment: Attachment): Bitmap? = remember(attachment.id,
     runCatching { ImagePreparation.small(Base64.decode(attachment.thumb, Base64.DEFAULT), 400) }.getOrNull()
 }
 
-/** An image to open, called [name], as [fetch] gets it (from the cache, or the Mac), and [preview] until then. */
+/** An image to open, called [name], as [fetch] gets it (from the cache, or the Mac), and [preview] until then. A video is a file, as [video] gets it. */
 class ViewedImage(
-    val id: String, val name: String, val preview: @Composable () -> Bitmap? = { null }, val fetch: suspend () -> ByteArray,
+    val id: String, val name: String, val preview: @Composable () -> Bitmap? = { null },
+    val video: (suspend (progress: (Float) -> Unit) -> File)? = null, val fetch: suspend () -> ByteArray,
 )
 
-/** Images on the whole screen, one at a time from [first] on: a swipe to the side goes to the next, one down closes. */
+/** Images and videos on the whole screen, one at a time from [first] on: a swipe to the side goes to the next, one down closes. */
 @Composable
 fun ImageViewer(images: List<ViewedImage>, first: Int, onDismiss: () -> Unit) {
     Dialog(onDismiss, DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
@@ -308,7 +387,12 @@ fun ImageViewer(images: List<ViewedImage>, first: Int, onDismiss: () -> Unit) {
                 pages, Modifier.fillMaxSize().graphicsLayer { translationY = pulled },
                 beyondViewportPageCount = 1, key = { images[it].id },
             ) { at ->
-                ImagePage(images[at], at == pages.settledPage, abs(at - pages.currentPage) <= 1) { zoomed = it }
+                val image = images[at]
+                if (image.video != null) {
+                    VideoPage(image, image.video, at == pages.settledPage) { zoomed = false }
+                } else {
+                    ImagePage(image, at == pages.settledPage, abs(at - pages.currentPage) <= 1) { zoomed = it }
+                }
             }
             if (pulled == 0f) {
                 IconButton(
@@ -324,6 +408,103 @@ fun ImageViewer(images: List<ViewedImage>, first: Int, onDismiss: () -> Unit) {
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun NotOpened(what: String, why: String) = Column(Modifier.padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    Text(what, color = Color.White, style = MaterialTheme.typography.titleMedium)
+    Text(why, color = Color.LightGray)
+}
+
+/**
+ * One video, played once all of it is here. A tap shows the controls, or hides them; they go by
+ * themselves while it plays, and come back at its end.
+ */
+@OptIn(UnstableApi::class)
+@Composable
+private fun VideoPage(viewed: ViewedImage, fetch: suspend ((Float) -> Unit) -> File, current: Boolean, onShown: () -> Unit) {
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var player by remember { mutableStateOf<ExoPlayer?>(null) }
+    var here by remember { mutableFloatStateOf(0f) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var controls by remember { mutableStateOf(false) }
+    var playing by remember { mutableStateOf(false) }
+    // Fetched when it is shown, not before: it may be large.
+    LaunchedEffect(viewed.id, current) {
+        if (!current) player?.pause()
+        if (!current) return@LaunchedEffect
+        onShown()
+        // Not with the app away meanwhile.
+        fun seen() = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        player?.let {
+            if (seen()) it.play()
+            return@LaunchedEffect
+        }
+        error = null
+        try {
+            val file = fetch { here = it }
+            player = ExoPlayer.Builder(context).setUsePlatformDiagnostics(false).build().apply {
+                setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
+                playWhenReady = seen()
+                addListener(object : Player.Listener {
+                    override fun onIsPlayingChanged(isPlaying: Boolean) {
+                        playing = isPlaying
+                    }
+
+                    override fun onPlaybackStateChanged(state: Int) {
+                        if (state == Player.STATE_ENDED) controls = true
+                    }
+
+                    // Shown again, it is fetched again, from the Mac.
+                    override fun onPlayerError(failure: PlaybackException) {
+                        player?.release()
+                        player = null
+                        file.delete()
+                        error = tr("This video can't be read.")
+                    }
+                })
+                prepare()
+            }
+        } catch (e: Trouble) {
+            error = e.words(JsonPrimitive("image")).said()
+        }
+    }
+    DisposableEffect(viewed.id) { onDispose { player?.release() } }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { player?.pause() }
+    LaunchedEffect(controls, playing) {
+        if (!controls || !playing) return@LaunchedEffect
+        delay(3_000)
+        controls = false
+    }
+    Box(
+        Modifier.fillMaxSize().semantics { contentDescription = viewed.name }
+            .clickable(remember { MutableInteractionSource() }, null) { controls = !controls },
+        Alignment.Center,
+    ) {
+        val why = error
+        if (player != null) {
+            // Over black, also in the light theme.
+            DenreiTheme(isDark = true) {
+                CompositionLocalProvider(LocalContentColor provides Color.White) {
+                    VideoPlayer(
+                        player, Modifier.fillMaxSize(),
+                        // Drawn as part of the page, which moves.
+                        surfaceType = SURFACE_TYPE_TEXTURE_VIEW, showControls = controls, topControls = null,
+                        centerControls = { it, shown ->
+                            PlayerDefaults.CenterControls(it, shown, Modifier.fillMaxWidth(), backSecondary = {}, back = {}, forward = {}, forwardSecondary = {})
+                        },
+                        bottomControls = { it, shown -> PlayerDefaults.BottomControls(it, shown, Modifier.navigationBarsPadding()) },
+                    )
+                }
+            }
+        } else if (why != null) {
+            NotOpened(tr("Couldn't open the video"), why)
+        } else {
+            viewed.preview()?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize().blur(4.dp), contentScale = ContentScale.Fit) }
+            CircularProgressIndicator({ here }, color = Color.White, trackColor = Color.White.copy(alpha = 0.3f))
         }
     }
 }
@@ -396,10 +577,7 @@ private fun ImagePage(viewed: ViewedImage, current: Boolean, near: Boolean, onZo
                 Modifier.fillMaxSize().graphicsLayer(scale, scale, translationX = offset.x, translationY = offset.y),
             )
         } else if (why != null) {
-            Column(Modifier.padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(tr("Couldn't open the image"), color = Color.White, style = MaterialTheme.typography.titleMedium)
-                Text(why, color = Color.LightGray)
-            }
+            NotOpened(tr("Couldn't open the image"), why)
         } else {
             viewed.preview()?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize().blur(4.dp), contentScale = ContentScale.Fit) }
             CircularProgressIndicator(color = Color.White)

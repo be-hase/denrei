@@ -55,7 +55,7 @@ Let one person control the Claude Code and Codex sessions on **their own Mac** f
 | stop | A device's request to end the current turn |
 | approval | A permission request from the agent, shown on the device |
 | launch | A session the daemon starts on the host because a device asked for it |
-| attachment | An image a device uploads to the daemon. The agent reads it as a file, by path ([ADR-0006](../adr/0006-attachments-as-files.md)) |
+| attachment | An image or a video a device uploads to the daemon. The agent reads it as a file, by path ([ADR-0006](../adr/0006-attachments-as-files.md)) |
 | event log | The daemon's per-session, append-only record of what happened. Devices resume from it by sequence number |
 
 ## Components and connections

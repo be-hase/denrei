@@ -1,3 +1,4 @@
+import AVKit
 import DenreiKit
 import PhotosUI
 import SwiftUI
@@ -12,29 +13,64 @@ struct ImageData: Transferable {
     }
 }
 
+/// A video picked in Photos: a copy of its file, which the app removes.
+private struct VideoFile: Transferable {
+    var url: URL
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .movie) { received in
+            let own = FileManager.default.temporaryDirectory
+                .appending(path: "picked-\(UUID().uuidString).\(received.file.pathExtension)")
+            try FileManager.default.copyItem(at: received.file, to: own)
+            return VideoFile(url: own)
+        }
+    }
+}
+
+private extension ImageDraft {
+    /// Adds what was picked in Photos. `videoBytes`: the most the Mac takes of a video.
+    func add(_ items: [PhotosPickerItem], videoBytes: Int?) {
+        for item in items {
+            // Counted at once, so that nothing is sent without it while it loads.
+            let chip = reserve()
+            let types = item.supportedContentTypes
+            // A Live Photo is both, and goes as an image.
+            if let videoBytes, types.contains(where: { $0.conforms(to: .movie) }), !types.contains(where: { $0.conforms(to: .image) }) {
+                prepareVideo(into: chip, limit: videoBytes) { try? await item.loadTransferable(type: VideoFile.self)?.url }
+            } else {
+                // The original file: its orientation and type are read when it is prepared.
+                prepare(into: chip) { try? await item.loadTransferable(type: Data.self) }
+            }
+        }
+    }
+
+    /// What Photos offers: videos too, where the Mac takes them.
+    static func offered(_ videoBytes: Int?) -> PHPickerFilter {
+        videoBytes == nil ? .images : .any(of: [.images, .videos])
+    }
+}
+
 /// Photos, Camera and Paste, for the images of an instruction.
 struct ImageSourceButtons: View {
     let draft: ImageDraft
+    /// The most the Mac takes of a video; nil: images only.
+    let videoBytes: Int?
     @State private var picked: [PhotosPickerItem] = []
     @State private var camera = false
 
     var body: some View {
         let full = draft.remaining == 0
-        PhotosPicker(selection: $picked, maxSelectionCount: max(1, draft.remaining), matching: .images,
+        PhotosPicker(selection: $picked, maxSelectionCount: max(1, draft.remaining),
+                     matching: ImageDraft.offered(videoBytes),
                      photoLibrary: .shared()) {
             Image(systemName: "photo.on.rectangle").iconButtonSize()
         }
         .disabled(full)
-        .accessibilityLabel("Photos")
+        .accessibilityLabel(videoBytes == nil ? "Photos" : "Photos and Videos")
         .onChange(of: picked) { _, items in
             guard !items.isEmpty else { return }
             picked = []
-            for item in items {
-                // Counted at once, so that nothing is sent without it while it loads.
-                let chip = draft.reserve()
-                // The original file: its orientation and type are read when it is prepared.
-                draft.prepare(into: chip) { try? await item.loadTransferable(type: Data.self) }
-            }
+            draft.add(items, videoBytes: videoBytes)
         }
         if UIImagePickerController.isSourceTypeAvailable(.camera) {
             Button { camera = true } label: { Image(systemName: "camera").iconButtonSize() }
@@ -65,6 +101,8 @@ struct ImageSourceButtons: View {
 /// The composer's +: a menu with Commands, Photos and Camera.
 struct ImageAddMenu: View {
     let draft: ImageDraft
+    /// The most the Mac takes of a video; nil: images only.
+    let videoBytes: Int?
     /// Starts a slash command (`/` in the field), when the composer offers it.
     var commands: (() -> Void)? = nil
     @State private var picking = false
@@ -77,14 +115,18 @@ struct ImageAddMenu: View {
             if let commands {
                 Button("Commands", systemImage: "slash.circle", action: commands)
             }
-            Button("Photos", systemImage: "photo.on.rectangle") { picking = true }
+            Button(videoBytes == nil ? "Photos" : "Photos and Videos", systemImage: "photo.on.rectangle") { picking = true }
                 .disabled(full)
             if UIImagePickerController.isSourceTypeAvailable(.camera) {
                 Button("Camera", systemImage: "camera") { camera = true }
                     .disabled(full)
             }
             if full {
-                Text("Up to \(AttachmentTransfer.maxPerMessage) images")
+                if videoBytes == nil {
+                    Text("Up to \(AttachmentTransfer.maxPerMessage) images")
+                } else {
+                    Text("Up to \(AttachmentTransfer.maxPerMessage) images and videos")
+                }
             }
         } label: {
             // A plain glyph: only Send is a filled circle in the row.
@@ -96,16 +138,11 @@ struct ImageAddMenu: View {
         }
         .accessibilityLabel("Add")
         .photosPicker(isPresented: $picking, selection: $picked, maxSelectionCount: max(1, draft.remaining),
-                      matching: .images, photoLibrary: .shared())
+                      matching: ImageDraft.offered(videoBytes), photoLibrary: .shared())
         .onChange(of: picked) { _, items in
             guard !items.isEmpty else { return }
             picked = []
-            for item in items {
-                // Counted at once, so that nothing is sent without it while it loads.
-                let chip = draft.reserve()
-                // The original file: its orientation and type are read when it is prepared.
-                draft.prepare(into: chip) { try? await item.loadTransferable(type: Data.self) }
-            }
+            draft.add(items, videoBytes: videoBytes)
         }
         .fullScreenCover(isPresented: $camera) {
             CameraPicker { photo in
@@ -159,7 +196,7 @@ extension View {
     }
 }
 
-/// The images of an instruction before it is sent: removable, with how each is doing.
+/// The images and video of an instruction before it is sent: removable, with how each is doing.
 struct ImageChipsView: View {
     let draft: ImageDraft
     var locked = false
@@ -176,7 +213,17 @@ struct ImageChipsView: View {
                     .padding(.top, 6)
                 }
                 if draft.tooMany {
-                    Text("An instruction takes up to \(AttachmentTransfer.maxPerMessage) images. Remove some to send it.")
+                    Group {
+                        if draft.hasVideo {
+                            Text("An instruction takes up to \(AttachmentTransfer.maxPerMessage) images and videos. Remove some to send it.")
+                        } else {
+                            Text("An instruction takes up to \(AttachmentTransfer.maxPerMessage) images. Remove some to send it.")
+                        }
+                    }
+                    .font(.caption).foregroundStyle(Color.badText)
+                }
+                if draft.tooManyVideos {
+                    Text("An instruction takes one video. Remove the others to send it.")
                         .font(.caption).foregroundStyle(Color.badText)
                 }
                 ForEach(draft.chips) { chip in
@@ -204,11 +251,12 @@ private struct ChipView: View {
                 }
             }
             .frame(width: 64, height: 64)
+            .overlay(alignment: .bottom) { if let seconds = chip.seconds { VideoLength(seconds: seconds) } }
             .clipShape(RoundedRectangle(cornerRadius: 10))
             .overlay { overlay }
             .accessibilityElement(children: .ignore)
             .accessibilityAddTraits(.isImage)
-            .accessibilityLabel("Image to send")
+            .accessibilityLabel(chip.video ? "Video to send" : "Image to send")
             .accessibilityValue(state)
             if !locked {
                 Button(action: remove) {
@@ -222,7 +270,7 @@ private struct ChipView: View {
                 }
                 // The chip doesn't grow, so neither does this: it would cover the image.
                 .dynamicTypeSize(...DynamicTypeSize.xLarge)
-                .accessibilityLabel("Remove image")
+                .accessibilityLabel(chip.video ? "Remove video" : "Remove image")
             }
         }
     }
@@ -255,6 +303,33 @@ private struct ChipView: View {
         case .ready, .uploaded:
             EmptyView()
         }
+    }
+}
+
+/// Marks a video, with how long it is, at the foot of its picture.
+struct VideoLength: View {
+    let seconds: Int
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "play.fill").imageScale(.small)
+            Spacer(minLength: 0)
+            Text(verbatim: "\(seconds / 60):" + String(format: "%02d", seconds % 60)).monospacedDigit()
+        }
+        .font(.caption2.weight(.semibold)).foregroundStyle(.white)
+        // The picture doesn't grow, so neither does this.
+        .dynamicTypeSize(...DynamicTypeSize.xLarge)
+        .padding(.horizontal, 6).padding(.top, 14).padding(.bottom, 4)
+        .background(LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .top, endPoint: .bottom))
+    }
+}
+
+private extension Attachment {
+    /// What it is, for VoiceOver.
+    var name: String {
+        guard let seconds else { return String(localized: "Image, \(width) by \(height)") }
+        let length = Duration.seconds(seconds).formatted(.units(allowed: [.minutes, .seconds], width: .wide))
+        return String(localized: "Video, \(length)")
     }
 }
 
@@ -291,7 +366,7 @@ struct CameraPicker: UIViewControllerRepresentable {
     }
 }
 
-/// Images in the timeline: the daemon's preview at once; opened, the full image.
+/// Images and videos in the timeline: the daemon's preview at once; opened, the full image.
 struct AttachmentThumbnails: View {
     let attachments: [Attachment]
     @State private var viewing: Attachment?
@@ -306,7 +381,7 @@ struct AttachmentThumbnails: View {
                     }
                     .buttonStyle(.plain)
                     .matchedTransitionSource(id: attachment.id, in: thumbnails)
-                    .accessibilityLabel("Image, \(attachment.width) by \(attachment.height)")
+                    .accessibilityLabel(Text(verbatim: attachment.name))
                 }
             }
         }
@@ -314,7 +389,7 @@ struct AttachmentThumbnails: View {
         .fullScreenCover(item: $viewing) { attachment in
             ImageViewer(images: attachments.map { one in
                 ViewedImage(
-                    id: one.id, name: String(localized: "Image, \(one.width) by \(one.height)"), preview: one.thumb
+                    id: one.id, name: one.name, preview: one.thumb, video: one.seconds != nil
                 ) { try await $0.image(one.id) }
             }, first: attachment.id, sources: thumbnails)
         }
@@ -336,20 +411,22 @@ private struct AttachmentThumbnail: View {
             }
         }
         .frame(width: 96, height: 96)
+        .overlay(alignment: .bottom) { if let seconds = attachment.seconds { VideoLength(seconds: seconds) } }
         .clipShape(RoundedRectangle(cornerRadius: 10))
     }
 }
 
-/// An image to open, as `fetch` gets it (from the cache, or the Mac).
+/// An image to open, as `fetch` gets it (from the cache, or the Mac), or a video.
 struct ViewedImage: Identifiable {
     let id: String
     let name: String
     /// Shown until the full image is here.
     var preview: Data?
+    var video = false
     let fetch: (HostConnection) async throws -> Data
 }
 
-/// Images on the whole screen, one at a time: a swipe to the side goes to the next, one down closes.
+/// Images and videos on the whole screen, one at a time: a swipe to the side goes to the next, one down closes.
 struct ImageViewer: View {
     let images: [ViewedImage]
     /// Where each image was opened from, by its id: the one shown goes back there.
@@ -370,9 +447,15 @@ struct ImageViewer: View {
         NavigationStack {
             TabView(selection: $shown) {
                 ForEach(Array(images.enumerated()), id: \.element.id) { at, image in
-                    ImagePage(image: image, current: at == index, near: abs(at - index) <= 1)
-                        .ignoresSafeArea()
-                        .tag(image.id)
+                    Group {
+                        if image.video {
+                            VideoPage(video: image, current: at == index)
+                        } else {
+                            ImagePage(image: image, current: at == index, near: abs(at - index) <= 1)
+                        }
+                    }
+                    .ignoresSafeArea()
+                    .tag(image.id)
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
@@ -397,6 +480,53 @@ struct ImageViewer: View {
         .navigationTransition(.zoom(sourceID: shown, in: sources))
         .onChange(of: lock.locked) { _, locked in
             if locked { dismiss() }
+        }
+    }
+}
+
+/// One video, played with the system's controls once all of it is here.
+private struct VideoPage: View {
+    let video: ViewedImage
+    let current: Bool
+    @Environment(HostConnection.self) private var host
+    @State private var player: AVPlayer?
+    @State private var here = 0.0
+    @State private var error: String?
+
+    var body: some View {
+        ZStack {
+            Color.black
+            if let player {
+                VideoPlayer(player: player).accessibilityLabel(Text(verbatim: video.name))
+            } else if let error {
+                ContentUnavailableView("Couldn't open the video", systemImage: "video", description: Text(error))
+            } else {
+                if let preview = video.preview.flatMap(UIImage.init(data:)) {
+                    Image(uiImage: preview).resizable().scaledToFit().blur(radius: 4)
+                }
+                ProgressView(value: here).progressViewStyle(.circular).tint(.white)
+            }
+        }
+        .environment(\.colorScheme, .dark)
+        // Fetched when it is shown, not before: it may be large.
+        .task(id: current) {
+            if current { await load() } else { player?.pause() }
+        }
+        .onDisappear { player?.pause() }
+    }
+
+    private func load() async {
+        if let player { return player.play() }
+        error = nil
+        do {
+            let file = try await host.video(video.id) { part in Task { @MainActor in here = part } }
+            guard !Task.isCancelled else { return }
+            let player = AVPlayer(playerItem: AVPlayerItem(asset: VideoPreparation.asset(file)))
+            self.player = player
+            player.play()
+        } catch {
+            guard !Task.isCancelled else { return }
+            self.error = error.words(for: .image).text
         }
     }
 }

@@ -3,6 +3,7 @@
 The macOS menu bar app of Denrei, named just "Denrei" at the Mac ([ADR-0010](../docs/adr/0010-mac-app-runs-the-daemon.md)). It is thin: the Rust daemon holds the protocol and the state, and the app
 
 - bundles the `denrei` binary in `Contents/Helpers/denrei` and runs `denrei daemon` as its child;
+- bundles `denrei-video` next to it, which cuts stills out of the videos devices send ([02-agent-adapters](../docs/spec/02-agent-adapters.md#videos));
 - offers on its first start to open at login (`SMAppService`), which its menu's Settings can change later;
 - gives the daemon the build's gateway (`DenreiGatewayURL`), where the daemon keeps its relay connection for the internet path;
 - shows the daemon's status, pairing (a QR code and six words) and the paired devices;

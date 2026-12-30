@@ -18,6 +18,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -28,8 +30,11 @@ import kotlinx.serialization.json.JsonPrimitive
 
 // Images sent with an instruction, and those the timeline shows (docs/spec/07-ios-app.md#images).
 
-/** An image ready to upload: JPEG or PNG, upright, within the size limits, with no metadata. */
-class PreparedImage(val data: ByteArray, val mime: String)
+/**
+ * An image or a video ready to upload: JPEG, PNG or MP4, upright, within the size limits, with no
+ * metadata. [seconds]: how long a video is.
+ */
+class PreparedImage(val data: ByteArray, val mime: String, val seconds: Int? = null)
 
 object ImagePreparation {
     enum class Format(val text: String) {
@@ -120,8 +125,8 @@ data class ImageSettings(
     val format: ImagePreparation.Format = ImagePreparation.Format.AUTOMATIC,
 )
 
-/** One image in the composer: prepared, then uploaded when the instruction is sent. */
-class ImageChip {
+/** One image or [video] in the composer: prepared, then uploaded when the instruction is sent. */
+class ImageChip(video: Boolean = false) {
     sealed interface State {
         data object Preparing : State
 
@@ -138,6 +143,14 @@ class ImageChip {
     }
 
     val id = UuidV7.make()
+    var video by mutableStateOf(video)
+        internal set
+
+    /** How long the video is. */
+    val seconds get() = prepared?.seconds
+
+    /** Its preparing, stopped when it is removed. */
+    internal var work: Job? = null
     var state by mutableStateOf<State>(State.Preparing)
         internal set
     var preview by mutableStateOf<Bitmap?>(null)
@@ -172,7 +185,7 @@ class ImageChip {
 }
 
 /**
- * The images of one instruction. It holds more than one takes when more are given to it, so that
+ * The images and the video of one instruction. It holds more than one takes when more are given to it, so that
  * none is lost, and isn't sent until some are removed.
  */
 class ImageDraft {
@@ -195,7 +208,11 @@ class ImageDraft {
     val known get() = JsonArray(list.map { JsonArray(listOf(JsonPrimitive(it.id), JsonPrimitive(it.uploadedId))) })
     val busy get() = list.any { it.state is ImageChip.State.Preparing || it.state is ImageChip.State.Uploading }
     val tooMany get() = list.size > Transfer.MAX_PER_MESSAGE
-    val sendable get() = !busy && !tooMany && list.all { it.usable }
+
+    /** One instruction takes one video. */
+    val tooManyVideos get() = list.count { it.video } > 1
+    val hasVideo get() = list.any { it.video }
+    val sendable get() = !busy && !tooMany && !tooManyVideos && list.all { it.usable }
 
     /** What [upload] gave: the ids to send, and the chips they came from. */
     class Uploaded(val ids: List<String>, internal val chips: Set<String>)
@@ -228,6 +245,39 @@ class ImageDraft {
         }
     }
 
+    /**
+     * Prepares a video with [prepare], which gives its first picture and then waits for its turn:
+     * an instruction takes one video, so the next is compressed once those before it are removed.
+     */
+    fun addVideo(prepare: suspend (turn: suspend (Bitmap?) -> Unit) -> PreparedImage) {
+        val chip = ImageChip(video = true)
+        list += chip
+        chip.work = main.launch {
+            var working = false
+            try {
+                chip.prepared = prepare { still ->
+                    chip.preview = still
+                    fun first() = all.any { draft -> draft.get()?.list?.firstOrNull { it.video } === chip }
+                    while (!working) {
+                        moved.first { first() }
+                        compressing.acquire()
+                        // Another draft may have taken it meanwhile, after a video of its own.
+                        if (first()) working = true else compressing.release()
+                    }
+                }
+                chip.state = ImageChip.State.Ready
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Trouble) {
+                chip.state = ImageChip.State.Failed(e.words())
+            } catch (_: Exception) {
+                chip.state = ImageChip.State.Failed(say("This video can't be read."))
+            } finally {
+                if (working) compressing.release()
+            }
+        }
+    }
+
     /** The uploads of an unanswered request, back in an empty draft: sent as they are, by id. */
     fun keep(ids: List<String>, host: HostConnection) {
         if (isEmpty) ids.forEach { addKept(it, host) }
@@ -250,6 +300,15 @@ class ImageDraft {
         list += chip
         main.launch {
             val data = host.cache.data(id, host.id) ?: return@launch
+            // `ftyp`: an MP4.
+            if (data.size > 8 && String(data, 4, 4, Charsets.ISO_8859_1) == "ftyp") {
+                val look = host.cache.file(id, host.id)?.let { VideoPreparation.look(it) } ?: return@launch
+                chip.video = true
+                chip.preview = look.still
+                chip.prepared = PreparedImage(data, Attachment.VIDEO, look.seconds)
+                if (chip.kept == null && chip.state is ImageChip.State.Failed) chip.state = ImageChip.State.Ready
+                return@launch
+            }
             chip.preview = withContext(Dispatchers.Default) { ImagePreparation.small(data, PREVIEW) } ?: return@launch
             // The cache holds what was uploaded: a PNG or a JPEG.
             chip.prepared = PreparedImage(data, if (data[0] == 0x89.toByte()) "image/png" else "image/jpeg")
@@ -260,26 +319,37 @@ class ImageDraft {
 
     /** Its images, or those of [ids], for another draft: they stay as they are, uploads included. */
     fun handOver(ids: Set<String>? = null): List<ImageChip> =
-        list.filter { ids == null || it.id in ids }.also { list.removeAll(it) }
+        list.filter { ids == null || it.id in ids }.also {
+            list.removeAll(it)
+            moved.value += 1
+        }
 
     fun take(given: List<ImageChip>, host: HostConnection) {
         if (given.isEmpty()) return
         uploadedTo = host
         list += given.filter { it !in list }
+        moved.value += 1
     }
 
     /** Removed before it was sent: its upload is discarded on the Mac. */
     fun remove(chip: ImageChip) {
         list -= chip
+        moved.value += 1
+        chip.work?.cancel()
         letGo(listOf(chip), emptySet())
     }
 
     /** Given up, but for the uploads in [keeping]: a request that may be sent again has them. */
-    fun clear(keeping: Set<String> = emptySet()) = letGo(handOver(), keeping)
+    fun clear(keeping: Set<String> = emptySet()) {
+        val gone = handOver()
+        gone.forEach { it.work?.cancel() }
+        letGo(gone, keeping)
+    }
 
     /** The chips sent go; any added meanwhile stay. */
     fun clear(sent: Uploaded) {
         list.removeAll { it.id in sent.chips }
+        moved.value += 1
     }
 
     private fun letGo(gone: List<ImageChip>, keeping: Set<String>) {
@@ -359,6 +429,12 @@ class ImageDraft {
 
         /** Each image being prepared takes a lot of memory. */
         private val preparing = Semaphore(2)
+
+        /** And so does a video. */
+        private val compressing = Semaphore(1)
+
+        /** Counts up when a draft loses or gets images: a video may have its turn. */
+        private val moved = MutableStateFlow(0)
         private val all = mutableListOf<WeakReference<ImageDraft>>()
 
         /** Uploads under way in any draft. */
@@ -370,7 +446,7 @@ class ImageDraft {
 class NotUploaded(why: JsonElement) : Said(why)
 
 /**
- * Full images by host and attachment id, the least recently used let go past [limit] bytes. In the
+ * Full images and videos by host and attachment id, the least recently used let go past [limit] bytes. In the
  * app's cache, a folder for each Mac: an id names an image on its Mac only.
  */
 class ImageCache(private val directory: File, private val limit: Long = 200L * 1024 * 1024) {
@@ -381,27 +457,32 @@ class ImageCache(private val directory: File, private val limit: Long = 200L * 1
 
     private fun folder(host: String) = File(directory, host.filter { it.isLetterOrDigit() || it in "-_" })
 
-    private fun file(id: String, host: String): File? =
+    private fun place(id: String, host: String): File? =
         if (id.length in 1..64 && id.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' }) File(folder(host), id) else null
 
     fun epoch(host: String): Int = synchronized(lock) { epochs[host] ?: 0 }
 
     suspend fun data(id: String, host: String): ByteArray? = withContext(Dispatchers.IO) {
+        file(id, host)?.let { runCatching { it.readBytes() }.getOrNull() }?.takeIf { it.isNotEmpty() }
+    }
+
+    /** Where it is kept, if it is. */
+    suspend fun file(id: String, host: String): File? = withContext(Dispatchers.IO) {
         synchronized(lock) {
-            val file = file(id, host)?.takeIf { it.isFile } ?: return@synchronized null
+            val file = place(id, host)?.takeIf { it.isFile } ?: return@synchronized null
             if (file.lastModified() < System.currentTimeMillis() - MAX_AGE) {
                 file.delete()
                 return@synchronized null
             }
             // Used: the newest.
             file.setLastModified(System.currentTimeMillis())
-            runCatching { file.readBytes() }.getOrNull()?.takeIf { it.isNotEmpty() }
+            file
         }
     }
 
     suspend fun store(data: ByteArray, id: String, host: String, epoch: Int) = withContext(Dispatchers.IO) {
         synchronized(lock) {
-            val file = file(id, host)
+            val file = place(id, host)
             if (epoch != (epochs[host] ?: 0) || file == null) return@synchronized
             runCatching {
                 folder(host).mkdirs()
@@ -414,7 +495,7 @@ class ImageCache(private val directory: File, private val limit: Long = 200L * 1
     }
 
     suspend fun evict(id: String, host: String): Unit = withContext(Dispatchers.IO) {
-        synchronized(lock) { file(id, host)?.delete() }
+        synchronized(lock) { place(id, host)?.delete() }
     }
 
     fun forget(host: String) {

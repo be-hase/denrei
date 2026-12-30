@@ -244,7 +244,7 @@ fun NewSessionSheet(host: HostConnection, launched: (String) -> Unit, open: (Str
                     )
                     ImageChips(form.images, form.locked)
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        AddImages(form.images, !form.locked)
+                        AddImages(form.images, host.videoBytes, !form.locked)
                         Spacer(Modifier.weight(1f))
                         DictationButton(!form.locked) { form.prompt = form.prompt.appending(it) }
                     }

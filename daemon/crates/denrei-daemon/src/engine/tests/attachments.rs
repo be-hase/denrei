@@ -16,8 +16,17 @@ fn with_dir() -> (Engine, tempfile::TempDir, std::path::PathBuf) {
 
 /// Uploads `data` as `owner`'s (a device id) as the channel does, chunk by chunk.
 pub(super) fn upload(e: &mut Engine, owner: &str, data: &[u8]) -> Result<String, CommandResult> {
+    upload_as(e, owner, data, "image/png")
+}
+
+fn upload_as(
+    e: &mut Engine,
+    owner: &str,
+    data: &[u8],
+    mime: &str,
+) -> Result<String, CommandResult> {
     let begin = cmd(CommandOp::AttachBegin {
-        mime: "image/png".into(),
+        mime: mime.into(),
         bytes: data.len() as u64,
         sha256: attach::sha256_hex(data),
     });
@@ -72,15 +81,26 @@ fn end(
     });
     let r = match e.attach_end_plan(owner, &c) {
         Ok(plan) => {
-            let checked = attach::finish_upload(
-                &plan.part,
-                &plan.done,
-                &plan.tmp,
-                plan.bytes,
-                &plan.sha256,
-                &plan.mime,
-                &|| true,
-            );
+            let checked = match &plan.video_tool {
+                Some(tool) => attach::finish_video(
+                    tool,
+                    &plan.part,
+                    &plan.done,
+                    &plan.tmp,
+                    plan.bytes,
+                    &plan.sha256,
+                    &|| true,
+                ),
+                None => attach::finish_upload(
+                    &plan.part,
+                    &plan.done,
+                    &plan.tmp,
+                    plan.bytes,
+                    &plan.sha256,
+                    &plan.mime,
+                    &|| true,
+                ),
+            };
             let r = e.attach_end_done(&c.command_id, &plan, checked);
             if r.ok || matches!(r.code.as_deref(), Some("checksum" | "bad_image")) {
                 std::fs::remove_file(&plan.part).unwrap();
@@ -1035,4 +1055,163 @@ fn a_device_gets_only_files_a_reply_names() {
             "{s} {seq} {path}"
         );
     }
+}
+
+/// A stand-in for `denrei-video`: it answers for a file that starts with `video`, whose name ends
+/// as macOS wants it, and refuses any other.
+fn video_tool(dir: &std::path::Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let jpeg = |w, h| {
+        let made = attach::agent_image_from_bytes(&png(w, h, false)).unwrap();
+        data_encoding::BASE64.encode(&made.jpeg)
+    };
+    let answer = json!({"width": 720, "height": 1280, "seconds": 65.6, "first": jpeg(54, 96),
+        "sheets": [{"from": 0.5, "to": 30, "jpeg": jpeg(200, 100)},
+            {"from": 40, "to": 65, "jpeg": jpeg(210, 100)}]});
+    std::fs::write(dir.join("answer.json"), answer.to_string()).unwrap();
+    let tool = dir.join("denrei-video");
+    let script = format!(
+        "#!/bin/sh\ncase \"$1\" in *.mp4) ;; *) exit 3 ;; esac\n\
+         /usr/bin/grep -q '^video' \"$1\" || exit 3\nexec /bin/cat '{}'\n",
+        dir.join("answer.json").display()
+    );
+    std::fs::write(&tool, script).unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    tool
+}
+
+fn files_in(dir: &std::path::Path) -> usize {
+    std::fs::read_dir(dir).unwrap().count()
+}
+
+#[test]
+fn a_video_comes_with_its_stills() {
+    let (mut e, tmp, dir) = with_dir();
+    let mut w = launched(&mut e);
+    let data = b"video of a bug";
+    // Without what looks at videos, none are taken, and the welcome says so.
+    let refused = upload_as(&mut e, "dev1", data, attach::VIDEO).unwrap_err();
+    assert_eq!(refused.code.as_deref(), Some("bad_request"));
+    assert!(!e.takes_videos());
+    e.set_video_tool(Some(video_tool(tmp.path())));
+    assert!(e.takes_videos());
+
+    let aid = upload_as(&mut e, "dev1", data, attach::VIDEO).unwrap();
+    let obj = end(&mut e, "dev1", &aid).unwrap();
+    assert_eq!((obj.width, obj.height), (720, 1280));
+    assert_eq!((obj.seconds, obj.mime.as_str()), (Some(66), attach::VIDEO));
+    assert!(obj.thumb.is_some());
+    // The video and two sheets, nothing left over.
+    assert_eq!(files_in(&dir), 3);
+    // Its sheets are no uploads of the device.
+    let sheets = e.attachments.get(&aid).unwrap().rec.sheets.clone();
+    assert_eq!(sheets.len(), 2);
+    let r = send_with(&mut e, "dev1", "look", &sheets[..1]);
+    assert_eq!(r.code.as_deref(), Some("bad_attachment"));
+
+    let image = upload(&mut e, "dev1", &png(20, 20, false)).unwrap();
+    let r = send_with(&mut e, "dev1", "fix this", &[aid.clone(), image.clone()]);
+    assert!(r.ok, "{r:?}");
+    assert_eq!(w.rx.try_recv().unwrap(), WaitSignal::Wake);
+    let StopPoll::Deliver(d) = e.stop_poll(&w.sid, w.waiter) else {
+        panic!("expected a delivery")
+    };
+    let at = |name: String| dir.join(name).display().to_string();
+    let expected = format!(
+        "fix this\n\n[denrei] Attached images (view them before answering):\n- {}\
+         \n\n[denrei] Attached video, 1:06 long, 720x1280: {}\n\
+         Stills of it in order, each with its time (view them before answering):\n- {}\n- {}",
+        at(format!("{image}.png")),
+        at(format!("{aid}.mp4")),
+        at(format!("{}.jpg", sheets[0])),
+        at(format!("{}.jpg", sheets[1])),
+    );
+    assert!(d.text.ends_with(&expected), "{}", d.text);
+    assert!(e.confirm_delivery(&d));
+    // The session may read them, and no other.
+    let sheet = at(format!("{}.jpg", sheets[1]));
+    assert_eq!(decision(&read_hook(&mut e, "s1", &sheet)), Some("allow"));
+    assert_eq!(decision(&read_hook(&mut e, "other", &sheet)), Some("deny"));
+}
+
+#[test]
+fn a_video_that_cannot_be_read_is_dropped() {
+    let (mut e, tmp, dir) = with_dir();
+    e.set_video_tool(Some(video_tool(tmp.path())));
+    let refused = upload_as(&mut e, "dev1", b"words", attach::VIDEO).unwrap_err();
+    assert_eq!(refused.code.as_deref(), Some("bad_image"));
+    assert!(e.attachments.is_empty());
+    assert_eq!(files_in(&dir), 0);
+
+    // One at a time, up to its own size.
+    let a = upload_as(&mut e, "dev1", b"video 1", attach::VIDEO).unwrap();
+    let b = upload_as(&mut e, "dev1", b"video 2", attach::VIDEO).unwrap();
+    let _w = launched(&mut e);
+    let r = send_with(&mut e, "dev1", "both", &[a, b]);
+    assert_eq!(r.code.as_deref(), Some("bad_request"));
+    let large = cmd(CommandOp::AttachBegin {
+        mime: attach::VIDEO.into(),
+        bytes: attach::MAX_VIDEO + 1,
+        sha256: attach::sha256_hex(b""),
+    });
+    let r = e.device_command("phone", "dev1", &large);
+    assert_eq!(r.code.as_deref(), Some("too_large"));
+}
+
+#[test]
+fn a_video_s_stills_go_with_it() {
+    let (mut e, tmp, dir) = with_dir();
+    e.set_video_tool(Some(video_tool(tmp.path())));
+    let aid = upload_as(&mut e, "dev1", b"video 1", attach::VIDEO).unwrap();
+    assert_eq!(e.attachment_files().len(), 3);
+    // Not used in time: all of it goes, and not before.
+    assert!(e.purge_attachments(now_ms()).is_empty());
+    attach::remove_files(
+        &dir,
+        &e.purge_attachments(now_ms() + attach::UNUSED_MS + 1000),
+    );
+    assert!(e.attachments.is_empty());
+    assert_eq!(files_in(&dir), 0);
+
+    // Discarded: the same.
+    let again = upload_as(&mut e, "dev1", b"video 1", attach::VIDEO).unwrap();
+    assert_ne!(again, aid);
+    let discard = cmd(CommandOp::AttachDiscard {
+        attachment_id: again,
+    });
+    let (r, files, _) = e.attach_discard_plan("dev1", &discard).unwrap();
+    assert!(r.ok);
+    attach::remove_files(&dir, &files);
+    assert!(e.attachments.is_empty());
+    assert_eq!(files_in(&dir), 0);
+}
+
+#[test]
+fn a_video_and_its_stills_are_whole_or_gone() {
+    let (mut e, tmp, dir) = with_dir();
+    e.set_video_tool(Some(video_tool(tmp.path())));
+    // Without the tool, an upload begun with it isn't dropped.
+    let begin = cmd(CommandOp::AttachBegin {
+        mime: attach::VIDEO.into(),
+        bytes: 7,
+        sha256: attach::sha256_hex(b"video 1"),
+    });
+    let r = e.device_command("phone", "dev1", &begin);
+    let aid = r.data.unwrap()["attachment_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    chunk(&mut e, "dev1", &aid, 0, b"video 1").unwrap();
+    e.set_video_tool(None);
+    let refused = end(&mut e, "dev1", &aid).unwrap_err();
+    assert_eq!(refused.code.as_deref(), Some("bad_request"));
+    e.set_video_tool(Some(video_tool(tmp.path())));
+    end(&mut e, "dev1", &aid).unwrap();
+    assert_eq!(files_in(&dir), 3);
+
+    // Its file gone, its stills aren't kept either.
+    std::fs::remove_file(dir.join(format!("{aid}.mp4"))).unwrap();
+    e.set_attachments_dir(dir.clone());
+    assert!(e.attachments.is_empty());
+    assert!(e.attachment_files().is_empty());
 }

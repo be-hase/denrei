@@ -23,6 +23,7 @@ import dev.hsbrysk.denrei.ui.DenreiTheme
 import dev.hsbrysk.denrei.ui.ImageViewer
 import dev.hsbrysk.denrei.ui.ViewedImage
 import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.awaitCancellation
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Before
@@ -42,12 +43,13 @@ class ImageViewerTest {
     val compose = createEmptyComposeRule()
 
     private var closed = 0
+    private lateinit var png: ByteArray
     private val screen = Robolectric.buildActivity(FragmentActivity::class.java)
 
     @Before
     fun open() {
         useStrings()
-        val png = ByteArrayOutputStream().also {
+        png = ByteArrayOutputStream().also {
             Bitmap.createBitmap(300, 400, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it)
         }.toByteArray()
         val images = listOf("a", "b", "c").map { ViewedImage(it, it) { png } }
@@ -106,5 +108,22 @@ class ImageViewerTest {
         repeat(4) { finger.performTouchInput { swipe(center, center - Offset(width / 3f, 0f), 100) } }
         finger.performTouchInput { swipe(center, center - Offset(width / 3f, 0f), 60) }
         shows("c", "3 / 3")
+    }
+
+    @Test
+    fun aVideoIsFetchedWhenItIsShownAndClosesLikeAnImage() {
+        var fetched = 0
+        val images = listOf(
+            ViewedImage("a", "a") { png },
+            ViewedImage("v", "v", video = { _ -> fetched += 1; awaitCancellation() }) { error("not as an image") },
+        )
+        screen.get().setContent { DenreiTheme { ImageViewer(images, 0) { closed += 1 } } }
+        shows("a", "1 / 2")
+        assertEquals(0, fetched)
+        finger.performTouchInput { swipeLeft() }
+        shows("v", "2 / 2")
+        compose.waitUntil(10_000) { fetched == 1 }
+        finger.performTouchInput { swipeDown() }
+        compose.waitUntil(10_000) { closed == 1 }
     }
 }

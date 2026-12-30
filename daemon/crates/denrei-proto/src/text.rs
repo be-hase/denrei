@@ -258,6 +258,9 @@ fixed! {
     images_busy = "the Mac is busy with other images; try again";
     upload_mismatch = "the upload doesn't match its sha256; send it again";
     not_an_image = "not a JPEG or PNG image of the declared type, at most 8192 pixels a side and 256 MiB decoded";
+    one_video = "at most one video goes with an instruction";
+    video_too_large = "a video is at most 50 MiB";
+    not_a_video = "not a video that can be read, at most 8192 pixels a side";
     db_unwritable = "the Denrei daemon can't write its database";
     db_unreadable = "the Denrei daemon can't read its database";
     daemon_stopping = "the Denrei daemon is stopping";

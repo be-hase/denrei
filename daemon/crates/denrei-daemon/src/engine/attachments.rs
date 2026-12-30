@@ -184,6 +184,8 @@ pub struct EndPlan {
     pub bytes: u64,
     pub sha256: String,
     pub mime: String,
+    /// What looks at it, for a video.
+    pub video_tool: Option<PathBuf>,
     pub token: u64,
 }
 
@@ -279,9 +281,9 @@ impl Engine {
                     Some(f) => {
                         self.attachments.update(&aid, |a| a.file_id = Some(f.id));
                     }
+                    // A video's stills go with it. What is left of them is swept.
                     None => {
-                        self.attachments.remove(&aid);
-                        self.ops.push(StoreOp::DeleteAttachment(aid));
+                        self.forget_attachment(&aid);
                     }
                 }
                 continue;
@@ -307,6 +309,27 @@ impl Engine {
         self.commit();
     }
 
+    /// What looks at videos (`crate::video`): with it, they are taken.
+    pub fn set_video_tool(&mut self, tool: Option<PathBuf>) {
+        self.video_tool = tool;
+    }
+
+    pub(super) fn takes_videos(&self) -> bool {
+        self.video_tool.is_some() && self.attachments_dir.is_some()
+    }
+
+    /// `ids`, each with the sheets of its stills if it is a video.
+    fn with_sheets(&self, ids: &[String]) -> Vec<String> {
+        let mut all = Vec::new();
+        for aid in ids {
+            all.push(aid.clone());
+            if let Some(a) = self.attachments.get(aid) {
+                all.extend(a.rec.sheets.iter().cloned());
+            }
+        }
+        all
+    }
+
     pub fn attachments_dir(&self) -> Option<PathBuf> {
         self.attachments_dir.clone()
     }
@@ -320,6 +343,12 @@ impl Engine {
             });
         }
         Ok(())
+    }
+
+    /// Whether files of these names are attachments' own.
+    pub fn has_attachment_files(&self, names: &[String]) -> bool {
+        let files = self.attachment_files();
+        names.iter().all(|n| files.contains(n))
     }
 
     /// The files of the attachments the daemon has: everything else in the directory goes.
@@ -348,6 +377,7 @@ impl Engine {
             width: rec.width.unwrap_or(0),
             height: rec.height.unwrap_or(0),
             thumb: rec.thumb.clone(),
+            seconds: rec.seconds,
         }
     }
 
@@ -376,7 +406,14 @@ impl Engine {
         let Some(ext) = attach::ext_of(mime) else {
             return CommandResult::err(id, "bad_request", Text::image_type());
         };
-        if bytes == 0 || bytes > attach::MAX_UPLOAD {
+        let video = mime == attach::VIDEO;
+        if video && !self.takes_videos() {
+            return CommandResult::err(id, "bad_request", Text::image_type());
+        }
+        if video && (bytes == 0 || bytes > attach::MAX_VIDEO) {
+            return CommandResult::err(id, "too_large", Text::video_too_large());
+        }
+        if !video && (bytes == 0 || bytes > attach::MAX_UPLOAD) {
             return CommandResult::err(id, "too_large", Text::image_too_large());
         }
         if !attach::is_sha256(sha256) {
@@ -416,7 +453,11 @@ impl Engine {
             .attachments
             .of_owner(owner)
             .filter(|a| Self::unused(a, owner))
-            .fold((0usize, 0u64), |(n, b), a| (n + 1, b + a.rec.bytes));
+            .fold((0usize, 0u64), |(n, b), a| {
+                let sheets = a.rec.sheets.iter().filter_map(|s| self.attachments.get(s));
+                let sheets: u64 = sheets.map(|s| s.rec.bytes).sum();
+                (n + 1, b + a.rec.bytes + sheets)
+            });
         if count >= attach::DEVICE_UNUSED || total + bytes > attach::DEVICE_BYTES {
             return CommandResult::err(id, "limit", Text::device_uploads_full());
         }
@@ -446,6 +487,8 @@ impl Engine {
             created_at: now,
             touched_at: now,
             shown: false,
+            seconds: None,
+            sheets: Vec::new(),
         };
         self.attachments.insert(Attachment {
             rec,
@@ -637,12 +680,21 @@ impl Engine {
             a.rec.sha256.clone(),
             a.rec.mime.clone(),
         );
+        // Begun with a daemon that takes videos: it stays, for one that does.
+        if mime == attach::VIDEO && self.video_tool.is_none() {
+            return Err(CommandResult::err(id, "bad_request", Text::image_type()));
+        }
         let token = self.take_busy(attachment_id);
         Ok(EndPlan {
             id: attachment_id.clone(),
             part: dir.join(part_name(attachment_id)),
             done,
-            tmp: dir.join(format!("{attachment_id}.{token}.link")),
+            // A video's ends as macOS wants it.
+            tmp: dir.join(match mime == attach::VIDEO {
+                true => format!("{attachment_id}.{token}.link.mp4"),
+                false => format!("{attachment_id}.{token}.link"),
+            }),
+            video_tool: self.video_tool.clone().filter(|_| mime == attach::VIDEO),
             bytes,
             sha256,
             mime,
@@ -662,6 +714,10 @@ impl Engine {
         }
         let r = match checked {
             Ok(c) => {
+                let sheets: Vec<String> = c.sheets.iter().map(|s| s.id.clone()).collect();
+                for sheet in c.sheets {
+                    self.insert_sheet(sheet);
+                }
                 let rec = self
                     .attachments
                     .update(&plan.id, |a| {
@@ -669,6 +725,8 @@ impl Engine {
                         a.rec.width = Some(c.width);
                         a.rec.height = Some(c.height);
                         a.rec.thumb = c.thumb;
+                        a.rec.seconds = c.seconds;
+                        a.rec.sheets = sheets;
                         a.rec.touched_at = now_ms();
                         a.file_id = c.file.map(|f| f.id);
                         a.rec.clone()
@@ -686,12 +744,14 @@ impl Engine {
                 CommandResult::err(id, "storage", Text::upload_unread())
             }
             Err(e) => {
+                let video = plan.mime == attach::VIDEO;
                 self.attachments.remove(&plan.id);
                 self.ops.push(StoreOp::DeleteAttachment(plan.id.clone()));
                 match e {
                     attach::EndError::Checksum => {
                         CommandResult::err(id, "checksum", Text::upload_mismatch())
                     }
+                    _ if video => CommandResult::err(id, "bad_image", Text::not_a_video()),
                     _ => CommandResult::err(id, "bad_image", Text::not_an_image()),
                 }
             }
@@ -701,6 +761,53 @@ impl Engine {
             return storage(id);
         }
         r
+    }
+
+    /// Stills of a video that has ended, as an attachment of their own: kept, given to its session
+    /// and removed with the video.
+    fn insert_sheet(&mut self, sheet: attach::Sheet) {
+        let now = now_ms();
+        let id = sheet.id.clone();
+        self.attachments.insert(Attachment {
+            rec: AttachmentRec {
+                id: sheet.id.clone(),
+                kind: "sheet".into(),
+                device_id: None,
+                session_id: None,
+                launch_id: None,
+                file: attach::made_name(&sheet.id),
+                mime: "image/jpeg".into(),
+                bytes: sheet.bytes,
+                sha256: sheet.sha256,
+                received: sheet.bytes,
+                state: "ready".into(),
+                width: Some(sheet.width),
+                height: Some(sheet.height),
+                thumb: sheet.thumb,
+                source_sha256: None,
+                created_at: now,
+                touched_at: now,
+                shown: false,
+                seconds: None,
+                sheets: Vec::new(),
+            },
+            busy: None,
+            file_id: Some(sheet.file.id),
+        });
+        self.put_attachment(&id);
+    }
+
+    /// Forgets an attachment, and a video's sheets with it: their files, to remove off the lock.
+    fn forget_attachment(&mut self, aid: &str) -> Vec<String> {
+        let mut files = Vec::new();
+        for id in self.with_sheets(&[aid.to_owned()]) {
+            if let Some(a) = self.attachments.remove(&id) {
+                files.push(a.rec.file);
+                files.push(part_name(&id));
+                self.ops.push(StoreOp::DeleteAttachment(id));
+            }
+        }
+        files
     }
 
     /// Runs an `attach.discard`: an upload of `owner` that isn't used yet is forgotten, and
@@ -733,15 +840,12 @@ impl Engine {
         let Some(dir) = self.attachments_dir.clone() else {
             return Err(storage(id));
         };
-        let Some(a) = self.attachments.remove(aid) else {
-            return Err(discarded());
-        };
-        self.ops.push(StoreOp::DeleteAttachment(aid.clone()));
+        let files = self.forget_attachment(aid);
         self.commit();
         if !self.storing() {
             return Err(storage(id));
         }
-        Ok((discarded(), vec![a.rec.file, part_name(aid)], dir))
+        Ok((discarded(), files, dir))
     }
 
     /// Checks an `attach.get`: the file to read and the result to fill in; `Err` is the
@@ -837,8 +941,16 @@ impl Engine {
                 ));
             }
         }
+        let videos = ids
+            .iter()
+            .filter_map(|aid| self.attachments.get(aid))
+            .filter(|a| a.rec.seconds.is_some());
+        if videos.count() > 1 {
+            return Err(CommandResult::err(id, "bad_request", Text::one_video()));
+        }
         if let Some(sid) = sid {
-            let new: u64 = ids
+            let new: u64 = self
+                .with_sheets(ids)
                 .iter()
                 .filter_map(|aid| self.attachments.get(aid))
                 .filter(|a| a.rec.session_id.is_none())
@@ -859,7 +971,7 @@ impl Engine {
         launch: Option<&str>,
     ) {
         let now = now_ms();
-        for aid in ids {
+        for aid in &self.with_sheets(ids) {
             self.attachments.update(aid, |a| {
                 if let Some(s) = sid {
                     a.rec.session_id = Some(s.to_owned());
@@ -975,24 +1087,47 @@ impl Engine {
         !self.stopped && !self.store_failed
     }
 
-    /// The block that lists an instruction's images for the agent (empty without any).
+    /// The block that lists an instruction's images and video for the agent (empty without any). Agents
+    /// look at images only: a video comes with its stills.
     pub(super) fn attachment_block(&self, ids: &[String]) -> String {
         let Some(dir) = &self.attachments_dir else {
             return String::new();
         };
-        let paths: Vec<String> = ids
+        let ready = |aid: &String| self.attachments.get(aid).filter(|a| a.rec.state == "ready");
+        let path = |a: &Attachment| dir.join(&a.rec.file).display().to_string();
+        let (videos, images): (Vec<_>, Vec<_>) = ids
             .iter()
-            .filter_map(|aid| self.attachments.get(aid))
-            .filter(|a| a.rec.state == "ready")
-            .map(|a| dir.join(&a.rec.file).display().to_string())
-            .collect();
-        if paths.is_empty() {
-            return String::new();
+            .filter_map(ready)
+            .partition(|a| a.rec.seconds.is_some());
+        let mut text = String::new();
+        if !images.is_empty() {
+            text.push_str(ATTACHED);
+            text.push_str("images (view them before answering):");
+            for a in images {
+                text.push_str("\n- ");
+                text.push_str(&path(a));
+            }
         }
-        let mut text = format!("{ATTACHED} (view them before answering):");
-        for p in paths {
-            text.push_str("\n- ");
-            text.push_str(&p);
+        for a in videos {
+            let r = &a.rec;
+            text.push_str(ATTACHED);
+            text.push_str(&format!(
+                "video, {} long, {}x{}: {}",
+                crate::video::written(r.seconds.unwrap_or(0)),
+                r.width.unwrap_or(0),
+                r.height.unwrap_or(0),
+                path(a),
+            ));
+            let sheets: Vec<_> = r.sheets.iter().filter_map(ready).collect();
+            if !sheets.is_empty() {
+                text.push_str(
+                    "\nStills of it in order, each with its time (view them before answering):",
+                );
+            }
+            for sheet in sheets {
+                text.push_str("\n- ");
+                text.push_str(&path(sheet));
+            }
         }
         text
     }
@@ -1219,6 +1354,8 @@ impl Engine {
             created_at: now,
             touched_at: now,
             shown: true,
+            seconds: None,
+            sheets: Vec::new(),
         };
         let r = Self::attachment_ref(&rec);
         self.attachments.insert(Attachment {
@@ -1293,10 +1430,17 @@ impl Engine {
             tracing::warn!(attachment = %aid, "work on an upload never reported; given up");
             self.attachments.update(&aid, |a| a.busy = None);
         }
+        let listed: HashSet<&String> = self
+            .attachments
+            .values()
+            .flat_map(|a| &a.rec.sheets)
+            .collect();
         let gone: Vec<String> = self
             .attachments
             .values()
             .filter(|a| a.busy.is_none())
+            // Sheets go with their video.
+            .filter(|a| a.rec.kind != "sheet" || !listed.contains(&a.rec.id))
             .filter(|a| {
                 let r = &a.rec;
                 let idle = now - r.touched_at > attach::UNUSED_MS;
@@ -1319,11 +1463,7 @@ impl Engine {
             .collect();
         let mut files = Vec::new();
         for aid in gone {
-            if let Some(a) = self.attachments.remove(&aid) {
-                files.push(a.rec.file.clone());
-                files.push(part_name(&aid));
-                self.ops.push(StoreOp::DeleteAttachment(aid));
-            }
+            files.extend(self.forget_attachment(&aid));
         }
         files
     }

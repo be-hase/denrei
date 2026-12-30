@@ -20,6 +20,15 @@ extension ImagePreparation.Failure: LocalizedError {
     }
 }
 
+extension VideoPreparation.Failure: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case .unreadable, .interrupted: String(localized: "This video can't be read.", bundle: .module)
+        case .tooLarge: String(localized: "Too large to send, even compressed (at most 50 MB).", bundle: .module)
+        }
+    }
+}
+
 extension ShareQueue.Failure: LocalizedError {
     public var errorDescription: String? {
         switch self {
@@ -731,6 +740,10 @@ public struct MacText: Hashable, Sendable {
         case "not_an_image":
             LocalizedStringResource(
                 "not a JPEG or PNG image of the declared type, at most 8192 pixels a side and 256 MiB decoded", bundle: kit)
+        case "one_video": LocalizedStringResource("at most one video goes with an instruction", bundle: kit)
+        case "video_too_large": LocalizedStringResource("a video is at most 50 MiB", bundle: kit)
+        case "not_a_video":
+            LocalizedStringResource("not a video that can be read, at most 8192 pixels a side", bundle: kit)
         // Why rc went off.
         case "turned_off_at_pc": LocalizedStringResource("turned off at the Mac", bundle: kit)
         case "turned_off_from_device": LocalizedStringResource("turned off from a device", bundle: kit)

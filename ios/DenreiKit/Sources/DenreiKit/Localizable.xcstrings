@@ -287,6 +287,16 @@
         }
       }
     },
+    "a video is at most 50 MiB" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "動画は50MiBまでです"
+          }
+        }
+      }
+    },
     "a worktree needs a Git directory" : {
       "localizations" : {
         "ja" : {
@@ -555,6 +565,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "1つの指示に添付できる画像は6枚までです"
+          }
+        }
+      }
+    },
+    "at most one video goes with an instruction" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1つの指示に添付できる動画は1つです"
           }
         }
       }
@@ -1882,6 +1902,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Denreiが提供する権限モードではありません"
+          }
+        }
+      }
+    },
+    "not a video that can be read, at most 8192 pixels a side" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "読み込める動画ではありません（1辺8192ピクセルまで）"
           }
         }
       }
@@ -3763,6 +3793,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このセッションの権限モードは、このMacでは許可されなくなりました（attach.allow_unsafe_modesがオフです）。設定で別のモードを選んでから、もう一度送信してください"
+          }
+        }
+      }
+    },
+    "This video can't be read." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "この動画は読み込めません。"
+          }
+        }
+      }
+    },
+    "Too large to send, even compressed (at most 50 MB)." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "圧縮しても大きすぎるため、送信できません（50MBまで）。"
           }
         }
       }

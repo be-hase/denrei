@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.hsbrysk.denrei.core.SessionCore
 import dev.hsbrysk.denrei.tr
+import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -41,6 +42,9 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
 
     /** The Mac as the core stored it last. */
     var record by mutableStateOf(record)
+        private set
+    /** The most bytes of a video the Mac takes with an instruction; null: it takes none. */
+    var videoBytes by mutableStateOf<Int?>(null)
         private set
     var name by mutableStateOf(record.str("name").orEmpty())
         private set
@@ -287,6 +291,7 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
         outdatedByMac = false
         replaying = true
         name = w.name
+        videoBytes = w.videoBytes
         take(sessionCore.said(json))
     }
 
@@ -405,6 +410,15 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
         cache.data(attachment, id)?.let { return it }
         val epoch = cache.epoch(id)
         return Transfer.download(attachment, ::result).also { cache.store(it, attachment, id, epoch) }
+    }
+
+    /** The video [attachment] as a file to play, from the cache or the Mac. [progress]: how much is here, 0 to 1. */
+    suspend fun video(attachment: String, progress: (Float) -> Unit): File {
+        cache.file(attachment, id)?.let { return it }
+        val epoch = cache.epoch(id)
+        val data = Transfer.download(attachment, ::result) { here, all -> progress(here.toFloat() / all) }
+        cache.store(data, attachment, id, epoch)
+        return cache.file(attachment, id) ?: throw Said(say("This video can't be read."))
     }
 
     /** A file that [reply] names, from the Mac as it is now; with [asset], one its page needs. */

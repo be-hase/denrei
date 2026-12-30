@@ -1549,7 +1549,8 @@
         "notify": true,
         "prompt_cancel": true,
         "side_chat": true,
-        "version": "0.1.0"
+        "version": "0.1.0",
+        "video_bytes": 52428800
       },
       "min_rev": 1,
       "rev": 1,
@@ -3132,6 +3133,24 @@
         "code": "not_an_image"
       },
       "english": "not a JPEG or PNG image of the declared type, at most 8192 pixels a side and 256 MiB decoded"
+    },
+    {
+      "detail": {
+        "code": "one_video"
+      },
+      "english": "at most one video goes with an instruction"
+    },
+    {
+      "detail": {
+        "code": "video_too_large"
+      },
+      "english": "a video is at most 50 MiB"
+    },
+    {
+      "detail": {
+        "code": "not_a_video"
+      },
+      "english": "not a video that can be read, at most 8192 pixels a side"
     },
     {
       "detail": {

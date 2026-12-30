@@ -600,4 +600,21 @@ Images reach the agent as files, referenced by path in the instruction ([ADR-000
   - **Time limit.** The check runs off the engine lock with a 2-second limit; when it doesn't finish in time, only the path's text is checked.
   - Whether Claude Code still asks for a `Read` that Denrei allowed is [Q4](../open-questions.md); if it does, the request reaches devices as an approval.
 - Codex reads attachments with `view_image`, which reads files in its sandbox without asking, and nothing keeps it from the files of another session: Codex has no callback that lets a client refuse a tool call ([06-security](06-security.md#threats-and-mitigations), T19). Codex has a native image input too (`localImage` in the app-server protocol), which Denrei doesn't use: every instruction lists its files, as above.
+- A video comes as its file and as stills cut out of it ([Videos](#videos)).
 - Retention: an attachment used by a session is deleted with the session when it is purged (`closedSessionRetention` after it closes, default 7 days), and 30 days after it was stored at the latest. Uploads not used within an hour, and attachments of a launch that ended without a session, are deleted after an hour. The daemon deletes them hourly, and at start also removes files in the directory that no attachment names.
+
+### Videos
+
+Agents look at images, not at videos. So the daemon cuts stills out of a video that a device uploads, and the instruction lists them after the video's own file ([ADR-0037](../adr/0037-stills-of-videos-from-our-own-program.md)):
+
+```
+[denrei] Attached video, 0:24 long, 720x1280: /Users/u/Library/Application Support/denrei/attachments/p7d2rfk3v5q2xam4.mp4
+Stills of it in order, each with its time (view them before answering):
+- /Users/u/Library/Application Support/denrei/attachments/q2xam4p7d2rfk3v5.jpg
+```
+
+- `denrei-video` (`mac/DenreiVideo/`), a small Swift program next to the daemon's binary in Denrei for Mac, reads the video with AVFoundation. It says how large and how long the video is, and makes about one still a second: at least 4, and at most 24, spread over a longer video. They come four to a sheet, a JPEG with each still's time under it.
+- The daemon runs it when the upload ends, on the file under a name of its own that ends in `.mp4`, with nothing in its environment. It is a process of its own, so what a video does to the decoder doesn't reach the daemon; it ends by itself after 20 seconds. A file it can't read isn't kept.
+- The sheets are attachments of their own: written like agent images, given to the video's session with it, read under the same rules, and deleted with it, also when the video's file is found gone at start. A device can't send them, and gets one only once the agent has looked at it, as with any image an agent reads.
+- A daemon without the program next to it (one built and run by hand) takes no videos, and its `welcome` names no size for them ([05-protocol](05-protocol.md#attachments)).
+- What is heard in a video isn't told to the agent. It has the file, and can work on it with what the Mac has.

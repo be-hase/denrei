@@ -27,6 +27,8 @@ final class HostConnection: Identifiable {
     /// The agents whose conversations the Mac resumes (`launch.start` with `resume`), as
     /// `launch.models` said; none until it was asked, and none on an older Mac.
     var resumeAgents: Set<Agent> = [] { didSet { knows() } }
+    /// The most bytes of a video the Mac takes with an instruction; nil: it takes none.
+    private(set) var videoBytes: Int?
     /// Counts the welcomes: a command meant for one connection's Mac isn't sent on another.
     private(set) var welcomes = 0
     /// The Mac as it was stored last.
@@ -556,6 +558,7 @@ final class HostConnection: Identifiable {
         outdated = nil
         outdatedByMac = false
         hostName = w.host.name
+        videoBytes = w.host.videoBytes
         arrive()
         #if DEBUG
         if device == nil {

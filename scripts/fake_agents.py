@@ -35,7 +35,7 @@ import base64, json, os, sys, time, uuid
 
 LOG, STATE = LOG_, STATE_
 FEED = os.path.join(STATE, "feed")
-ATTACHED = "[denrei] Attached images"
+ATTACHED = "[denrei] Attached "
 AGENT = "codex" if os.path.basename(sys.argv[0]) == "codex" else "claude"
 
 def record(**kw):

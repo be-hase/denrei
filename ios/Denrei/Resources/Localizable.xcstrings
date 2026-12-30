@@ -532,6 +532,16 @@
         }
       }
     },
+    "(1 video)" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "（動画1つ）"
+          }
+        }
+      }
+    },
     "+%lld" : {
       "shouldTranslate" : false
     },
@@ -973,6 +983,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "送信の準備ができていない画像があります。"
+          }
+        }
+      }
+    },
+    "An instruction takes one video. Remove the others to send it." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1つの指示に付けられる動画は1つです。送信するには、ほかの動画を削除してください。"
+          }
+        }
+      }
+    },
+    "An instruction takes up to %lld images and videos. Remove some to send it." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1つの指示に付けられる画像と動画は、合わせて%lld個までです。送信するには、いくつか削除してください。"
           }
         }
       }
@@ -2228,6 +2258,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "画像を開けませんでした"
+          }
+        }
+      }
+    },
+    "Couldn't open the video" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "動画を開けませんでした"
           }
         }
       }
@@ -4532,6 +4572,16 @@
         }
       }
     },
+    "Photos and Videos" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "写真と動画"
+          }
+        }
+      }
+    },
     "Plan" : {
       "comment" : "Claude Code's plan permission mode",
       "extractionState" : "manual",
@@ -4642,6 +4692,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "画像を削除"
+          }
+        }
+      }
+    },
+    "Remove video" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "動画を削除"
           }
         }
       }
@@ -7071,6 +7131,16 @@
         }
       }
     },
+    "Up to %lld images and videos" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "画像と動画は合わせて%lld個まで"
+          }
+        }
+      }
+    },
     "Update Denrei for Mac on %@." : {
       "localizations" : {
         "ja" : {
@@ -7152,6 +7222,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "バージョン"
+          }
+        }
+      }
+    },
+    "Video to send" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "送信する動画"
+          }
+        }
+      }
+    },
+    "Video, %@" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "動画、%@"
           }
         }
       }

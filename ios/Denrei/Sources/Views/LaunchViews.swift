@@ -103,7 +103,7 @@ struct NewSessionView: View {
                     ImageChipsView(draft: form.images, locked: locked)
                     VoiceDraftView(voice: voice)
                     HStack(spacing: 12) {
-                        ImageSourceButtons(draft: form.images)
+                        ImageSourceButtons(draft: form.images, videoBytes: host.videoBytes)
                         // Dictation goes into the prompt, to look at before Launch.
                         MicButton(voice: voice) { form.prompt = form.prompt.appending(dictation: $0) }
                     }

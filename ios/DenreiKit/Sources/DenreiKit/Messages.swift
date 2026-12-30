@@ -719,6 +719,8 @@ public struct Welcome: Decodable, Sendable {
         public var notify: Bool
         /// True when the Mac, as a hub, passes on the notifications of other Macs. Absent: false.
         public var hubNotify: Bool
+        /// The most bytes of a video the Mac takes with an instruction. Absent: it takes none.
+        public var videoBytes: Int?
 
         public init(from decoder: any Decoder) throws {
             let c = try decoder.container(keyedBy: JSONKey.self)
@@ -733,6 +735,7 @@ public struct Welcome: Decodable, Sendable {
             promptCancel = c.get("prompt_cancel", false)
             notify = c.get("notify", false)
             hubNotify = c.get("hub_notify", false)
+            videoBytes = c.opt("video_bytes")
         }
     }
 
