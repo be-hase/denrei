@@ -11,9 +11,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.lang.ref.WeakReference
 import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -32,9 +37,26 @@ import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * An image or a video ready to upload: JPEG, PNG or MP4, upright, within the size limits, with no
- * metadata. [seconds]: how long a video is.
+ * metadata. [seconds]: how long a video is. A video's [data] is its file, mapped: several, waiting
+ * in as many sessions, wouldn't fit in the app's memory.
  */
-class PreparedImage(val data: ByteArray, val mime: String, val seconds: Int? = null)
+class PreparedImage(val data: ByteBuffer, val mime: String, val seconds: Int? = null) {
+    constructor(data: ByteArray, mime: String) : this(ByteBuffer.wrap(data), mime)
+
+    val size get() = data.remaining()
+
+    /** All of it in memory: for an image. */
+    fun bytes() = ByteArray(size).also { data.duplicate().get(it) }
+}
+
+/** The file as it is now, not read into memory. It stays readable when the file is deleted. */
+fun File.mapped(): ByteBuffer = FileInputStream(this).use { it.channel.map(FileChannel.MapMode.READ_ONLY, 0, length()) }
+
+/** Writes all of [data], which may be a mapped file. */
+fun File.write(data: ByteBuffer) = FileOutputStream(this).use { out ->
+    val left = data.duplicate()
+    while (left.hasRemaining()) out.channel.write(left)
+}
 
 object ImagePreparation {
     enum class Format(val text: String) {
@@ -68,10 +90,10 @@ object ImagePreparation {
             else -> {
                 val jpeg = PreparedImage(encoded(if (transparent) onWhite(image) else image, Bitmap.CompressFormat.JPEG), "image/jpeg")
                 // A screenshot or a drawing may be smaller as PNG.
-                if (format == Format.AUTOMATIC && lossless) png(image).takeIf { it.data.size < jpeg.data.size } ?: jpeg else jpeg
+                if (format == Format.AUTOMATIC && lossless) png(image).takeIf { it.size < jpeg.size } ?: jpeg else jpeg
             }
         }
-        if (prepared.data.size > Transfer.MAX_BYTES) throw Said(say("Too large to send, even made smaller (at most 10 MB)."))
+        if (prepared.size > Transfer.MAX_BYTES) throw Said(say("Too large to send, even made smaller (at most 10 MB)."))
         return prepared
     }
 
@@ -233,7 +255,7 @@ class ImageDraft {
                             null
                         } ?: throw Said(say("This image can't be read."))
                         val image = ImagePreparation.prepare(data, settings.longEdge, settings.format)
-                        image to ImagePreparation.small(image.data, PREVIEW)
+                        image to ImagePreparation.small(image.bytes(), PREVIEW)
                     }
                 }
                 chip.prepared = image
@@ -299,16 +321,17 @@ class ImageDraft {
         chip.state = ImageChip.State.Uploaded
         list += chip
         main.launch {
-            val data = host.cache.data(id, host.id) ?: return@launch
-            // `ftyp`: an MP4.
-            if (data.size > 8 && String(data, 4, 4, Charsets.ISO_8859_1) == "ftyp") {
-                val look = host.cache.file(id, host.id)?.let { VideoPreparation.look(it) } ?: return@launch
+            val file = host.cache.file(id, host.id) ?: return@launch
+            val video = withContext(Dispatchers.IO) { runCatching { file.mapped() }.getOrNull()?.takeIf(::isVideo) }
+            if (video != null) {
+                val look = VideoPreparation.look(file) ?: return@launch
                 chip.video = true
                 chip.preview = look.still
-                chip.prepared = PreparedImage(data, Attachment.VIDEO, look.seconds)
+                chip.prepared = PreparedImage(video, Attachment.VIDEO, look.seconds)
                 if (chip.kept == null && chip.state is ImageChip.State.Failed) chip.state = ImageChip.State.Ready
                 return@launch
             }
+            val data = host.cache.data(id, host.id) ?: return@launch
             chip.preview = withContext(Dispatchers.Default) { ImagePreparation.small(data, PREVIEW) } ?: return@launch
             // The cache holds what was uploaded: a PNG or a JPEG.
             chip.prepared = PreparedImage(data, if (data[0] == 0x89.toByte()) "image/png" else "image/jpeg")
@@ -316,6 +339,9 @@ class ImageDraft {
             if (chip.kept == null && chip.state is ImageChip.State.Failed) chip.state = ImageChip.State.Ready
         }
     }
+
+    /** `ftyp`: an MP4. */
+    private fun isVideo(data: ByteBuffer) = data.remaining() > 8 && data.getInt(4) == 0x66747970
 
     /** Its images, or those of [ids], for another draft: they stay as they are, uploads included. */
     fun handOver(ids: Set<String>? = null): List<ImageChip> =
@@ -397,11 +423,11 @@ class ImageDraft {
                 continue
             }
             val image = chip.prepared ?: throw Said(say("An image isn't ready to send."))
-            chip.state = ImageChip.State.Uploading(0, image.data.size)
+            chip.state = ImageChip.State.Uploading(0, image.size)
             chip.interrupted = false
             uploading += 1
             try {
-                val id = host.upload(image, { chip.begun = it }) { chip.state = ImageChip.State.Uploading(it, image.data.size) }.id
+                val id = host.upload(image, { chip.begun = it }) { chip.state = ImageChip.State.Uploading(it, image.size) }.id
                 chip.attachment = id
                 chip.state = ImageChip.State.Uploaded
                 ids += id
@@ -480,17 +506,26 @@ class ImageCache(private val directory: File, private val limit: Long = 200L * 1
         }
     }
 
-    suspend fun store(data: ByteArray, id: String, host: String, epoch: Int) = withContext(Dispatchers.IO) {
-        synchronized(lock) {
-            val file = place(id, host)
-            if (epoch != (epochs[host] ?: 0) || file == null) return@synchronized
-            runCatching {
-                folder(host).mkdirs()
-                val part = File(folder(host), "$id.part")
-                part.writeBytes(data)
-                part.renameTo(file)
+    suspend fun store(data: ByteBuffer, id: String, host: String, epoch: Int) = store(id, host, epoch) { it.write(data) }
+
+    /**
+     * Keeps what [write] puts in the file it is given. Nothing stays of one that fails, or whose
+     * host is forgotten meanwhile.
+     */
+    suspend fun store(id: String, host: String, epoch: Int, write: suspend (File) -> Unit): Unit = withContext(Dispatchers.IO) {
+        val file = place(id, host) ?: return@withContext
+        val part = File(folder(host), "$id.${UUID.randomUUID()}.part")
+        try {
+            synchronized(lock) { if (epoch == (epochs[host] ?: 0)) folder(host).mkdirs() }
+            write(part)
+            synchronized(lock) {
+                if (epoch == (epochs[host] ?: 0)) part.renameTo(file)
+                trim()
             }
-            trim()
+        } catch (_: IOException) {
+            // No room, or the host is forgotten.
+        } finally {
+            part.delete()
         }
     }
 

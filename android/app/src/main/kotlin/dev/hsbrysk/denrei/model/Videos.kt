@@ -43,6 +43,14 @@ object VideoPreparation {
     private const val BITS_PER_SECOND = 3_000_000
     private const val STILL = 256
 
+    /** Where a video is compressed, and where one is played from before it is sent. */
+    private fun made(context: Context) = File(context.cacheDir, "videos")
+
+    fun viewed(context: Context) = File(context.cacheDir, "viewed")
+
+    /** At the app's start: what is left in them from a time it was ended meanwhile. */
+    fun tidy(context: Context) = listOf(made(context), viewed(context)).forEach { it.deleteRecursively() }
+
     private fun unreadable() = Said(say("This video can't be read."))
 
     private fun tooLarge() = Said(say("Too large to send, even compressed (at most 50 MB)."))
@@ -81,14 +89,15 @@ object VideoPreparation {
         turn(look.still)
         val made = withContext(Dispatchers.IO) {
             // One at a time: anything here is from a time the app was ended meanwhile.
-            val folder = File(context.cacheDir, "videos").apply { deleteRecursively(); mkdirs() }
+            val folder = made(context).apply { deleteRecursively(); mkdirs() }
             File(folder, "${UuidV7.make()}.mp4")
         }
         try {
             compress(context, uri, look, made)
             return withContext(Dispatchers.IO) {
                 if (made.length() > limit) throw tooLarge()
-                PreparedImage(made.readBytes(), Attachment.VIDEO, look.seconds)
+                // The file goes below: what is mapped of it stays as long as it is used.
+                PreparedImage(made.mapped(), Attachment.VIDEO, look.seconds)
             }
         } finally {
             made.delete()

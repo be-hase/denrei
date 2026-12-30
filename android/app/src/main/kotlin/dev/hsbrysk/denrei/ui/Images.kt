@@ -120,6 +120,7 @@ import dev.hsbrysk.denrei.model.readImage
 import dev.hsbrysk.denrei.model.said
 import dev.hsbrysk.denrei.model.words
 import dev.hsbrysk.denrei.tr
+import dev.hsbrysk.denrei.model.write
 import java.io.File
 import java.io.IOException
 import java.text.NumberFormat
@@ -241,7 +242,7 @@ fun ImageChips(draft: ImageDraft, host: HostConnection, locked: Boolean) {
     }
     viewing?.let { first ->
         val shown = draft.chips.filter { it.usable }
-        val files = File(context.cacheDir, "viewed")
+        val files = VideoPreparation.viewed(context)
         DisposableEffect(Unit) { onDispose { files.deleteRecursively() } }
         if (first in shown) ImageViewer(shown.map { viewed(it, host, files) }, shown.indexOf(first)) { viewing = null }
         else LaunchedEffect(Unit) { viewing = null }
@@ -258,7 +259,7 @@ private fun viewed(chip: ImageChip, host: HostConnection, files: File): ViewedIm
                 try {
                     withContext(Dispatchers.IO) {
                         files.mkdirs()
-                        file.writeBytes(data)
+                        file.write(data)
                     }
                 } catch (e: Exception) {
                     // Closed meanwhile, or no room: a part of it, or all, may be written.
@@ -269,7 +270,7 @@ private fun viewed(chip: ImageChip, host: HostConnection, files: File): ViewedIm
         }
     }
     val name = if (chip.video) tr("Video to send") else tr("Image to send")
-    return ViewedImage(chip.id, name, { chip.preview }, if (chip.video) video else null) { chip.prepared?.data ?: host.image(chip.uploadedId.orEmpty()) }
+    return ViewedImage(chip.id, name, { chip.preview }, if (chip.video) video else null) { chip.prepared?.bytes() ?: host.image(chip.uploadedId.orEmpty()) }
 }
 
 @Composable

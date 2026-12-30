@@ -1,5 +1,8 @@
 package dev.hsbrysk.denrei.model
 
+import java.io.File
+import java.io.FileOutputStream
+import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.util.Base64
 import kotlinx.coroutines.Dispatchers
@@ -37,9 +40,11 @@ object Transfer {
     const val MAX_PER_MESSAGE = 6
 
     /** Off the main thread: a video takes a while. */
-    private suspend fun sha256(data: ByteArray): String = withContext(Dispatchers.Default) {
-        MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
+    private suspend fun sha256(data: ByteBuffer): String = withContext(Dispatchers.IO) {
+        MessageDigest.getInstance("SHA-256").apply { update(data.duplicate()) }.hex()
     }
+
+    private fun MessageDigest.hex() = digest().joinToString("") { "%02x".format(it) }
 
     private fun answer(r: CommandResult): JsonObject {
         if (!r.ok) throw TransferRefused(r.code ?: "refused", r.message)
@@ -52,7 +57,7 @@ object Transfer {
      * its id, by which the Mac holds the bytes so far, and [progress] how many it has.
      */
     suspend fun upload(
-        data: ByteArray,
+        data: ByteBuffer,
         mime: String,
         send: suspend (Op) -> CommandResult,
         began: (String) -> Unit = {},
@@ -60,6 +65,7 @@ object Transfer {
         pause: suspend (Int) -> Unit = { delay(250L shl it) },
     ): Attachment {
         val sha = sha256(data)
+        val size = data.remaining()
         var restarts = 0
         // The Mac said it had more than was sent: asked again with attach.begin, a few times in a
         // row at most (a begin that confirms it starts the count again).
@@ -67,19 +73,19 @@ object Transfer {
         var claims = 0
         var confirmed = -1
         upload@ while (true) {
-            val begin = answer(send(Op.attachBegin(mime, data.size, sha)))
+            val begin = answer(send(Op.attachBegin(mime, size, sha)))
             val id = begin.str("attachment_id")
             var received = begin.int("received") ?: -1
-            if (id == null || received !in 0..data.size) throw BadAnswer("attach.begin")
+            if (id == null || received !in 0..size) throw BadAnswer("attach.begin")
             began(id)
             if (claimed != null && received >= claimed && received > confirmed) claims = 0
             confirmed = maxOf(confirmed, received)
             claimed = null
             progress(received)
             var resyncs = 0
-            while (received < data.size) {
-                val end = minOf(received + CHUNK, data.size)
-                val piece = Base64.getEncoder().encodeToString(data.copyOfRange(received, end))
+            while (received < size) {
+                val end = minOf(received + CHUNK, size)
+                val piece = piece(data, received, end)
                 val r = send(Op.attachChunk(id, received, piece))
                 if (!r.ok && r.code == "storage" && restarts < 2) {
                     restarts += 1
@@ -93,7 +99,7 @@ object Transfer {
                     at
                 } else {
                     val at = answer(r).int("received")
-                    if (at == null || at <= received || at > data.size) throw BadAnswer("attach.chunk")
+                    if (at == null || at <= received || at > size) throw BadAnswer("attach.chunk")
                     if (at > end) {
                         if (claims >= 2) throw BadAnswer("attach.chunk")
                         claims += 1
@@ -121,29 +127,60 @@ object Transfer {
         }
     }
 
+    private suspend fun piece(data: ByteBuffer, from: Int, to: Int): String = withContext(Dispatchers.IO) {
+        val bytes = ByteArray(to - from)
+        data.duplicate().apply { position(position() + from) }.get(bytes)
+        Base64.getEncoder().encodeToString(bytes)
+    }
+
     /** Downloads attachment [id] whole, and checks it against the SHA-256 the Mac gives. */
-    suspend fun download(id: String, send: suspend (Op) -> CommandResult, progress: (Int, Int) -> Unit = { _, _ -> }): ByteArray {
+    suspend fun download(id: String, send: suspend (Op) -> CommandResult): ByteArray {
         var data = ByteArray(0)
+        download(id, send, { _, _ -> }) { chunk, at, bytes ->
+            if (at == 0) data = ByteArray(bytes)
+            chunk.copyInto(data, at)
+        }
+        return data
+    }
+
+    /** The same into [file], for a video. The file isn't to be used when this throws. */
+    suspend fun download(id: String, file: File, send: suspend (Op) -> CommandResult, progress: (Int, Int) -> Unit) {
+        withContext(Dispatchers.IO) { FileOutputStream(file) }.use { out ->
+            download(id, send, progress) { chunk, _, _ -> out.write(chunk) }
+        }
+    }
+
+    /** [take] gets each piece, where it starts and how many bytes there are in all, off the main thread. */
+    private suspend fun download(
+        id: String,
+        send: suspend (Op) -> CommandResult,
+        progress: (Int, Int) -> Unit,
+        take: (ByteArray, Int, Int) -> Unit,
+    ) {
+        val digest = MessageDigest.getInstance("SHA-256")
         var filled = 0
+        var all = 0
         var sha = ""
         do {
             val got = answer(send(Op.attachGet(id, filled)))
             val bytes = got.int("bytes") ?: 0
             val chunk = got.str("data")?.let { runCatching { Base64.getDecoder().decode(it) }.getOrNull() }
             if (bytes !in 1..MAX_VIDEO_BYTES || chunk == null || chunk.isEmpty() || (got.int("offset") ?: filled) != filled ||
-                filled + chunk.size > bytes || filled > 0 && bytes != data.size
+                filled + chunk.size > bytes || filled > 0 && bytes != all
             ) {
                 throw BadAnswer("attach.get")
             }
             if (filled == 0) {
-                data = ByteArray(bytes)
+                all = bytes
                 sha = got.str("sha256").orEmpty()
             }
-            chunk.copyInto(data, filled)
+            withContext(Dispatchers.IO) {
+                take(chunk, filled, bytes)
+                digest.update(chunk)
+            }
             filled += chunk.size
             progress(filled, bytes)
-        } while (filled < data.size)
-        if (sha256(data) != sha.lowercase()) throw NotIntact()
-        return data
+        } while (filled < all)
+        if (digest.hex() != sha.lowercase()) throw NotIntact()
     }
 }

@@ -26,6 +26,7 @@ import dev.hsbrysk.denrei.model.objects
 import dev.hsbrysk.denrei.model.parseObject
 import dev.hsbrysk.denrei.model.str
 import dev.hsbrysk.denrei.model.strings
+import dev.hsbrysk.denrei.model.VideoPreparation
 import java.io.File
 
 class App : Application() {
@@ -45,6 +46,7 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         Strings.load(this)
+        VideoPreparation.tidy(this)
         val kept = KeptInPreferences(this)
         preferences = Preferences(kept)
         lock = AppLock(preferences)

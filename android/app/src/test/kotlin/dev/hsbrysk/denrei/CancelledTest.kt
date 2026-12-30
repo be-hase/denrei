@@ -36,6 +36,7 @@ import dev.hsbrysk.denrei.ui.Navigation
 import dev.hsbrysk.denrei.ui.Shell
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.nio.ByteBuffer
 import java.util.Locale
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -187,7 +188,7 @@ class CancelledTest {
         val out = System.getenv("DENREI_PICTURES")?.let(::File)
         val sent = listOf(picture(Color.rgb(255, 149, 0)), picture(Color.rgb(255, 45, 85)))
         play("READMEも直して", if (many) listOf("u1", "u2") else emptyList()) { n ->
-            if (n == 1) runBlocking { sent.forEachIndexed { i, data -> host.cache.store(data, "u${i + 1}", host.id, host.cache.epoch(host.id)) } }
+            if (n == 1) runBlocking { sent.forEachIndexed { i, data -> host.cache.store(ByteBuffer.wrap(data), "u${i + 1}", host.id, host.cache.epoch(host.id)) } }
             if (many && n == 7) {
                 repeat(5) { session.images.add(ImageSettings()) { picture(Color.rgb(48, 176, 199)) } }
                 eventually { session.images.sendable }
@@ -204,7 +205,7 @@ class CancelledTest {
             // Those that came back are last, to be uploaded anew.
             val back = session.images.chips.takeLast(2)
             eventually { back.all { it.prepared != null } }
-            assertTrue(back.zip(sent).all { (chip, data) -> chip.prepared!!.data.contentEquals(data) && chip.uploadedId == null })
+            assertTrue(back.zip(sent).all { (chip, data) -> chip.prepared!!.bytes().contentEquals(data) && chip.uploadedId == null })
             val composing = Composing(host, session)
             assertFalse(composing.canSend)
             composing.submit()

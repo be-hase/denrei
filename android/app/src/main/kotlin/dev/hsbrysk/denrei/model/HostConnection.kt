@@ -8,6 +8,7 @@ import androidx.compose.runtime.setValue
 import dev.hsbrysk.denrei.core.SessionCore
 import dev.hsbrysk.denrei.tr
 import java.io.File
+import java.nio.ByteBuffer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -409,15 +410,16 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
     suspend fun image(attachment: String): ByteArray {
         cache.data(attachment, id)?.let { return it }
         val epoch = cache.epoch(id)
-        return Transfer.download(attachment, ::result).also { cache.store(it, attachment, id, epoch) }
+        return Transfer.download(attachment, ::result).also { cache.store(ByteBuffer.wrap(it), attachment, id, epoch) }
     }
 
     /** The video [attachment] as a file to play, from the cache or the Mac. [progress]: how much is here, 0 to 1. */
     suspend fun video(attachment: String, progress: (Float) -> Unit): File {
         cache.file(attachment, id)?.let { return it }
         val epoch = cache.epoch(id)
-        val data = Transfer.download(attachment, ::result) { here, all -> progress(here.toFloat() / all) }
-        cache.store(data, attachment, id, epoch)
+        cache.store(attachment, id, epoch) { file ->
+            Transfer.download(attachment, file, ::result) { here, all -> progress(here.toFloat() / all) }
+        }
         return cache.file(attachment, id) ?: throw Said(say("This video can't be read."))
     }
 

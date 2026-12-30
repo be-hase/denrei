@@ -1,17 +1,30 @@
 package dev.hsbrysk.denrei
 
 import dev.hsbrysk.denrei.model.Attachment
+import dev.hsbrysk.denrei.model.CommandResult
+import dev.hsbrysk.denrei.model.ImageCache
 import dev.hsbrysk.denrei.model.ImageChip
 import dev.hsbrysk.denrei.model.ImageDraft
 import dev.hsbrysk.denrei.model.PreparedImage
 import dev.hsbrysk.denrei.model.Said
 import dev.hsbrysk.denrei.model.ServerMessage
+import dev.hsbrysk.denrei.model.Transfer
+import dev.hsbrysk.denrei.model.Trouble
 import dev.hsbrysk.denrei.model.VideoPreparation
+import dev.hsbrysk.denrei.model.jsonOf
+import dev.hsbrysk.denrei.model.mapped
 import dev.hsbrysk.denrei.model.parseObject
 import dev.hsbrysk.denrei.model.say
+import java.io.File
+import java.nio.ByteBuffer
+import java.security.MessageDigest
+import java.util.Base64
+import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.buildJsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -28,7 +41,7 @@ class VideosTest {
         useStrings()
     }
 
-    private fun video(seconds: Int = 24) = PreparedImage(byteArrayOf(1), Attachment.VIDEO, seconds)
+    private fun video(seconds: Int = 24) = PreparedImage(ByteBuffer.wrap(byteArrayOf(1)), Attachment.VIDEO, seconds)
 
     @Test
     fun `a video is sent within 1280 by 720, in its own shape`() {
@@ -78,6 +91,56 @@ class VideosTest {
         assertTrue(stopped.isCompleted)
         assertTrue(begun)
         assertTrue(draft.sendable)
+    }
+
+    private val bytes = Random(1).nextBytes(300_000)
+
+    private fun sha(of: ByteArray) = MessageDigest.getInstance("SHA-256").digest(of).joinToString("") { "%02x".format(it) }
+
+    @Test
+    fun `a video is uploaded from its file, also once that is deleted`() {
+        val file = File.createTempFile("denrei", ".mp4").apply { writeBytes(bytes) }
+        val video = file.mapped()
+        file.delete()
+        var got = ByteArray(0)
+        var said = ""
+        runBlocking {
+            Transfer.upload(video, Attachment.VIDEO, { op ->
+                val sent = buildJsonObject(op.fields)
+                val data = when (op.name) {
+                    "attach.begin" -> jsonOf("attachment_id" to "a", "received" to 0).also { said = sent["sha256"].toString().trim('"') }
+                    "attach.chunk" -> {
+                        got += Base64.getDecoder().decode(sent["data"].toString().trim('"'))
+                        jsonOf("received" to got.size)
+                    }
+                    else -> parseObject("""{"attachment":{"id":"a","mime":"video/mp4","bytes":${got.size},"width":2,"height":2,"seconds":1}}""")
+                }
+                CommandResult(null, "", true, data = data)
+            })
+        }
+        assertTrue(got.contentEquals(bytes))
+        assertEquals(sha(bytes), said)
+    }
+
+    @Test
+    fun `a video of the Mac's is kept whole or not at all`() {
+        val folder = File.createTempFile("denrei", "").apply { delete() }
+        val cache = ImageCache(folder)
+        fun load(sum: String) = runBlocking {
+            cache.store("a", "mac", cache.epoch("mac")) { file ->
+                Transfer.download("a", file, { op ->
+                    val at = buildJsonObject(op.fields)["offset"]?.toString()?.toInt() ?: 0
+                    val piece = Base64.getEncoder().encodeToString(bytes.copyOfRange(at, minOf(at + 131_072, bytes.size)))
+                    CommandResult(null, "", true, data = jsonOf("bytes" to bytes.size, "offset" to at, "data" to piece, "sha256" to sum))
+                }) { _, _ -> }
+            }
+        }
+        assertTrue(runCatching { load("0") }.exceptionOrNull() is Trouble)
+        assertTrue(folder.walk().none { it.isFile })
+        load(sha(bytes))
+        assertTrue(runBlocking { cache.data("a", "mac") }.contentEquals(bytes))
+        assertEquals(1, folder.walk().count { it.isFile })
+        folder.deleteRecursively()
     }
 
     @Test
