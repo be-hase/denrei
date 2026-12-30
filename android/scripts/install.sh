@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Builds the debug app from this checkout and installs it on an Android phone over Wi-Fi
+# (android/README.md#on-a-phone-over-wi-fi).
+#
+#   android/scripts/install.sh
+#
+# The phone is on the same network as this Mac, with wireless debugging on, and paired with adb once.
+# Emulators and phones on a cable are left alone. With more than one phone, ANDROID_SERIAL names the
+# one to use, as `adb devices` does.
+#
+# The app is updated in place and keeps its data. If Android refuses the update, the script fails:
+# it never removes an app.
+#
+# adb gets a server on a port of its own, 5099 or ANDROID_ADB_SERVER_PORT: one that something else
+# started may not be allowed on the local network, and then finds no phone.
+set -euo pipefail
+
+android=$(cd "$(dirname "$0")/.." && pwd)
+root=$(cd "$android/.." && pwd)
+export ANDROID_ADB_SERVER_PORT=${ANDROID_ADB_SERVER_PORT:-5099}
+
+fail() { echo "error: $*" >&2; exit 1; }
+
+[[ $# -eq 0 ]] || fail "usage: $0"
+sdk=${ANDROID_HOME:-$(sed -n 's/^sdk\.dir=//p' "$android/local.properties" 2>/dev/null || true)}
+sdk=${sdk:-$HOME/Library/Android/sdk}
+adb=$sdk/platform-tools/adb
+[[ -x "$adb" ]] || fail "no adb in $sdk: set ANDROID_HOME"
+export ANDROID_HOME=$sdk
+
+# The phones that are ready, one serial a line.
+phones() {
+  "$adb" devices | awk -F'\t' -v only="${ANDROID_SERIAL:-}" \
+    '$2 == "device" && (only == "" ? $1 ~ /\._adb-tls-connect\._tcp$/ : $1 == only) { print $1 }'
+}
+
+# Looked for before the build, which takes longer. adb connects to a paired phone by itself, a few
+# seconds after its server starts.
+"$adb" start-server
+phone=
+for _ in $(seq 20); do
+  phone=$(phones)
+  [[ -z "$phone" ]] || break
+  sleep 1
+done
+[[ -n "$phone" ]] || fail "no phone found. Turn on its wireless debugging, on the same Wi-Fi as this Mac.
+A phone that isn't paired yet: android/README.md says how"
+one() {
+  [[ "$1" != *$'\n'* ]] || fail "more than one phone: name one in ANDROID_SERIAL
+$1"
+}
+one "$phone"
+model=$("$adb" -s "$phone" shell getprop ro.product.model </dev/null | tr -d '\r')
+
+commit=$(git -C "$root" rev-parse --short HEAD)
+[[ -z "$(git -C "$root" status --porcelain)" ]] || commit="$commit with changes"
+echo "== building $commit for $model"
+(cd "$android" && ./gradlew :app:assembleDebug </dev/null)
+
+# Another phone may have been found since.
+one "$(phones)"
+echo "== installing on $model"
+"$adb" -s "$phone" install -r "$android/app/build/outputs/apk/debug/app-debug.apk" </dev/null
+echo "Installed the debug app ($commit) on $model"

@@ -41,6 +41,20 @@ denrei.firebase.production=google-services-release.json
 
 Without both, the build has no notifications.
 
+### On a phone over Wi-Fi
+
+```sh
+android/scripts/install.sh      # from the repository root
+```
+
+It builds the debug app from this checkout and updates it on the phone, with nothing to do there. The Mac is awake and on the same Wi-Fi as the phone, whose **Wireless debugging** (in **Developer options**) is on. The app keeps its data. When Android refuses the update, the script fails and removes nothing.
+
+Pair the phone with adb once: tap **Pair device with pairing code** in **Wireless debugging**, and give the SDK's adb the address and the code it shows.
+
+```sh
+ANDROID_ADB_SERVER_PORT=5099 <sdk>/platform-tools/adb pair <address>:<port>
+```
+
 ## In an emulator
 
 `scripts/android-emulator.py` runs a daemon with fake agents, and pairs the debug app with it. Its header says how.

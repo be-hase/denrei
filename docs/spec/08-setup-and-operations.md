@@ -439,6 +439,8 @@ cd android
 cd ..
 ```
 
+Over Wi-Fi, `android/scripts/install.sh` does the same for a phone that is paired with adb and has wireless debugging on ([On a phone over Wi-Fi](../../android/README.md#on-a-phone-over-wi-fi)).
+
 ### Running the iOS app in the simulator
 
 Without a device, the app runs in the simulator. There is no Secure Enclave there, so it uses a software key in the Keychain. The simulator shares the Mac's network, so it finds a daemon on the same Mac over the local path. A Debug build takes a pairing link from the launch environment, because the simulator can't scan a QR code:
