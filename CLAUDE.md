@@ -85,7 +85,7 @@ scripts/build-rtc-xcframework.sh
   - **TestFlight** is for when this Mac can't reach the iPhone, and for the last try before the App Store. Never upload unasked: when the iPhone can't be reached, ask what to do.
   - **The build number** goes up with each upload. A build of an experimental branch has one with a period, such as 1.1, so that it never takes the number of `main`'s next build.
 - **Swapping or restarting Denrei for Mac** ends the sessions it runs, so that needs an OK each time.
-- **Builds for the maintainer's iPhone and Mac are Release builds** of the newest code, on the production gateway. Only a change to the gateway is tried with Debug builds, on both at once, and both go back afterwards.
+- **Builds for the maintainer's iPhone and Mac are Release builds** of the newest code, on the production gateway. A change to the gateway, to how connections are set up or notifications are sent, or to the encryption is tried on the sandbox gateway first: with Debug builds, on both at once, and both go back afterwards.
 - **Both apps.** What changes on the iPhone's screens changes on Android's too. They share colors, words and what can be done; Android keeps Material's layout and controls.
 - **Color marks, it doesn't write.** Yellow marks what waits for the user and warnings, blue what is under way, red what failed, grey what is over. Of the texts that say a state, only a failure's is colored, in red.
 - **Say what a feature doesn't cover** before it is released, and check what goes away before something is removed.
