@@ -260,6 +260,7 @@ private struct ChipView: View {
             if !locked {
                 Button(action: remove) {
                     Image(systemName: "xmark.circle.fill")
+                        .font(.title3)
                         .symbolRenderingMode(.palette)
                         .foregroundStyle(.white, .black.opacity(0.6))
                         // Larger to touch than to see, but only at the corner: the rest opens the image.

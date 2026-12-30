@@ -309,9 +309,9 @@ private fun Chip(chip: ImageChip, locked: Boolean, view: () -> Unit, remove: () 
         }
         if (!locked) {
             IconButton(
-                remove, Modifier.align(Alignment.TopEnd).size(28.dp).padding(3.dp),
+                remove, Modifier.align(Alignment.TopEnd).size(32.dp).padding(3.dp),
                 colors = IconButtonDefaults.iconButtonColors(Color.Black.copy(alpha = 0.6f), Color.White),
-            ) { Icon(Icons.Default.Close, if (chip.video) tr("Remove video") else tr("Remove image"), Modifier.size(14.dp)) }
+            ) { Icon(Icons.Default.Close, if (chip.video) tr("Remove video") else tr("Remove image"), Modifier.size(17.dp)) }
         }
     }
 }
