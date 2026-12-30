@@ -65,6 +65,16 @@ class LaunchForm internal constructor(private val host: HostConnection, private 
     var picked by mutableStateOf<PastConversation?>(null)
         private set
 
+    /** The conversations to pick from are shown, and what they are searched for. */
+    var picking by mutableStateOf(false)
+        private set
+    var searched by mutableStateOf("")
+
+    fun showConversations(shown: Boolean) {
+        picking = shown
+        searched = ""
+    }
+
     /** Those of the directory picked. */
     var past by mutableStateOf(PastList())
         private set

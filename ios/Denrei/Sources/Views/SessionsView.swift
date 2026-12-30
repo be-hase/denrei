@@ -200,6 +200,7 @@ struct SessionsView: View {
             ending = nil
             endingLaunch = nil
             disconnecting = nil
+            renaming?.keep(name: newLabel)
             renaming = nil
         }
         .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
@@ -301,7 +302,7 @@ struct SessionsView: View {
     }
 
     private func rename(_ s: SessionModel) {
-        newLabel = s.title
+        newLabel = s.nameToEdit()
         renaming = s
     }
 

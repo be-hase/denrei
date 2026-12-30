@@ -63,6 +63,8 @@ fun Navigation(locked: Boolean, lockScreen: @Composable () -> Unit) {
     val nav = rememberNavController()
     val screens = remember(nav) { Screens(nav) }
     var pairing by rememberSaveable { mutableStateOf(false) }
+    // Outlives the lock, which takes the sheet away.
+    val written = remember(pairing) { PairingWritten() }
     var openedSingle by rememberSaveable { mutableStateOf(false) }
     // The controller keeps where the user was.
     val screensState = rememberSaveableStateHolder()
@@ -82,7 +84,7 @@ fun Navigation(locked: Boolean, lockScreen: @Composable () -> Unit) {
             model.hosts.singleOrNull()?.let { if (model.openHost == null && !pairing) screens.host(it.id) }
         }
     }
-    if (pairing) PairSheet { pairing = false }
+    if (pairing) PairSheet(written) { pairing = false }
     model.shared?.let { ShareSheet(it) { model.shared = null } }
 }
 

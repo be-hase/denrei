@@ -120,6 +120,7 @@ struct ConversationPicker: View {
     let load: (_ more: Bool, _ shows: @escaping (PastConversation) -> Bool) -> Void
     @State private var query = ""
     @Environment(\.dismiss) private var dismiss
+    @Environment(AppLock.self) private var lock
 
     var body: some View {
         let searching = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -165,6 +166,14 @@ struct ConversationPicker: View {
         .textInputAutocapitalization(.never)
         .navigationTitle("Conversation")
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            if let searched = form.searchedConversations { query = searched }
+            form.searchedConversations = nil
+        }
+        .onChange(of: lock.locked) { _, locked in
+            // The form is closed, and stays for its next opening.
+            if locked { form.searchedConversations = query }
+        }
     }
 
     private func load(more: Bool) {

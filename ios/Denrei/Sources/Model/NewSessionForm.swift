@@ -84,6 +84,9 @@ final class NewSessionForm: Identifiable {
 
     fileprivate init(host: HostConnection) { self.host = host }
 
+    /// What its conversations were searched for when the lock closed it, until they are shown again.
+    @ObservationIgnored var searchedConversations: String?
+
     /// Something is written in it.
     var hasWritten: Bool { !images.isEmpty || !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     /// Launch can be tapped.

@@ -12,8 +12,12 @@ final class AppLock {
     /// carried on after it.
     private(set) var departures = 0
 
-    init() {
+    /// Asks the device's owner, with the reason shown.
+    @ObservationIgnored private let asks: (String) async -> Bool
+
+    init(asks: @escaping (String) async -> Bool = AppLock.authenticate) {
         locked = Settings.shared.appLock
+        self.asks = asks
     }
 
     /// Whether the app is asking for Face ID: its prompt makes the app inactive.
@@ -33,7 +37,7 @@ final class AppLock {
     }
 
     func unlock() async {
-        if await Self.authenticate(reason: String(localized: "Unlock Denrei")) {
+        if await asks(String(localized: "Unlock Denrei")) {
             locked = false
         }
     }
@@ -82,11 +86,14 @@ struct LockedView: View {
 }
 
 /// Hides the app in the app switcher, which shows it as it was left: with the app lock on, a cover
-/// over each window, sheets included, whenever that window isn't in front.
+/// over each window, sheets included, whenever that window isn't in front. Locked, the lock screen is
+/// there in its place: over whatever is open, which can't be counted on to close.
 @MainActor
 final class SwitcherCover {
     private let lock: AppLock
     private var covers: [ObjectIdentifier: UIWindow] = [:]
+    /// The lock screens, with the window that had the keyboard before.
+    private var locks: [ObjectIdentifier: (window: UIWindow, before: UIWindow?)] = [:]
 
     init(lock: AppLock) {
         self.lock = lock
@@ -110,26 +117,64 @@ final class SwitcherCover {
             MainActor.assumeIsolated {
                 guard let scene = object as? UIScene else { return }
                 self?.covers[ObjectIdentifier(scene)] = nil
+                self?.locks[ObjectIdentifier(scene)] = nil
+            }
+        }
+    }
+
+    private func window(_ scene: UIWindowScene, _ view: some View) -> UIWindow {
+        let window = UIWindow(windowScene: scene)
+        // Over alerts and the keyboard too.
+        window.windowLevel = .alert + 1
+        window.rootViewController = UIHostingController(rootView: view)
+        return window
+    }
+
+    /// The lock screen over `scene` while the app is locked, and gone once it isn't.
+    func showLock(over scene: UIWindowScene) {
+        let id = ObjectIdentifier(scene)
+        guard lock.locked, locks[id] == nil else { return }
+        let window = window(scene, LockedView(lock: lock).frame(maxWidth: .infinity, maxHeight: .infinity).background(.background))
+        window.accessibilityViewIsModal = true
+        locks[id] = (window, scene.keyWindow)
+        // The key window: nothing is typed into what is behind.
+        window.makeKeyAndVisible()
+        unlocks(scene)
+    }
+
+    private func unlocks(_ scene: UIWindowScene) {
+        withObservationTracking { _ = lock.locked } onChange: { [weak self, weak scene] in
+            Task { @MainActor in
+                guard let self, let scene else { return }
+                if self.lock.locked { return self.unlocks(scene) }
+                guard let (window, before) = self.locks.removeValue(forKey: ObjectIdentifier(scene)) else { return }
+                // Unlocked in another window: this one isn't in front, and stays hidden until it is.
+                // Also while that other one still asks for Face ID.
+                if scene.activationState != .foregroundActive { self.cover(scene) }
+                window.isHidden = true
+                before?.makeKey()
             }
         }
     }
 
     private func left(_ scene: UIWindowScene, background: Bool) {
-        guard Self.hides(background: background, lock: Settings.shared.appLock, authenticating: AppLock.authenticating),
-              covers[ObjectIdentifier(scene)] == nil else { return }
-        let window = UIWindow(windowScene: scene)
-        // Over alerts and the keyboard too.
-        window.windowLevel = .alert + 1
-        window.rootViewController = UIHostingController(rootView: CoverView())
+        guard Self.hides(background: background, lock: Settings.shared.appLock, authenticating: AppLock.authenticating) else { return }
+        cover(scene)
+    }
+
+    private func cover(_ scene: UIWindowScene) {
+        guard covers[ObjectIdentifier(scene)] == nil, locks[ObjectIdentifier(scene)] == nil else { return }
+        let window = window(scene, CoverView())
         // Shown without becoming the key window: the keyboard stays with what had it.
         window.isHidden = false
         covers[ObjectIdentifier(scene)] = window
     }
 
     private func uncover(_ scene: UIWindowScene) {
-        guard let window = covers.removeValue(forKey: ObjectIdentifier(scene)) else { return }
         // Locked first, when it is time, and drawn so: nothing shows in between.
         lock.willEnterForeground()
+        showLock(over: scene)
+        guard let window = covers.removeValue(forKey: ObjectIdentifier(scene)) else { return }
         Task { window.isHidden = true }
     }
 
@@ -139,7 +184,7 @@ final class SwitcherCover {
     }
 }
 
-private struct CoverView: View {
+struct CoverView: View {
     var body: some View {
         Image(systemName: "lock.fill")
             .font(.largeTitle)

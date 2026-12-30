@@ -100,7 +100,6 @@ fun NewSessionSheet(host: HostConnection, launched: (String) -> Unit, open: (Str
     val preferences = LocalShell.current.preferences
     val form = remember { host.newSession(preferences) }
     val scope = rememberCoroutineScope()
-    var picking by remember { mutableStateOf(false) }
     var settings by remember { mutableStateOf(false) }
     val launching = host.launching
 
@@ -211,7 +210,7 @@ fun NewSessionSheet(host: HostConnection, launched: (String) -> Unit, open: (Str
                 Group {
                     val picked = form.picked
                     if (form.showsHistory) {
-                        ValueRow(tr("Conversation"), picked?.let(::nameOf) ?: tr("New Conversation"), !form.locked) { picking = true }
+                        ValueRow(tr("Conversation"), picked?.let(::nameOf) ?: tr("New Conversation"), !form.locked) { form.showConversations(true) }
                     }
                     if (form.selected?.git == true && picked == null) {
                         SwitchRow(tr("Worktree"), form.worktree, !form.locked, form::chooseWorktree)
@@ -258,9 +257,9 @@ fun NewSessionSheet(host: HostConnection, launched: (String) -> Unit, open: (Str
             Column(Modifier.padding(padding).verticalScroll(rememberScrollState())) { SettingsFields(form.draft) { form.draft = it } }
         }
     }
-    if (picking) {
+    if (form.picking) {
         ConversationPicker(
-            form.past, form.picked,
+            form.past, form.picked, form.searched, { form.searched = it },
             open = { c ->
                 // It is in the list of sessions already: there, in place of this form.
                 host.sessions["${form.agent}:${c.id}"]?.takeIf { it.section != Section.ENDED }?.let { session ->
@@ -272,7 +271,7 @@ fun NewSessionSheet(host: HostConnection, launched: (String) -> Unit, open: (Str
                 }
             },
             { more, shows -> scope.launch { form.loadHistory(more, shows) } }, form::pick,
-        ) { picking = false }
+        ) { form.showConversations(false) }
     }
     form.asking?.let { mac -> TakeOverQuestion(mac, form::notTaken, form::launch) }
     (launching.settled?.refusal ?: form.error)?.let { Told(tr("Couldn't launch"), it, form::acknowledge) }
@@ -315,18 +314,19 @@ fun nameOf(conversation: PastConversation) = conversation.title ?: tr("Untitled 
 private fun ConversationPicker(
     past: PastList,
     picked: PastConversation?,
+    query: String,
+    search: (String) -> Unit,
     open: (PastConversation) -> (() -> Unit)?,
     load: (Boolean, (PastConversation) -> Boolean) -> Unit,
     pick: (PastConversation?) -> Unit,
     onDismiss: () -> Unit,
 ) = FullSheet(tr("Conversation"), onDismiss) { padding ->
-    var query by remember { mutableStateOf("") }
     val words = query.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
     val matches = { c: PastConversation -> words.all { nameOf(c).contains(it, ignoreCase = true) } }
     LazyColumn(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
         item("search") {
             OutlinedTextField(
-                query, { query = it }, Modifier.fillMaxWidth().padding(16.dp), placeholder = { Text(tr("Search conversations")) },
+                query, search, Modifier.fillMaxWidth().padding(16.dp), placeholder = { Text(tr("Search conversations")) },
                 leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true,
             )
             if (words.isEmpty()) {

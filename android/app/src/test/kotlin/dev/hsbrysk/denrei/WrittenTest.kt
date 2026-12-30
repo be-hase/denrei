@@ -14,7 +14,10 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.fragment.app.FragmentActivity
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import com.github.takahirom.roborazzi.RoborazziOptions
@@ -64,6 +67,8 @@ class WrittenTest {
     val compose = createEmptyComposeRule()
 
     private lateinit var model: AppModel
+    private lateinit var preferences: Preferences
+    private lateinit var lock: AppLock
     private lateinit var controller: ActivityController<FragmentActivity>
     private val host get() = model.hosts.first()
     private val session get() = host.sessions.getValue("claude:a")
@@ -74,7 +79,8 @@ class WrittenTest {
         SystemClock.setCurrentTimeMillis(1765700300000)
         val kept = KeptInMemory()
         val safe = SafeInMemory().also { it.files["hosts"] = """{"hosts":[{"id":"h1","name":"Desk"}]}""".toByteArray() }
-        val preferences = Preferences(kept)
+        preferences = Preferences(kept)
+        lock = AppLock(preferences)
         val images = ImageCache(File(System.getProperty("java.io.tmpdir"), "denrei-written"))
         model = AppModel(
             answers, HostStore(safe), kept, images, preferences, Attention(kept), "Test",
@@ -85,7 +91,7 @@ class WrittenTest {
         activity.setContent {
             DenreiTheme {
                 Surface(Modifier.fillMaxSize()) {
-                    CompositionLocalProvider(LocalShell provides Shell(activity, model, AppLock(preferences))) { Navigation(false) {} }
+                    CompositionLocalProvider(LocalShell provides Shell(activity, model, lock)) { Navigation(lock.locked) {} }
                 }
             }
         }
@@ -146,6 +152,37 @@ class WrittenTest {
         compose.waitForIdle()
         compose.onNode(hasContentDescription("送信")).performClick()
         compose.waitForIdle()
+    }
+
+    /** Locks, then unlocks as the owner would. */
+    private fun locks() {
+        preferences.appLock = true
+        preferences.lockAfter = 0
+        lock.left()
+        lock.returned()
+        assertTrue(lock.locked)
+        compose.waitForIdle()
+        AppLock::class.java.getDeclaredMethod("setLocked", Boolean::class.java).apply { isAccessible = true }.invoke(lock, false)
+        compose.waitForIdle()
+    }
+
+    private fun field(text: String) = compose.onNode(hasSetTextAction() and hasText(text))
+
+    @Test
+    fun thePairingLinkOutlivesTheLockAndNotTheSheet() {
+        // The one Mac's sessions are open.
+        compose.onNodeWithContentDescription("戻る").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Macとペアリング").performClick()
+        compose.waitForIdle()
+        field("denrei://pair?…").performTextInput("denrei://pair?half")
+        locks()
+        field("denrei://pair?half").assertExists()
+        compose.onNodeWithContentDescription("閉じる").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Macとペアリング").performClick()
+        compose.waitForIdle()
+        field("denrei://pair?half").assertDoesNotExist()
     }
 
     @Test

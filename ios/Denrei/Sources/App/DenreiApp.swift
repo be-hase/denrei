@@ -31,14 +31,11 @@ struct DenreiApp: App {
                     HostsView()
                     #endif
                 }
-                // Covered by the lock screen: VoiceOver doesn't reach it either.
+                // Behind the lock screen, a window of its own: VoiceOver doesn't reach it either.
                 .accessibilityHidden(lock.locked)
                 .allowsHitTesting(!lock.locked)
-                if lock.locked {
-                    LockedView(lock: lock)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(.background)
-                }
+                // Until that window is there, as the app starts.
+                if lock.locked { CoverView() }
             }
             // The system's question about notifications, once the user sees the app.
             .task(id: asksAboutNotifications) {

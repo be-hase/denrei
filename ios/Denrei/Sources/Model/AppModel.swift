@@ -10,6 +10,8 @@ final class AppModel: DeviceEvents {
     private(set) var hosts: [HostConnection] = []
     /// A pairing link opened from outside the app (a URL or a pasted link).
     var pendingLink: String?
+    /// What was written in the pairing sheet when the lock closed it, for its next opening.
+    @ObservationIgnored var pairingWritten: (link: String, name: String)?
     /// A host to show, such as one just paired.
     var openHost: String?
     /// A session to show, from the attention widget or a notification: its host's sessions open it once it is

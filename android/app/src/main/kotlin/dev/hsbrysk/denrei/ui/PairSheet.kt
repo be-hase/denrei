@@ -42,15 +42,21 @@ import dev.hsbrysk.denrei.model.Pairing
 import dev.hsbrysk.denrei.tr
 import kotlinx.coroutines.delay
 
+/** What is written in the pairing sheet. In memory only: the link pairs a device. */
+class PairingWritten {
+    var link by mutableStateOf("")
+    var name by mutableStateOf<String?>(null)
+}
+
 /**
  * Pairing: scan (or paste) the Mac's link, compare the six words with it, then confirm them on both.
  * A link opened from outside the app is started only once the user says to.
  */
 @Composable
-fun PairSheet(onDismiss: () -> Unit) {
+fun PairSheet(written: PairingWritten, onDismiss: () -> Unit) {
     val shell = LocalShell.current
     val model = shell.model
-    var name by remember { mutableStateOf(shell.preferences.deviceName.ifEmpty { tr("My iPhone") }) }
+    val name = written.name ?: shell.preferences.deviceName.ifEmpty { tr("My iPhone") }
     /** Opened from outside, until the user goes on with it or not. */
     var asked by remember { mutableStateOf<String?>(null) }
     var started by remember { mutableStateOf<Pair<String, Pairing>?>(null) }
@@ -60,6 +66,7 @@ fun PairSheet(onDismiss: () -> Unit) {
     fun start(link: String) {
         shell.preferences.deviceName = name.trim()
         asked = null
+        written.link = ""
         started = link to model.pair(link)
     }
 
@@ -108,10 +115,10 @@ fun PairSheet(onDismiss: () -> Unit) {
                 link != null -> {
                     Group { Text(tr("A pairing link was opened. Pair this device with the Mac that shows it?"), Modifier.padding(16.dp)) }
                     Footnote(tr("Continue only if you have just started pairing on your own Mac. Nothing is sent before you do."))
-                    DeviceName(name) { name = it }
+                    DeviceName(name) { written.name = it }
                     BigButton(tr("Continue")) { start(link) }
                 }
-                pairing == null -> Scan(name, { name = it }, ::start)
+                pairing == null -> Scan(written, name, ::start)
                 else -> Progress(pairing, ::close) { started = null }
             }
         }
@@ -128,9 +135,9 @@ private fun DeviceName(name: String, onChange: (String) -> Unit) {
 }
 
 @Composable
-private fun Scan(name: String, onName: (String) -> Unit, start: (String) -> Unit) {
-    var link by remember { mutableStateOf("") }
-    DeviceName(name, onName)
+private fun Scan(written: PairingWritten, name: String, start: (String) -> Unit) {
+    val link = written.link
+    DeviceName(name) { written.name = it }
     val camera = hasCamera()
     if (camera) {
         SectionTitle(tr("Scan the QR code from your Mac"))
@@ -139,7 +146,7 @@ private fun Scan(name: String, onName: (String) -> Unit, start: (String) -> Unit
     }
     SectionTitle(tr("Or paste the link"))
     OutlinedTextField(
-        link, { link = it }, Modifier.fillMaxWidth().padding(horizontal = 16.dp), placeholder = { Text("denrei://pair?…") },
+        link, { written.link = it }, Modifier.fillMaxWidth().padding(horizontal = 16.dp), placeholder = { Text("denrei://pair?…") },
         textStyle = MaterialTheme.typography.bodySmall.mono, maxLines = 5,
         keyboardOptions = KeyboardOptions(KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Uri),
     )

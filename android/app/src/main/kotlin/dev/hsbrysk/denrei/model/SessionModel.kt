@@ -80,6 +80,21 @@ class SessionModel(summary: SessionSummary, val host: HostConnection) {
     var section by mutableStateOf(Section.IDLE)
         private set
 
+    /** The name being written for it when the lock took Rename away. */
+    private var nameWritten: String? = null
+
+    /** Rename opens with this: its title, or what the lock took away. */
+    fun nameToEdit(): String = (nameWritten ?: title).also { nameWritten = null }
+
+    fun keepName(name: String) {
+        nameWritten = name
+    }
+
+    /** Named otherwise: with `/rename` and what follows it. */
+    fun forgetName() {
+        nameWritten = null
+    }
+
     /**
      * What a launched session runs with, chosen or not; nothing while its conversation is open at the
      * Mac, which has settings of its own.

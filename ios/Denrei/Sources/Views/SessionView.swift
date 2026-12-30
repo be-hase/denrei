@@ -229,7 +229,7 @@ struct SessionView: View {
                 }
             }
             ToolbarItem(placement: .secondaryAction) {
-                Button("Rename", systemImage: "pencil") { renaming = session.title }
+                Button("Rename", systemImage: "pencil") { renaming = session.nameToEdit() }
                     .disabled(host.state != .online)
             }
             ToolbarItem(placement: .secondaryAction) {
@@ -300,6 +300,8 @@ struct SessionView: View {
                 openOnMac = false
                 stoppingAtMac = nil
                 ending = nil
+                if let renaming { session.keep(name: renaming) }
+                renaming = nil
                 quiet()
             }
         }
@@ -504,13 +506,14 @@ struct SessionView: View {
             // One at a time: while an answer is on its way, the question waits in the sheet.
             if !args.isEmpty { host.askOrKeep(args, beside: session) }
         case "rename":
-            if args.isEmpty { renaming = session.title } else { rename(args) }
+            if args.isEmpty { renaming = session.nameToEdit() } else { rename(args) }
         default:
             break
         }
     }
 
     private func rename(_ name: String) {
+        session.forgetName()
         run(.sessionRename(session: session.id, label: name.trimmingCharacters(in: .whitespacesAndNewlines)))
     }
 

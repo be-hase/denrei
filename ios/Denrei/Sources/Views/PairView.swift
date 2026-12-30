@@ -65,6 +65,10 @@ struct PairView: View {
         }
         .onAppear {
             if name.isEmpty { name = String(localized: "My iPhone") }
+            if let written = model.pairingWritten {
+                (linkText, name) = written
+                model.pairingWritten = nil
+            }
             if let initialLink { offer(initialLink) }
         }
         .interactiveDismissDisabled(isBusy)
@@ -77,6 +81,13 @@ struct PairView: View {
             task?.cancel()
             // Not closed by the user: asked again when the list opens the sheet again.
             if case .ask(let link) = step, !leaving, model.pendingLink == nil { model.pendingLink = link }
+        }
+        .onChange(of: lock.locked) { _, locked in
+            // The list closes the sheet: what is written waits for the next one.
+            guard locked, !leaving else { return }
+            var link = ""
+            if case .scan = step { link = linkText }
+            model.pairingWritten = (link, name)
         }
         .onChange(of: model.pendingLink) { _, link in
             // Busy with another link: this one waits until that attempt is over. A sheet

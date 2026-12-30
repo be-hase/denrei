@@ -254,7 +254,7 @@ fun SessionsScreen(host: HostConnection, screens: Screens) {
     val dismiss = { asked = null }
     when (val now = asked) {
         null -> {}
-        is Asked.Rename -> AskText(tr("Rename"), tr("Label"), now.session.title, tr("Rename"), dismiss) {
+        is Asked.Rename -> AskName(now.session, dismiss) {
             run(Op.sessionRename(now.session.id, it.trim()))
         }
         is Asked.End -> Confirm(tr("End this session?"), now.session.may.endSays, tr("End"), onDismiss = dismiss) {

@@ -57,6 +57,21 @@ final class SessionModel: Identifiable {
     /// What was asked beside the conversation.
     @ObservationIgnored private(set) lazy var side = SideChat(of: self)
 
+    /// The name being written for it when the lock closed Rename.
+    @ObservationIgnored private var nameWritten: String?
+
+    /// Rename opens with this: its title, or what the lock closed it on.
+    func nameToEdit() -> String {
+        defer { nameWritten = nil }
+        return nameWritten ?? title
+    }
+
+    /// The lock closes Rename.
+    func keep(name: String) { nameWritten = name }
+
+    /// Named otherwise: with `/rename` and what follows it.
+    func forgetName() { nameWritten = nil }
+
     /// The latest turn was stopped, and none has begun since.
     private(set) var turnStopped = false
     /// Instructions not yet delivered, the latest last.

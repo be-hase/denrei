@@ -228,7 +228,10 @@ private class SessionUi(val host: HostConnection, val session: SessionModel, val
         }
     }
 
-    fun rename(name: String) = send(Op.sessionRename(session.id, name.trim()))
+    fun rename(name: String) {
+        session.forgetName()
+        send(Op.sessionRename(session.id, name.trim()))
+    }
 
     /** Has the Mac run command [name]. What is written goes, and comes back if it fails. */
     fun run(name: String, args: String) {
@@ -735,7 +738,7 @@ private fun Questions(ui: SessionUi) {
             },
             tr("Switch to Plan Mode"), false, close, ui::plan,
         )
-        Question.Rename -> AskText(tr("Rename"), tr("Label"), session.title, tr("Rename"), close, ui::rename)
+        Question.Rename -> AskName(session, close, ui::rename)
         is Question.End -> Confirm(tr("End this session?"), session.may.endSays, tr("End"), onDismiss = close) { ui.end(asked.end) }
         is Question.StopAtMac -> Confirm(
             tr("Stop what runs at the Mac?"), tr("This turn was started in a terminal at the Mac."), tr("Stop"), onDismiss = close,

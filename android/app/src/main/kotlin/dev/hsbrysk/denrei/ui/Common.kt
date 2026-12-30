@@ -51,6 +51,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -82,6 +83,7 @@ import androidx.core.view.WindowCompat
 import androidx.fragment.app.FragmentActivity
 import dev.hsbrysk.denrei.AppLock
 import dev.hsbrysk.denrei.model.AppModel
+import dev.hsbrysk.denrei.model.SessionModel
 import dev.hsbrysk.denrei.tr
 import kotlinx.coroutines.delay
 
@@ -134,23 +136,26 @@ fun Told(title: String?, message: String, onDismiss: () -> Unit) = AlertDialog(
     confirmButton = { TextButton(onDismiss) { Text(tr("OK")) } },
 )
 
+/** Asks for a session's name. What is written when the lock takes it away is there the next time. */
 @Composable
-fun AskText(title: String, label: String, initial: String, action: String, onDismiss: () -> Unit, onDone: (String) -> Unit) {
-    var text by remember { mutableStateOf(TextFieldValue(initial, TextRange(0, initial.length))) }
+fun AskName(session: SessionModel, onDismiss: () -> Unit, onDone: (String) -> Unit) {
+    val lock = LocalShell.current.lock
+    var text by remember { session.nameToEdit().let { mutableStateOf(TextFieldValue(it, TextRange(0, it.length))) } }
+    DisposableEffect(session) { onDispose { if (lock.locked) session.keepName(text.text) } }
     val focus = remember { FocusRequester() }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
+        title = { Text(tr("Rename")) },
         text = {
             OutlinedTextField(
-                text, { text = it }, Modifier.fillMaxWidth().focusRequester(focus), label = { Text(label) }, singleLine = true,
+                text, { text = it }, Modifier.fillMaxWidth().focusRequester(focus), label = { Text(tr("Label")) }, singleLine = true,
             )
         },
         confirmButton = {
             TextButton({
                 onDismiss()
                 onDone(text.text)
-            }) { Text(action) }
+            }) { Text(tr("Rename")) }
         },
         dismissButton = { TextButton(onDismiss) { Text(tr("Cancel")) } },
     )
