@@ -28,6 +28,11 @@ final class NewSessionForm: Identifiable {
     /// Another list is to be loaded whenever this is another.
     private(set) var generation: Int64 = 0
     private(set) var selected: LaunchCandidate?
+    /// The directory picked, while the list doesn't have it.
+    private var apart: LaunchCandidate?
+    /// The directories to pick from as they show: the one picked stays in sight, also when a search
+    /// doesn't find it.
+    var directories: [LaunchCandidate] { (apart.map { [$0] } ?? []) + candidates }
     private var inWorktree = false
     /// Each directory's own choice: off until chosen for it.
     var worktree: Bool {
@@ -356,6 +361,7 @@ extension NewSessionForm: CoreMirror {
         case "reloaded": try set(\.loadedAgain, name, fields)
         case "generation": try set(\.generation, name, fields)
         case "selected": try set(\.selected, name, fields)
+        case "apart": try set(\.apart, name, fields)
         case "worktree": try set(\.inWorktree, name, fields)
         case "prompt": try set(\.written, name, fields)
         case "draft": try set(\.settings, name, fields)

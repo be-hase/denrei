@@ -556,7 +556,7 @@ final class ScenarioRun {
         case "form_search": form.search(try f.need("text"))
         case "form_more": Task { await form.load(more: true) }
         case "form_reload": form.reload()
-        case "form_pick": form.candidates.first { $0.path == f.text("path") }.map(form.pick)
+        case "form_pick": form.directories.first { $0.path == f.text("path") }.map(form.pick)
         case "form_worktree": form.worktree = f.on("on")
         case "form_write": form.prompt = try f.need("text")
         // As uploaded for an earlier request: this device has no copy.
@@ -625,7 +625,7 @@ final class ScenarioRun {
     private func seen(_ form: NewSessionForm) -> [String: JSONValue?] {
         seen(form.draft).merging([
             "agent": .string(form.agent.rawValue), "query": form.query.isEmpty ? nil : .string(form.query),
-            "directories": list(form.candidates.map { .string($0.path + ($0.git ? " git" : "")) }), "more": flag(form.more),
+            "directories": list(form.directories.map { .string($0.path + ($0.git ? " git" : "")) }), "more": flag(form.more),
             "loading": flag(form.loading), "load_error": text(form.loadError), "reloaded": text(form.reloaded),
             "picked": text(form.selected?.path), "worktree": flag(form.worktree), "prompt": form.prompt.isEmpty ? nil : .string(form.prompt),
             "images": list(form.images.chips.map { .string($0.uploadedID ?? "new") }),

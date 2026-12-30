@@ -324,7 +324,7 @@ impl Form {
         self.picked.as_ref()?.mac.as_ref()
     }
 
-    fn view(&self, mac: &Mac, unanswered: bool) -> [(&'static str, Value); 24] {
+    fn view(&self, mac: &Mac, unanswered: bool) -> [(&'static str, Value); 25] {
         let resending = unanswered && !self.editing;
         let draft = self.draft(mac);
         let resumes = mac.resumes(&self.agent) && !self.past.unsupported;
@@ -339,6 +339,7 @@ impl Form {
             ("reloaded", json!(self.reloaded)),
             ("generation", self.generation.into()),
             ("selected", json!(self.selected)),
+            ("apart", json!(self.apart())),
             ("worktree", self.worktree().into()),
             ("prompt", json!(self.prompt)),
             ("draft", json!(draft)),
@@ -396,10 +397,22 @@ impl Form {
 
     // Picking
 
+    /// The directory picked, while the list doesn't have it: it shows above the list, so that what is
+    /// launched is always seen.
+    fn apart(&self) -> Option<&Candidate> {
+        let selected = self.selected.as_ref()?;
+        let listed = self
+            .candidates
+            .iter()
+            .any(|c| same(&c.path, &selected.path));
+        (!listed).then_some(selected)
+    }
+
     fn move_to(&mut self, agent: String) {
         if agent != self.agent {
             self.agent = agent;
             self.reloaded = None;
+            self.select(None);
             self.restart();
         }
     }
@@ -429,14 +442,13 @@ impl Form {
 
     // The lists
 
+    /// Lists from the start. What is picked stays.
     fn restart(&mut self) {
         self.generation += 1;
         self.candidates.clear();
         self.cursor = None;
         self.loading = false;
         self.load_error = None;
-        // Only what is listed can be picked.
-        self.select(None);
     }
 
     fn load(&mut self, more: bool, online: bool) -> Value {
@@ -454,33 +466,39 @@ impl Form {
 
     fn listed(&mut self, data: &Object) {
         for candidate in data.objects("candidates").filter_map(Candidate::of) {
-            // A page may repeat one the list has, if the Mac's list changed in between.
-            if self
-                .candidates
-                .iter()
-                .all(|c| !same(&c.path, &candidate.path))
-            {
-                self.candidates.push(candidate);
+            // A page may repeat one the list has, if the Mac's list changed in between, or if a
+            // request put back listed it first.
+            let mut listed = self.candidates.iter_mut();
+            match listed.find(|c| same(&c.path, &candidate.path)) {
+                Some(is) => *is = candidate,
+                None => self.candidates.push(candidate),
             }
         }
         self.cursor = data.some("cursor").map(str::to_owned);
+        // What is picked is as the Mac lists it: it may be no Git repository any more.
+        if let Some(is) = &mut self.selected
+            && let Some(listed) = self.candidates.iter().find(|c| same(&c.path, &is.path))
+        {
+            is.clone_from(listed);
+        }
         self.pick_again();
     }
 
     /// One not on the pages loaded is listed first: the Mac checks it as any other.
     fn pick_again(&mut self) {
         let Some(again) = &self.again else { return };
-        if again.agent != self.agent || !self.query.trim().is_empty() || self.candidates.is_empty()
-        {
+        let all = self.query.trim().is_empty();
+        if again.agent != self.agent || (all && self.candidates.is_empty()) {
             return;
         }
-        let path = again.candidate.path.clone();
-        let listed = self.candidates.iter().find(|c| same(&c.path, &path));
-        let listed = listed.cloned();
-        let candidate = listed.unwrap_or_else(|| {
-            self.candidates.insert(0, again.candidate.clone());
-            again.candidate.clone()
-        });
+        let path = &again.candidate.path;
+        let mut known = self.candidates.iter().chain(&self.selected);
+        let known = known.find(|c| same(&c.path, path)).cloned();
+        let candidate = known.unwrap_or_else(|| again.candidate.clone());
+        // A search lists only what it finds.
+        if all && !self.candidates.iter().any(|c| same(&c.path, path)) {
+            self.candidates.insert(0, candidate.clone());
+        }
         self.select(Some(candidate));
         // The directory may have been picked already, with another conversation.
         if let Some(again) = &self.again
@@ -764,6 +782,7 @@ impl Host {
             FormDo::Over { gone } => {
                 if gone {
                     form.again = None;
+                    form.select(None);
                     form.restart();
                 }
                 form.launching = false;
@@ -1076,5 +1095,97 @@ mod tests {
         let form = host.form.unwrap();
         assert_eq!(form.candidates.len(), 2);
         assert!(form.selected.is_some());
+    }
+
+    #[test]
+    fn a_directory_put_back_is_as_the_mac_lists_it_once_it_does() {
+        let object = |fields: Value| fields.as_object().unwrap().clone();
+        let mut form = Form {
+            agent: "claude".to_owned(),
+            ..Form::default()
+        };
+        let request = json!({"agent": "claude", "path": "/src/shop", "git": true, "worktree": true, "resume": "c1", "title": "Fix it"});
+        form.restore(&Request::of(request).unwrap(), Vec::new());
+        let page = |path: &str| object(json!({"candidates": [{"path": path, "git": false}]}));
+        // Not on the first page, it is listed first, and stays there when another is picked.
+        form.listed(&page("/src/blog"));
+        assert_eq!(form.candidates.len(), 2);
+        assert_eq!(form.candidates[0].path, "/src/shop");
+        assert!(form.picked.is_some());
+        // The next page has it: no repository any more.
+        form.listed(&page("/src/shop"));
+        assert_eq!(form.candidates.len(), 2);
+        assert!(!form.candidates[0].git);
+        assert!(form.selected.as_ref().is_some_and(|c| !c.git));
+        assert!(form.picked.is_some());
+    }
+
+    #[test]
+    fn what_is_picked_stays_while_directories_are_searched_for() {
+        let listed = |path: &str| json!({"path": path, "git": true, "last_used": 1});
+        let object = |fields: Value| fields.as_object().unwrap().clone();
+        let mut host = Host::default();
+        let does = |host: &mut Host, what: Value| {
+            let call = json!({"form": {"n": 1, "do": what}, "now": 1});
+            host.call(&call.to_string()).unwrap();
+        };
+        does(
+            &mut host,
+            json!({"open": {"agent": "claude", "remembered": {}}}),
+        );
+        let lists = |host: &mut Host, paths: &[&str]| {
+            let asked = host.form.as_ref().unwrap().generation;
+            let list: Vec<_> = paths.iter().map(|p| listed(p)).collect();
+            does(
+                host,
+                json!({"listed": {"asked": asked, "data": {"candidates": list}}}),
+            );
+        };
+        let apart = |host: &Host| host.form.as_ref().unwrap().apart().map(|c| c.path.clone());
+        lists(&mut host, &["/src/shop", "/src/blog"]);
+        does(&mut host, json!({"directory": "/src/shop"}));
+        host.form.as_mut().unwrap().picked =
+            Past::requested(&object(json!({"resume": "c1", "title": "Fix it"})));
+        assert_eq!(apart(&host), None, "the list has it");
+
+        // Above the list while the Mac searches, and while what it found is something else.
+        does(&mut host, json!({"search": "blog"}));
+        assert_eq!(apart(&host).as_deref(), Some("/src/shop"));
+        lists(&mut host, &["/src/blog"]);
+        assert_eq!(apart(&host).as_deref(), Some("/src/shop"));
+        let form = host.form.as_ref().unwrap();
+        assert_eq!(form.candidates.len(), 1);
+        assert!(form.picked.is_some(), "its conversation stays, too");
+
+        // A search that fails, tried again, doesn't give it up either.
+        does(&mut host, json!({"reload": {}}));
+        assert!(host.form.as_ref().unwrap().picked.is_some());
+
+        // Back in its place once the list has it.
+        does(&mut host, json!({"search": ""}));
+        lists(&mut host, &["/src/shop", "/src/blog"]);
+        assert_eq!(apart(&host), None);
+        assert!(host.form.as_ref().unwrap().picked.is_some());
+
+        // It is as the Mac lists it: no repository any more, it has no worktree.
+        does(&mut host, json!({"reload": {}}));
+        let asked = host.form.as_ref().unwrap().generation;
+        let plain = json!([{"path": "/src/shop", "git": false, "last_used": 1}]);
+        does(
+            &mut host,
+            json!({"listed": {"asked": asked, "data": {"candidates": plain}}}),
+        );
+        let form = host.form.as_ref().unwrap();
+        assert!(form.selected.as_ref().is_some_and(|c| !c.git));
+        assert!(form.picked.is_some());
+
+        // Another directory picked, or another agent, gives it up.
+        does(&mut host, json!({"search": "blog"}));
+        lists(&mut host, &["/src/blog"]);
+        does(&mut host, json!({"directory": "/src/blog"}));
+        assert_eq!(apart(&host), None);
+        assert!(host.form.as_ref().unwrap().picked.is_none());
+        does(&mut host, json!({"agent": "codex"}));
+        assert!(host.form.as_ref().unwrap().selected.is_none());
     }
 }

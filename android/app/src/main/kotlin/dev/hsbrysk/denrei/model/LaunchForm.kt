@@ -43,6 +43,12 @@ class LaunchForm internal constructor(private val host: HostConnection, private 
         private set
     var selected by mutableStateOf<LaunchCandidate?>(null)
         private set
+
+    /** The directory picked, while the list doesn't have it. */
+    private var apart by mutableStateOf<LaunchCandidate?>(null)
+
+    /** The directories to pick from as they show: the one picked stays in sight, also when a search doesn't find it. */
+    val directories get() = listOfNotNull(apart) + candidates
     var worktree by mutableStateOf(false)
         private set
     private var written by mutableStateOf("")
@@ -285,6 +291,7 @@ class LaunchForm internal constructor(private val host: HostConnection, private 
             "reloaded" -> loadedAgain = value
             "generation" -> generation = value.number ?: 0
             "selected" -> selected = o?.let(LaunchCandidate::of)
+            "apart" -> apart = o?.let(LaunchCandidate::of)
             "worktree" -> worktree = value.isTrue
             "prompt" -> written = value.text.orEmpty()
             "draft" -> settings = SettingsDraft.of(o ?: return)

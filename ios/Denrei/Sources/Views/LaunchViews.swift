@@ -257,7 +257,7 @@ struct NewSessionView: View {
     @ViewBuilder
     private var directories: some View {
         Section {
-            ForEach(form.candidates) { c in
+            ForEach(form.directories) { c in
                 Button {
                     form.pick(c)
                 } label: {

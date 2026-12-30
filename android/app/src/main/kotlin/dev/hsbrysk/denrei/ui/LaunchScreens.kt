@@ -166,7 +166,7 @@ fun NewSessionSheet(host: HostConnection, launched: (String) -> Unit, open: (Str
                 )
                 form.reloaded?.let { Footnote(it) }
             }
-            items(form.candidates, { it.path }) { c ->
+            items(form.directories, { it.path }) { c ->
                 val selected = c.path == form.selected?.path
                 ListRow(
                     { form.pick(c) }, enabled = !form.locked,
