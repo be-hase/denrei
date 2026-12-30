@@ -429,6 +429,20 @@ The package DenreiKit has the app's Rust library, `denrei-ios`, as the binary ta
 - **When to build it.** Before `swift build`, `swift test`, `xcodegen` or `xcodebuild`, and again after `denrei-device`, `denrei-rtc`, `denrei-app` or `denrei-ios` changes.
 - **Size.** The library is built for size with full LTO, but for the app's core and `serde_json`, which every message of a Mac goes through and which are built for speed. It is about 3.5 MB of the app's executable as installed, which has about 8.8 MB (stripped, as an archive build does; a plain `xcodebuild build` keeps the symbols, which about doubles it). The extensions don't link it.
 
+#### A release build on your iPhone
+
+```sh
+ios/scripts/install.sh <build number>      # from the repository root
+```
+
+It builds the app from the checkout as it is released, on the production gateway, checks it and installs it on the iPhone or iPad over Wi-Fi, or a cable. It runs `scripts/build-rtc-xcframework.sh`, then `ios/scripts/archive.sh` for `release-testing` ([The iOS app](#the-ios-app)), then `xcrun devicectl device install app`, and looks at what the device has afterwards. The app is updated in place, and keeps its pairings.
+
+- **The device** is registered to the team and paired with this Mac, and the Mac can reach it. The script looks for it first. When it isn't there, nothing is built, and nothing is ever uploaded. With more than one, `DENREI_DEVICE` names one.
+- **The team** is the one in `ios/Config/Local.xcconfig`, or `DEVELOPMENT_TEAM`.
+- **The build number** is that of the next upload ([Build numbers](#build-numbers-of-the-ios-app)).
+
+A device the Mac can't reach gets the app through TestFlight, which takes an upload and Apple's processing.
+
 ### Build and install the Android app
 
 It needs no account. [android/README.md](../../android/README.md) says what to install, and where your gateway goes.
@@ -590,7 +604,7 @@ DEVELOPMENT_TEAM=<team ID> DENREI_EXPORT_OPTIONS=<path>/ExportOptions.plist DENR
 | --- | --- |
 | `DEVELOPMENT_TEAM` | Required. Your team ID |
 | `DENREI_EXPORT_OPTIONS` | Required. An export options plist: `method` `app-store-connect`, or `release-testing` for an ad hoc build that installs on the team's registered devices (`xcrun devicectl device install app --device <id> Denrei.ipa`) with the production gateway, and optionally `teamID` (which must match). The script exports with a copy whose `destination` is `export` and whose `manageAppVersionAndBuildNumber` is `false`, so it never uploads, and the build number is the one given |
-| `DENREI_BUILD_NUMBER` | The build number of the app and of every extension, which App Store Connect wants higher for each upload of a version. Without it, the project's `CURRENT_PROJECT_VERSION` |
+| `DENREI_BUILD_NUMBER` | The build number of the app and of every extension, which App Store Connect wants higher for each upload of a version ([Build numbers](#build-numbers-of-the-ios-app)). Without it, the project's `CURRENT_PROJECT_VERSION` |
 | `DENREI_ASC_KEY_PATH`, `DENREI_ASC_KEY_ID`, `DENREI_ASC_ISSUER_ID` | An App Store Connect API key, for signing without an account signed in to Xcode |
 
 Before archiving, the script refuses:
@@ -610,7 +624,13 @@ It archives the Release configuration with automatic signing (`-allowProvisionin
 
 The `.ipa` it checked is the one to upload, with Transporter or `xcrun altool --upload-app`. `ios/scripts/archive.sh --verify <archive or .ipa>` runs the same checks: on an archive without the signature checks, on an `.ipa` with them. Release builds strip symbols when archiving and keep them in the archive's dSYMs; bitcode no longer exists.
 
-In App Store Connect, the build goes to TestFlight, then to review. The privacy and export compliance answers for the builds are below; the record's texts, screenshots and review notes are in [ios/AppStore/](../../ios/AppStore/README.md).
+#### Build numbers of the iOS app
+
+The build number goes up with each upload to App Store Connect, whole numbers for `main`: 1, 2, 3. A build installed from the Mac carries the number that the next upload would have. A build of an experimental branch has a number with a period after the last one of `main`, such as 1.1 and then 1.2 after 1, so it never takes the number of `main`'s next build.
+
+#### TestFlight and review
+
+In App Store Connect, the build goes to TestFlight, then to review. What goes to review is tried from TestFlight first. The privacy and export compliance answers for the builds are below; the record's texts, screenshots and review notes are in [ios/AppStore/](../../ios/AppStore/README.md).
 
 ### Privacy
 

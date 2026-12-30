@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Archives the iOS app for App Store Connect and exports it
-# (docs/spec/08-setup-and-operations.md#releasing).
+# (docs/spec/08-setup-and-operations.md#releasing). install.sh runs it for a device of the team.
 #
 #   DEVELOPMENT_TEAM=<team ID> DENREI_EXPORT_OPTIONS=<ExportOptions.plist> ios/scripts/archive.sh [output directory]
 #   ios/scripts/archive.sh --verify <Denrei.xcarchive or Denrei.ipa>
@@ -280,4 +280,8 @@ xcodebuild -exportArchive -archivePath "$archive" -exportOptionsPlist "$export_o
 ipa=$(find "$out/export" -maxdepth 1 -name '*.ipa' -print -quit)
 [[ -n "$ipa" ]] || fail "the export made no .ipa"
 verify_ipa "$ipa"
-echo "exported $ipa (bundle ID $prefix, gateway $gateway): upload this file with Transporter or xcrun altool"
+case "$method" in
+  app-store*) next="upload this file with Transporter or xcrun altool" ;;
+  *) next="install this file with xcrun devicectl device install app" ;;
+esac
+echo "exported $ipa (bundle ID $prefix, gateway $gateway): $next"

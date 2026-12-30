@@ -81,7 +81,10 @@ scripts/build-rtc-xcframework.sh
 - **Ask one question at a time**, at the end of the message, naming what would be done and to what.
 - **Push to `main`**, without a branch on GitHub or a pull request unless asked for. Other sessions push too: `git fetch` first, and look at what came in. They also run on the same Mac: leave worktrees, simulators, emulators and daemons you didn't start alone. What deploys or releases, `site/` included, still needs its OK first (above).
 - **Codex reviews every step** before the next one: `codex exec -m gpt-6.2-sol -c model_reasoning_effort=high --sandbox read-only "…" < /dev/null`, told to read files only.
-- **The iPhone app** is installed on the maintainer's iPhone whenever a build is ready and checked; say afterwards what is new. **Swapping or restarting Denrei for Mac** ends the sessions it runs, so that needs an OK each time.
+- **The iPhone app** is installed on the maintainer's iPhone whenever a build is ready and checked; say afterwards what is new. `ios/scripts/install.sh <build number>` builds the release (ad hoc, on the production gateway), checks it and installs it from this Mac ([A release build on your iPhone](docs/spec/08-setup-and-operations.md#a-release-build-on-your-iphone)).
+  - **TestFlight** is for when this Mac can't reach the iPhone, and for the last try before the App Store. Never upload unasked: when the iPhone can't be reached, ask what to do.
+  - **The build number** goes up with each upload. A build of an experimental branch has one with a period, such as 1.1, so that it never takes the number of `main`'s next build.
+- **Swapping or restarting Denrei for Mac** ends the sessions it runs, so that needs an OK each time.
 - **Builds for the maintainer's iPhone and Mac are Release builds** of the newest code, on the production gateway. Only a change to the gateway is tried with Debug builds, on both at once, and both go back afterwards.
 - **Both apps.** What changes on the iPhone's screens changes on Android's too. They share colors, words and what can be done; Android keeps Material's layout and controls.
 - **Color marks, it doesn't write.** Yellow marks what waits for the user and warnings, blue what is under way, red what failed, grey what is over. Of the texts that say a state, only a failure's is colored, in red.
