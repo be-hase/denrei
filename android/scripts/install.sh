@@ -31,7 +31,7 @@ export ANDROID_HOME=$sdk
 # The phones that are ready, one serial a line.
 phones() {
   "$adb" devices | awk -F'\t' -v only="${ANDROID_SERIAL:-}" \
-    '$2 == "device" && (only == "" ? $1 ~ /\._adb-tls-connect\._tcp$/ : $1 == only) { print $1 }'
+    '$2 == "device" && $1 ~ /\._adb-tls-connect\._tcp$/ && (only == "" || $1 == only) { print $1 }'
 }
 
 # Looked for before the build, which takes longer. adb connects to a paired phone by itself, a few
