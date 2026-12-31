@@ -90,39 +90,51 @@ import dev.hsbrysk.denrei.tr
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** Starts an agent on the Mac in one of its recent directories (docs/spec/07-ios-app.md#new-session). */
+/**
+ * Starts an agent on [host] in one of its recent directories (docs/spec/07-ios-app.md#new-session). [move]:
+ * another Mac was picked, and has the form.
+ */
 @Composable
-fun NewSessionSheet(host: HostConnection, launched: (String) -> Unit, open: (String) -> Unit, onDismiss: () -> Unit) {
-    val preferences = LocalShell.current.preferences
-    val form = remember { host.newSession(preferences) }
+fun NewSessionSheet(
+    host: HostConnection,
+    move: (HostConnection) -> Unit,
+    launched: (String) -> Unit,
+    open: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val shell = LocalShell.current
+    val form = remember(host) { host.newSession(shell.preferences) }
     val scope = rememberCoroutineScope()
     var settings by remember { mutableStateOf(false) }
     val launching = host.launching
 
-    LaunchedEffect(form.launched) {
+    // Each is asked for again when another Mac has the form.
+    LaunchedEffect(form, form.launched) {
         form.launched?.let {
             onDismiss()
             launched(it)
         }
     }
-    LaunchedEffect(host.online) { if (host.online) form.connected() }
+    LaunchedEffect(form, host.online) { if (host.online) form.connected() }
     val generation = form.generation
-    LaunchedEffect(generation) {
+    LaunchedEffect(form, generation) {
         // Begun anew since this was drawn: the list is asked for once that is.
         if (generation != form.generation || form.candidates.isNotEmpty() || form.loading) return@LaunchedEffect
         // Typing: a pause before asking the Mac.
         if (form.query.isNotEmpty()) delay(300)
         form.load(false)
     }
-    LaunchedEffect(form.agent, host.online) { if (host.online) host.loadModels(form.agent) }
+    LaunchedEffect(form, form.agent, host.online) { if (host.online) host.loadModels(form.agent) }
     // What it runs with when nothing is chosen, wherever and in the directory picked.
-    LaunchedEffect(form.agent, host.online) { host.loadDefaults(form.agent) }
-    LaunchedEffect(form.agent, form.selected?.path, host.online) { form.selected?.let { host.loadDefaults(form.agent, it.path) } }
-    LaunchedEffect(form.agent, form.selected?.path, host.online, form.agent in host.resumes) {
+    LaunchedEffect(form, form.agent, host.online) { host.loadDefaults(form.agent) }
+    LaunchedEffect(form, form.agent, form.selected?.path, host.online) { form.selected?.let { host.loadDefaults(form.agent, it.path) } }
+    LaunchedEffect(form, form.agent, form.selected?.path, host.online, form.agent in host.resumes) {
         if (host.online) form.loadHistory(false)
     }
     val settled = launching.settled
-    LaunchedEffect(settled, form.launching, settled?.launch in host.launches, host.sessions.size) { if (settled != null) form.showSettled() }
+    LaunchedEffect(form, settled, form.launching, settled?.launch in host.launches, host.sessions.size) {
+        if (settled != null) form.showSettled()
+    }
 
     fun close() {
         form.cancel()
@@ -140,6 +152,23 @@ fun NewSessionSheet(host: HostConnection, launched: (String) -> Unit, open: (Str
         },
     ) { padding ->
         LazyColumn(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding(), contentPadding = PaddingValues(bottom = 32.dp)) {
+            val macs = shell.model.hosts
+            if (macs.size > 1) {
+                item("mac") {
+                    SectionTitle(tr("Which Mac"))
+                    Group {
+                        macs.forEachIndexed { i, mac ->
+                            if (i > 0) Line()
+                            PickRow(mac.name, tr("Not Connected").takeIf { !mac.online }, mac == host, enabled = mac.online && !form.launching) {
+                                if (mac != host) {
+                                    form.move(mac)
+                                    move(mac)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             if (!host.online) item("offline") { Footnote(tr("Launches are sent only while connected to the Mac.")) }
             if (form.tellsUnanswered) item("unanswered") { Unanswered(host, form) }
             item("agent") {

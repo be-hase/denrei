@@ -132,8 +132,7 @@ class WrittenTest {
         session.commandsListed(
             parseObject("""{"commands":[{"name":"plan","kind":"builtin","run":"settings"},{"name":"clear","kind":"builtin","run":"new_session"}]}"""),
         )
-        model.openSession = "h1" to "claude:a"
-        model.openHost = "h1"
+        model.openSession("h1", "claude:a")
         compose.waitForIdle()
     }
 
@@ -170,9 +169,7 @@ class WrittenTest {
 
     @Test
     fun thePairingLinkOutlivesTheLockAndNotTheSheet() {
-        // The one Mac's sessions are open.
-        compose.onNodeWithContentDescription("戻る").performClick()
-        compose.waitForIdle()
+        tap("Mac")
         compose.onNodeWithContentDescription("Macとペアリング").performClick()
         compose.waitForIdle()
         field("denrei://pair?…").performTextInput("denrei://pair?half")

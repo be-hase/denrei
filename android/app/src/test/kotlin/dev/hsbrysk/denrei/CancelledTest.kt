@@ -114,8 +114,7 @@ class CancelledTest {
         """.trimIndent()
         ScenarioRun(steps, host).play { n, _ ->
             if (n == 0) {
-                model.openSession = "h1" to "claude:a"
-                model.openHost = "h1"
+                model.openSession("h1", "claude:a")
             }
             compose.waitForIdle()
             then(n + 1)

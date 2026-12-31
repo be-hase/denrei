@@ -38,9 +38,6 @@ class Launching(private val host: HostConnection, private val kept: Kept) {
     var settled by mutableStateOf<SettledLaunch?>(null)
         private set
 
-    /** A launch started from a session's screen (`/clear`): the Mac's screen opens it in its place. */
-    var open by mutableStateOf<String?>(null)
-
     /** A launch that failed is asked for again: New Session opens with what was asked. */
     var changeRequest by mutableStateOf(false)
         private set

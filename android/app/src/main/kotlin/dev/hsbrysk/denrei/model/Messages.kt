@@ -338,6 +338,20 @@ data class LaunchCandidate(val name: String, val path: String, val lastUsed: Lon
     }
 }
 
+/** A directory an agent was used in last on a Mac (`Question::Recent` in the core). */
+data class RecentDirectory(val agent: String, val directory: LaunchCandidate) {
+    val json get() = jsonOf(
+        "agent" to agent,
+        "directory" to jsonOf("name" to directory.name, "path" to directory.path, "last_used" to directory.lastUsed, "git" to directory.git),
+    )
+
+    companion object {
+        fun of(o: JsonObject): RecentDirectory? {
+            return RecentDirectory(o.str("agent") ?: return null, o.obj("directory")?.let(LaunchCandidate::of) ?: return null)
+        }
+    }
+}
+
 fun fileName(path: String): String = path.trimEnd('/').substringAfterLast('/').ifEmpty { "/" }
 
 /** What has a conversation at the Mac. */
@@ -588,6 +602,8 @@ data class Welcome(
     val name: String,
     /** The most bytes of a video the Mac takes with an instruction; null: it takes none. */
     val videoBytes: Int? = null,
+    /** Denrei for Mac's. */
+    val version: String? = null,
 )
 
 /** A message of the Mac's on the channel: what the app needs of it beside the core. */
@@ -610,7 +626,7 @@ sealed interface ServerMessage {
             return when (o.str("t")) {
                 "welcome" -> {
                     val host = o.obj("host") ?: return null
-                    Welcomed(Welcome(host.str("name").orEmpty(), host.int("video_bytes")))
+                    Welcomed(Welcome(host.str("name").orEmpty(), host.int("video_bytes"), host.str("version")?.ifEmpty { null }))
                 }
                 "caught_up" -> CaughtUp
                 "event" -> Event.of(o)?.let(::Happened)

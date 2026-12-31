@@ -26,9 +26,9 @@ struct DenreiApp: App {
             ZStack {
                 Group {
                     #if DEBUG
-                    if Demo.current == .pairing { DemoPairing() } else { HostsView() }
+                    if Demo.current == .pairing { DemoPairing() } else { RootView() }
                     #else
-                    HostsView()
+                    RootView()
                     #endif
                 }
                 // Behind the lock screen, a window of its own: VoiceOver doesn't reach it either.

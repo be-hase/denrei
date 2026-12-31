@@ -65,12 +65,8 @@ fun SettingsScreen(screens: Screens) {
     fun Protection(title: String, on: Boolean, set: (Boolean) -> Unit) = SwitchRow(title, on) { new ->
         if (new && !AppLock.available(shell.activity)) needsLock = true else change(!new) { set(new) }
     }
-    Screen({ Text(tr("Settings")) }, screens::back) { padding ->
+    Screen({ Text(tr("Settings")) }, null, bottom = { Tabs(screens) }) { padding ->
         Column(Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
-            if (shell.model.notifications.available && shell.model.hosts.isNotEmpty()) {
-                Spacer(Modifier.size(16.dp))
-                Group { ListRow(screens::notifications) { Text(tr("Notifications")) } }
-            }
             SectionTitle(tr("Security"))
             Group {
                 Protection(tr("Lock the app"), preferences.appLock) { preferences.appLock = it }

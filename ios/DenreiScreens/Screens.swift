@@ -25,15 +25,42 @@ final class Screens: XCTestCase {
 
     // MARK: Screens
 
-    @MainActor func test01Hosts() throws {
-        let app = launch("sessions")
-        // Several Macs: the list shows first.
-        XCTAssert(app.staticTexts["Studio Mac"].waitForExistence(timeout: 20))
-        try check(app, "01-hosts")
-        app.staticTexts["Studio Mac"].tap()
-        XCTAssert(app.navigationBars["Studio Mac"].waitForExistence(timeout: 10))
+    @MainActor func test01Tabs() throws {
+        var app = launch("sessions")
+        XCTAssert(chip(app, "Studio Mac").waitForExistence(timeout: 20))
+        sleep(1)
+        // The sessions of every Mac, then those of one, connected and not.
+        try check(app, "01-sessions")
+        openMac(app, "Office Mac")
+        sleep(1)
+        try check(app, "01b-sessions-of-one-away")
+        openMac(app, "Studio Mac")
         sleep(1)
         try check(app, "03-sessions")
+        openTab(app, "Mac", "Macs")
+        sleep(1)
+        try check(app, "01c-macs")
+        openPage(app, "Studio Mac")
+        sleep(2)
+        try check(app, "01d-mac")
+        for _ in 0..<2 { app.swipeUp(velocity: .slow) }
+        sleep(1)
+        try check(app, "01e-mac-end")
+        app = launch("sessions")
+        openPage(app, "Office Mac")
+        sleep(1)
+        try check(app, "01f-mac-away")
+        // New Session with a directory of the Mac's page picked.
+        app = launch("sessions")
+        openPage(app, "Studio Mac")
+        let recent = app.buttons.matching(NSPredicate(format: "label CONTAINS 'my-app'")).firstMatch
+        XCTAssert(recent.waitForExistence(timeout: 5))
+        recent.tap()
+        XCTAssert(app.navigationBars[japanese ? "新規セッション" : "New Session"].waitForExistence(timeout: 5))
+        sleep(2)
+        try check(app, "01g-new-session-placed")
+
+        app = launch("sessions")
         tapSession(app, "shop")
         sleep(1)
         try check(app, "04-session-markdown")
@@ -619,15 +646,15 @@ final class Screens: XCTestCase {
         XCTAssertFalse(app.staticTexts[japanese ? "このセッションを終了しますか？" : "End this session?"].exists)
 
         app = launch("sessions")
-        openMac(app, "Studio Mac")
-        app.navigationBars.buttons[japanese ? "その他" : "More"].firstMatch.tap()
-        sleep(1)
-        app.buttons[japanese ? "セッションを終了…" : "End Sessions…"].firstMatch.tap()
+        openPage(app, "Studio Mac")
+        let several = app.buttons[japanese ? "セッションを終了…" : "End Sessions…"].firstMatch
+        for _ in 0..<8 where !reachable(several, app) { app.swipeUp(velocity: .slow) }
+        several.tap()
         XCTAssert(app.navigationBars[japanese ? "セッションを終了" : "End Sessions"].waitForExistence(timeout: 5))
         sleep(1)
         try check(app, "31g-end-several")
 
-        app = launch("sessions")
+        app = launch("sections")
         openMac(app, "Mac mini")
         sleep(1)
         try check(app, "31h-sessions-empty")
@@ -658,10 +685,10 @@ final class Screens: XCTestCase {
         try check(app, "37c-resume-open-at-mac")
 
         app = launch("at-mac")
-        openMac(app, "Studio Mac")
-        app.navigationBars.buttons[japanese ? "その他" : "More"].firstMatch.tap()
-        sleep(1)
-        app.buttons[japanese ? "セッションを終了…" : "End Sessions…"].firstMatch.tap()
+        openPage(app, "Studio Mac")
+        let several = app.buttons[japanese ? "セッションを終了…" : "End Sessions…"].firstMatch
+        for _ in 0..<8 where !reachable(several, app) { app.swipeUp(velocity: .slow) }
+        several.tap()
         XCTAssert(app.navigationBars[japanese ? "セッションを終了" : "End Sessions"].waitForExistence(timeout: 5))
         // The sessions behind the sheet have rows of these names too.
         let cell = { (text: String) in
@@ -754,8 +781,7 @@ final class Screens: XCTestCase {
     /// past one picked.
     @MainActor func test34Conversations() throws {
         let app = launch("sessions")
-        XCTAssert(app.staticTexts["Studio Mac"].waitForExistence(timeout: 20))
-        app.staticTexts["Studio Mac"].tap()
+        openMac(app, "Studio Mac")
         app.navigationBars.buttons[japanese ? "新規セッション" : "New Session"].firstMatch.tap()
         XCTAssert(app.staticTexts["my-app"].waitForExistence(timeout: 10))
         app.staticTexts["my-app"].firstMatch.tap()
@@ -804,8 +830,7 @@ final class Screens: XCTestCase {
     /// directory and its conversation again.
     @MainActor func test35UnansweredResume() throws {
         let app = launch("resume")
-        XCTAssert(app.staticTexts["Studio Mac"].waitForExistence(timeout: 20))
-        app.staticTexts["Studio Mac"].tap()
+        openMac(app, "Studio Mac")
         app.navigationBars.buttons[japanese ? "新規セッション" : "New Session"].firstMatch.tap()
         XCTAssert(app.staticTexts["my-app"].waitForExistence(timeout: 10))
         let change = app.buttons[japanese ? "リクエストを変更" : "Change the Request"].firstMatch
@@ -832,9 +857,7 @@ final class Screens: XCTestCase {
     /// the command that opens it there.
     @MainActor func test33OpenAtMac() throws {
         var app = launch("at-mac")
-        XCTAssert(app.staticTexts["Studio Mac"].waitForExistence(timeout: 20))
-        app.staticTexts["Studio Mac"].tap()
-        XCTAssert(app.navigationBars["Studio Mac"].waitForExistence(timeout: 10))
+        openMac(app, "Studio Mac")
         sleep(1)
         try check(app, "33-sessions-open-at-mac")
         tapSession(app, "shop")
@@ -1005,8 +1028,7 @@ final class Screens: XCTestCase {
 
     @MainActor func test10Launch() throws {
         let app = launch("sessions")
-        XCTAssert(app.staticTexts["Studio Mac"].waitForExistence(timeout: 20))
-        app.staticTexts["Studio Mac"].tap()
+        openMac(app, "Studio Mac")
         app.navigationBars.buttons[japanese ? "新規セッション" : "New Session"].firstMatch.tap()
         XCTAssert(app.staticTexts["my-app"].waitForExistence(timeout: 10))
         try check(app, "10a-launch-directories")
@@ -1019,8 +1041,7 @@ final class Screens: XCTestCase {
     /// Effort picker with the levels of the model picked.
     @MainActor func test10bLaunchCodexModels() throws {
         let app = launch("sessions")
-        XCTAssert(app.staticTexts["Studio Mac"].waitForExistence(timeout: 20))
-        app.staticTexts["Studio Mac"].tap()
+        openMac(app, "Studio Mac")
         app.navigationBars.buttons[japanese ? "新規セッション" : "New Session"].firstMatch.tap()
         XCTAssert(app.staticTexts["my-app"].waitForExistence(timeout: 10))
         app.buttons["Codex"].firstMatch.tap()
@@ -1044,8 +1065,7 @@ final class Screens: XCTestCase {
     /// New session for Claude Code: the AI Model picker with the Mac's list of its models.
     @MainActor func test10dLaunchClaudeModels() throws {
         let app = launch("sessions")
-        XCTAssert(app.staticTexts["Studio Mac"].waitForExistence(timeout: 20))
-        app.staticTexts["Studio Mac"].tap()
+        openMac(app, "Studio Mac")
         app.navigationBars.buttons[japanese ? "新規セッション" : "New Session"].firstMatch.tap()
         XCTAssert(app.staticTexts["my-app"].waitForExistence(timeout: 10))
         app.buttons["Claude Code"].firstMatch.tap()
@@ -1061,67 +1081,48 @@ final class Screens: XCTestCase {
 
     @MainActor func test11Settings() throws {
         let app = launch("sessions")
-        app.navigationBars.buttons[japanese ? "設定" : "Settings"].firstMatch.tap()
+        openTab(app, "設定", "Settings")
         sleep(1)
         try check(app, "11-settings")
     }
 
-    /// The Macs in each state of their connection (the `connections` demo), their sessions'
-    /// screens while not connected, the row's swipe and menu, and the "…" menu.
+    /// The Macs in each state of their connection (the `connections` demo): their cards, the one
+    /// list, and each Mac's page.
     @MainActor func test20Connections() throws {
         var app = launch("connections")
-        XCTAssert(app.staticTexts["Studio Mac"].waitForExistence(timeout: 20))
+        XCTAssert(chip(app, "Studio Mac").waitForExistence(timeout: 20))
         sleep(1)
-        try check(app, "20-hosts-states")
-        app.swipeUp(velocity: .slow)
+        try check(app, "20-sessions-states")
+        openTab(app, "Mac", "Macs")
         sleep(1)
-        try check(app, "20b-hosts-states-end")
-        app.swipeDown(velocity: .slow)
-        sleep(1)
-        app.staticTexts["Mac mini"].swipeRight()
-        sleep(1)
-        try check(app, "21-hosts-swipe-leading")
-        app.staticTexts["Mac mini"].swipeLeft()
-        sleep(1)
-        app.staticTexts["Lab Mac"].press(forDuration: 1.2)
-        sleep(1)
-        try check(app, "21b-hosts-context-menu")
-
+        try check(app, "20b-macs-states")
+        for n in 1...3 {
+            app.swipeUp(velocity: .slow)
+            sleep(1)
+            try check(app, "20c-macs-states-\(n)")
+        }
         for (mac, name) in [
-            ("MacBook Air", "22-sessions-connecting"), ("iMac", "22b-sessions-looking"),
-            ("Office Mac", "22c-sessions-failed"), ("Home Mac", "22d-sessions-local-only"),
-            ("Old iMac", "22e-sessions-outdated"), ("Lab Mac", "22f-sessions-through-hub"),
+            ("MacBook Air", "22-mac-connecting"), ("iMac", "22b-mac-looking"),
+            ("Office Mac", "22c-mac-failed"), ("Home Mac", "22d-mac-local-only"),
+            ("Old iMac", "22e-mac-outdated"), ("Lab Mac", "22f-mac-through-hub"),
         ] {
             app = launch("connections")
-            openMac(app, mac)
+            openPage(app, mac)
             sleep(1)
             try check(app, name)
         }
-        // The "…" menu of a Mac reached through a hub.
-        app.navigationBars.buttons[japanese ? "その他" : "More"].firstMatch.tap()
-        sleep(1)
-        try check(app, "23-sessions-menu")
-
-        // Closed by the user, from that menu.
-        app = launch("connections")
-        openMac(app, "Mac Pro")
-        app.navigationBars.buttons[japanese ? "その他" : "More"].firstMatch.tap()
-        sleep(1)
-        app.buttons[japanese ? "切断" : "Close Connection"].firstMatch.tap()
-        sleep(1)
-        try check(app, "22g-sessions-closed")
     }
 
     @MainActor func test24NoMac() throws {
         let app = launch("empty")
         XCTAssert(app.navigationBars.firstMatch.waitForExistence(timeout: 20))
         sleep(1)
-        try check(app, "24-hosts-empty")
+        try check(app, "24-no-macs")
     }
 
     @MainActor func test25SettingsEnd() throws {
         let app = launch("sessions")
-        app.navigationBars.buttons[japanese ? "設定" : "Settings"].firstMatch.tap()
+        openTab(app, "設定", "Settings")
         sleep(1)
         for _ in 0..<3 { app.swipeUp(velocity: .slow) }
         sleep(1)
@@ -1138,13 +1139,35 @@ final class Screens: XCTestCase {
         sleep(1)
     }
 
+    /// The Mac above the list of sessions, to see only its own.
+    @MainActor private func chip(_ app: XCUIApplication, _ mac: String) -> XCUIElement { app.buttons[mac].firstMatch }
+
+    /// Lists the sessions of one Mac.
     @MainActor private func openMac(_ app: XCUIApplication, _ mac: String) {
-        XCTAssert(app.staticTexts["Studio Mac"].waitForExistence(timeout: 20))
+        XCTAssert(chip(app, "Studio Mac").waitForExistence(timeout: 20))
+        let one = chip(app, mac), row = chip(app, "Studio Mac").frame.midY
+        for _ in 0..<6 where !(one.exists && one.frame.maxX < app.frame.maxX) {
+            let from = app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: app.frame.maxX - 60, dy: row))
+            from.press(forDuration: 0.05, thenDragTo: from.withOffset(CGVector(dx: -220, dy: 0)))
+        }
+        one.tap()
+        XCTAssert(one.isSelected)
+    }
+
+    @MainActor private func openTab(_ app: XCUIApplication, _ ja: String, _ en: String) {
+        let tab = app.tabBars.buttons[japanese ? ja : en].firstMatch
+        XCTAssert(tab.waitForExistence(timeout: 20))
+        tab.tap()
+    }
+
+    /// Opens a Mac's own page.
+    @MainActor private func openPage(_ app: XCUIApplication, _ mac: String) {
+        openTab(app, "Mac", "Macs")
         // One further down isn't there until the list is scrolled to it.
-        let row = app.staticTexts[mac].firstMatch
-        for _ in 0..<6 where !reachable(row, app) { app.swipeUp(velocity: .slow) }
-        XCTAssert(row.exists)
-        row.tap()
+        let card = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", mac)).firstMatch
+        _ = card.waitForExistence(timeout: 5)
+        for _ in 0..<8 where !reachable(card, app) { app.swipeUp(velocity: .slow) }
+        card.tap()
         XCTAssert(app.navigationBars[mac].waitForExistence(timeout: 10))
     }
 
@@ -1162,9 +1185,7 @@ final class Screens: XCTestCase {
     }
 
     @MainActor private func open(_ app: XCUIApplication, _ session: String) {
-        XCTAssert(app.staticTexts["Studio Mac"].waitForExistence(timeout: 20))
-        app.staticTexts["Studio Mac"].tap()
-        XCTAssert(app.navigationBars["Studio Mac"].waitForExistence(timeout: 10))
+        XCTAssert(chip(app, "Studio Mac").waitForExistence(timeout: 20))
         tapSession(app, session)
     }
 
@@ -1181,10 +1202,10 @@ final class Screens: XCTestCase {
         return row
     }
 
-    /// Whether it can be touched: one below the screen, or under the home indicator, may count
-    /// as hittable.
+    /// Whether it can be touched: one below the screen, or under the home indicator or the tabs, may
+    /// count as hittable.
     @MainActor private func reachable(_ element: XCUIElement, _ app: XCUIApplication) -> Bool {
-        element.exists && element.isHittable && element.frame.maxY < app.frame.maxY - 40
+        element.exists && element.isHittable && element.frame.maxY < app.frame.maxY - (app.tabBars.firstMatch.exists ? 100 : 40)
     }
 
     /// A screenshot, then the audit, whose findings are printed, to look at.

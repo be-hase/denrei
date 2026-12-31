@@ -9,10 +9,16 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import androidx.fragment.app.FragmentActivity
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import com.github.takahirom.roborazzi.RoborazziOptions
@@ -67,7 +73,10 @@ class ScreensRunner(of: Class<*>) : RobolectricTestRunner(of) {
 /** When it is on every picture: a few minutes after what the scenarios say happened. */
 private const val NOW = 1765700300000
 private const val SHOP = "claude:shop"
-private const val ONE_MAC = """{"id":"h1","name":"Desk"}"""
+private const val ONE_MAC = """{"id":"h1","name":"Desk","notify":true,"notify_told":["answer","done"]}"""
+private const val THREE_MACS =
+    """$ONE_MAC,{"id":"h2","name":"Studio","notify":false},{"id":"h3","name":"Mini","notify":true}"""
+private const val GAVE_UP = """{"state":"failed","error":{"code":"no_answer"},"gave_up":true}"""
 
 /**
  * Draws the app's screens into the directory `DENREI_PICTURES`, to be compared with those of
@@ -132,37 +141,80 @@ class ScreensTest {
     /** What is opened by tapping, on a Mac with something of everything. */
     @Test
     fun screens() {
-        visit("hosts", null) { takeBack() }
-        visit("settings", null) {
-            takeBack()
-            tap("Settings")
+        visit("settings", null) { tab("Settings") }
+        macs = ""
+        visit("no-macs", null)
+        visit("macs-none", null) { tab("Macs") }
+        macs = THREE_MACS
+        visit("list-several", null) { others() }
+        visit("list-several-end", null) {
+            others()
+            toTheEnd()
+            tap("Ended (1)")
+            toTheEnd()
         }
-        macs = """{"id":"h1","name":"Desk","notify":true,"notify_told":["answer","done"]},{"id":"h2","name":"Studio","notify":false},""" +
-            """{"id":"h3","name":"Mini","notify":true,"local_only":true}"""
-        for ((name, allowed) in listOf("notifications" to true, "notifications-failed" to true, "notifications-denied" to false)) {
+        visit("list-one-of-several", null) {
+            others()
+            tap("Studio")
+        }
+        visit("list-one-away", null) {
+            others()
+            model.onlyHost = "h3"
+        }
+        visit("list-none-online", null) {
+            others()
+            host.event("state", GAVE_UP)
+            model.hosts[1].event("state", """{"state":"offline"}""")
+            model.hosts[1].event("state", """{"state":"connecting"}""")
+        }
+        visit("new-session-several", null) {
+            others()
+            tap("New Session")
+        }
+        visit("macs", null) {
+            others()
+            tab("Macs")
+        }
+        for ((name, of) in listOf("mac-old" to "Studio", "mac-away" to "Mini")) {
             visit(name, null) {
-                system.shows = allowed
-                model.notifications.changed()
-                if (name == "notifications-failed") system.registers.last().second(false)
-                takeBack()
-                tap("Settings")
-                tap("Notifications")
+                others()
+                tab("Macs")
+                if (of == "Mini") toTheEnd()
+                tap(of)
             }
         }
         macs = ONE_MAC
+        for ((name, allowed) in listOf("mac" to true, "mac-push-failed" to true, "mac-denied" to false)) {
+            visit(name, null) {
+                system.shows = allowed
+                model.notifications.changed()
+                if (name == "mac-push-failed") system.registers.last().second(false)
+                tab("Macs")
+                tap("Desk")
+            }
+        }
+        system.shows = true
+        macs = """{"id":"h1","name":"Desk","notify":true,"local_only":true}"""
+        visit("mac-local-only", null) {
+            tab("Macs")
+            tap("Desk")
+        }
+        macs = ONE_MAC
         visit("pair", null) {
-            takeBack()
+            tab("Macs")
             tap("Pair a Mac")
         }
         visit("list", null)
         visit("list-ended", null) { tap("Ended (1)") }
         visit("list-menu", null) { tap("More") }
         visit("end-sessions", null) {
-            tap("More")
+            tab("Macs")
+            tap("Desk")
             tap("End Sessions…")
         }
         visit("end-sessions-chosen", null) {
-            tap("More")
+            tab("Macs")
+            tap("Desk")
             tap("End Sessions…")
             tap("Add a coupon field")
         }
@@ -231,11 +283,38 @@ class ScreensTest {
     private fun visit(name: String, session: String?, then: () -> Unit = {}) {
         start()
         asks = true
-        host.connects(mac)
+        model.hosts.firstOrNull()?.connects(mac)
         show(session)
         then()
         compose.waitForIdle()
         take("screen-$name")
+    }
+
+    /** The second Mac is connected over the internet, and the third was, until it could be reached no more. */
+    private fun others() {
+        val (_, second, third) = model.hosts
+        second.event("state", """{"state":"online","path":"internet"}""")
+        mac.another("Studio").forEach(second::says)
+        third.event("state", """{"state":"online"}""")
+        listOf(
+            """{"t":"welcome","host":{"name":"Mini","version":"0.2.12"},"clock":$NOW,"sessions":[{"id":"claude:sums","agent":"claude","cwd":"/Users/me/src/reports","surface":"launched","rc":true,"status":"active","turn":"idle","title":"Add up the expenses","launch":{"id":"l1","held":"daemon"}}]}""",
+            """{"t":"event","s":"claude:sums","seq":1,"at":${NOW - 90_000_000},"kind":"message.assistant","final":true,"markdown":"November is added up."}""",
+            """{"t":"caught_up"}""",
+        ).forEach(third::says)
+        third.event("state", GAVE_UP)
+        compose.waitForIdle()
+    }
+
+    /** Scrolls the list on the screen, not the row of Macs above it. */
+    private fun toTheEnd() {
+        val list = compose.onNode(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
+        repeat(4) { list.performTouchInput { swipeUp(centerY, centerY / 4) } }
+        compose.waitForIdle()
+    }
+
+    private fun tab(english: String) {
+        compose.onNode(hasText(tr(english)) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)).performClick()
+        compose.waitForIdle()
     }
 
     /** Taps what says [english], in the language of the pictures. */
@@ -248,7 +327,7 @@ class ScreensTest {
         }
         val nodes = compose.onAllNodes(hasText(text, substring = true) or hasContentDescription(text))
         val found = nodes.fetchSemanticsNodes()
-        // A row has a More of its own: the one of the bar at the top. Else the last, in the sheet that is in front.
+        // The More of the bar at the top, or of the first row. Else the last, in the sheet that is in front.
         nodes[if (english == "More") found.indices.minBy { found[it].boundsInRoot.top } else found.lastIndex].performClick()
         compose.waitForIdle()
     }
@@ -269,7 +348,7 @@ class ScreensTest {
             answers, HostStore(safe), kept, ImageCache(File(out, ".images")), preferences, Attention(kept), "Test",
             Notifications(answers, kept, preferences, system),
         )
-        host.event("state", """{"state":"online"}""")
+        model.hosts.firstOrNull()?.event("state", """{"state":"online"}""")
         controller = Robolectric.buildActivity(FragmentActivity::class.java).setup()
         val activity = controller!!.get()
         activity.setContent {
@@ -293,10 +372,10 @@ class ScreensTest {
     private var shown: Pair<AppModel, String?>? = null
 
     private fun show(session: String?) {
-        if (shown != model to session) {
+        val was = shown?.takeIf { it.first == model }?.second
+        if (was != session) {
             shown = model to session
-            model.openSession = session?.let { "h1" to it }
-            model.openHost = "h1"
+            if (session != null) model.openSession("h1", session) else takeBack()
         }
         compose.waitForIdle()
     }
@@ -308,9 +387,10 @@ class ScreensTest {
 
     private val answers = object : Core {
         override fun call(what: String, vararg fields: Pair<String, Any?>): JsonElement {
-            val answer = fields.toMap()["json"]?.takeIf { what == "send" && asks }?.let { mac.answer(it.toString()) }
+            val sent = fields.toMap()
+            val answer = sent["json"]?.takeIf { what == "send" && asks }?.let { mac.answer(it.toString()) }
             // Once the command waits for it.
-            if (answer != null) Handler(Looper.getMainLooper()).post { host.says(answer) }
+            if (answer != null) Handler(Looper.getMainLooper()).post { model.host(sent["host"].toString())?.says(answer) }
             return JsonNull
         }
     }

@@ -96,8 +96,23 @@ enum Demo: String {
         studio.demo(studioMessages(shop: demo.shopAtMac, docs: demo != .sections), path: .local)
         studio.demoAnswer = answer
         let mini = host("Mac mini")
-        mini.demo([welcome("Mac mini", [])], path: .internet("host/srflx"))
+        mini.demo([welcome("Mac mini", demo == .sections ? [] : [
+            summary("claude:feeds", "claude", "feed-reader", turn: "running", title: say("Import OPML files", "OPMLの取り込み")),
+            summary("codex:backup", "codex", "backup", title: say("Nightly backup script", "夜間バックアップのスクリプト")),
+        ])], path: .internet("host/srflx"))
+        if demo != .sections {
+            mini.demo([said("claude:feeds", say("Reading the folders of the file.", "ファイルのフォルダを読み込んでいます。"), 90_000),
+                       said("codex:backup", say("The script runs at 3 every night.", "毎晩3時に動くようにしました。"), 5_400_000)],
+                      path: .internet("host/srflx"))
+        }
+        mini.demoAnswer = answer
         let office = host("Office Mac")
+        office.demo([welcome("Office Mac", demo == .sections ? [] : [
+            summary("claude:report", "claude", "reports", title: say("Quarterly charts", "四半期のグラフ")),
+        ])])
+        if demo != .sections {
+            office.demo([said("claude:report", say("Three charts are in `charts/`.", "`charts/` に3つのグラフを作りました。"), 9_000_000)])
+        }
         office.demo(failed: ConnectionFailed("no_answer"))
         model.demo([studio, mini, office])
         switch demo {
@@ -318,7 +333,7 @@ enum Demo: String {
 
     /// Studio Mac on the local network, a hub; Mac mini over the internet; Lab Mac (local
     /// network only) through Studio Mac; MacBook Air connecting, waiting for its answer; iMac
-    /// still looked for; Office Mac failed; Mac Pro closed by the user; Home Mac (local network
+    /// still looked for; Office Mac failed; Mac Pro not tried yet; Home Mac (local network
     /// only, its hub link off) away; Old iMac to update; and an old MacBook being told of its
     /// unpairing.
     @MainActor
@@ -354,9 +369,7 @@ enum Demo: String {
         old.demo(outdated: .mac)
         let hosts = [studio, mini, lab, air, imac, office, pro, home, old]
         model.demo(hosts)
-        model.demo(
-            kept: Set([mini, lab, air, imac, office, old].map(\.id)), closed: [pro.id],
-            unpairing: [PendingUnpairing(id: "demo-unpairing", name: "MacBook Pro")])
+        model.demo(unpairing: [PendingUnpairing(id: "demo-unpairing", name: "MacBook Pro")])
     }
 
     // MARK: The Macs
@@ -366,6 +379,11 @@ enum Demo: String {
         HostConnection(
             host: PairedHost(key: P256.Signing.PrivateKey().publicKey, name: name,
                              boxKey: P256.KeyAgreement.PrivateKey().publicKey, discoveryKey: nil))
+    }
+
+    /// The one reply of a session, `ago` ms before.
+    private static func said(_ session: String, _ text: String, _ ago: Int64) -> Data {
+        json(["t": "event", "s": session, "seq": 1, "at": now - ago, "kind": "message.assistant", "final": true, "markdown": text])
     }
 
     private static func json(_ object: [String: Any]) -> Data {
@@ -422,7 +440,7 @@ enum Demo: String {
     }
 
     private static func welcome(_ name: String, _ sessions: [[String: Any]], _ more: [String: Any] = [:]) -> Data {
-        var host: [String: Any] = ["name": name, "version": "0.1.0"]
+        var host: [String: Any] = ["name": name, "version": "0.2.12", "notify": true]
         host.merge(more) { a, _ in a }
         return json(["t": "welcome", "clock": now, "host": host, "sessions": sessions])
     }

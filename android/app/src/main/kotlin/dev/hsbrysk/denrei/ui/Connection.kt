@@ -22,10 +22,8 @@ import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.Pending
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -35,18 +33,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.hsbrysk.denrei.model.Activity
-import dev.hsbrysk.denrei.model.AppModel
 import dev.hsbrysk.denrei.model.HostConnection
 import dev.hsbrysk.denrei.model.HostConnection.State
 import dev.hsbrysk.denrei.tr
 
-// How a Mac's connection shows, and the user's say over it (docs/spec/07-ios-app.md#hosts).
+// How a Mac's connection shows (docs/spec/07-ios-app.md#macs). The app connects to every Mac by itself:
+// the user is only asked once a try failed.
 
 object ConnectionText {
-    fun title(host: HostConnection): String = when (host.state) {
+    fun title(host: HostConnection): String = when (host.shown) {
         State.Online -> when {
             !host.overInternet -> tr("Connected · Local Network")
             host.hub != null -> tr("Connected · Through %@", host.hub!!)
@@ -56,18 +56,26 @@ object ConnectionText {
         else -> tr("Not Connected")
     }
 
+    /** How one Mac is connected, or how many of several are. */
+    fun of(hosts: List<HostConnection>): String {
+        hosts.singleOrNull()?.let { return title(it) }
+        val (online, away) = hosts.count { it.online } to hosts.count { it.away }
+        val connecting = hosts.size - online - away
+        return listOfNotNull(
+            tr("%lld connected", online).takeIf { online > 0 },
+            tr("%lld connecting", connecting).takeIf { connecting > 0 },
+            tr("%lld not connected", away).takeIf { away > 0 },
+        ).joinToString(" · ")
+    }
+
     /** What goes with the state: which side to update, how far connecting has got, or why it isn't connected. */
-    fun detail(host: HostConnection, model: AppModel): String? {
-        val state = host.state
+    fun detail(host: HostConnection): String? {
+        val state = host.shown
         host.outdated?.takeIf { state != State.Online && state != State.Offline }?.let { return host.update(it) }
         return when (state) {
             State.Connecting -> host.note
             is State.Failed -> state.why
-            State.Offline -> when {
-                model.closedByUser(host) -> tr("You closed the connection")
-                host.localOnly -> tr("Local network only")
-                else -> null
-            }
+            State.Offline -> if (host.localOnly) tr("Local network only") else null
             State.Online -> null
         }
     }
@@ -95,39 +103,37 @@ fun pulse(on: Boolean): Float {
 fun HostIcon(host: HostConnection) = Box {
     Icon(
         Icons.Default.Computer, null, Modifier.size(28.dp),
-        if (host.state == State.Online) signals.green else MaterialTheme.colorScheme.onSurfaceVariant,
+        if (host.shown == State.Online) signals.green else MaterialTheme.colorScheme.onSurfaceVariant,
     )
     val around = MaterialTheme.colorScheme.surfaceContainer
     Box(
         Modifier.align(Alignment.BottomEnd).offset(3.dp, 2.dp).size(13.dp).background(around, CircleShape).border(2.dp, around, CircleShape)
-            .padding(2.dp).alpha(pulse(host.state == State.Connecting)).background(stateColor(host.state), CircleShape),
+            .padding(2.dp).alpha(pulse(host.shown == State.Connecting)).background(stateColor(host.shown), CircleShape),
     )
 }
 
-/** It offers what the user asked for, not the state: a Mac trying again can be closed. */
+/** The Mac's state as a dot: green online, blue while connecting, a grey ring otherwise. */
 @Composable
-fun ConnectionMenuItems(host: HostConnection, close: () -> Unit) {
-    val model = LocalShell.current.model
-    val kept = model.connects(host)
-    MenuItem(if (kept) tr("Close Connection") else tr("Connect"), if (kept) Icons.Default.WifiOff else Icons.Default.Wifi) {
-        close()
-        if (kept) model.closeConnection(host.id) else model.connect(host.id)
-    }
-    // Reached through a hub, or it would be if the user hadn't turned that off.
-    model.hub(host)?.let { hub ->
-        val on = host.hubLinkOn
-        MenuItem(tr("Reach Through %@", hub.name), if (on) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked) {
-            close()
-            model.setHubLink(host, !on)
-        }
-    }
+fun StateDot(host: HostConnection) {
+    val spoken = ConnectionText.title(host)
+    val dot = Modifier.size(8.dp).semantics { contentDescription = spoken }
+    Box(
+        if (host.away) {
+            dot.border(1.5.dp, MaterialTheme.colorScheme.onSurfaceVariant, CircleShape)
+        } else {
+            dot.background(if (host.online) signals.green else MaterialTheme.colorScheme.primary, CircleShape)
+        },
+    )
 }
 
-/** Above the Mac's sessions while it isn't online. */
+/**
+ * On a Mac's page, and above its sessions, while it isn't online. [named]: it says which Mac, as the
+ * screen doesn't. [showsSessions]: those seen before are below it.
+ */
 @Composable
-fun ConnectionCard(host: HostConnection) {
+fun ConnectionCard(host: HostConnection, named: Boolean = false, showsSessions: Boolean = false) {
     val model = LocalShell.current.model
-    val state = host.state
+    val state = host.shown
     Group {
         Column(Modifier.padding(16.dp), Arrangement.spacedBy(12.dp)) {
             Row(Modifier, Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
@@ -137,10 +143,15 @@ fun ConnectionCard(host: HostConnection) {
                     else -> Icon(Icons.Default.WifiOff, null, Modifier.size(20.dp), MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Text(
-                    if (state == State.Connecting) tr("Connecting…") else tr("Not Connected"), Modifier.weight(1f),
+                    when {
+                        state == State.Connecting -> tr("Connecting…")
+                        named -> tr("Not connected to %@", host.name)
+                        else -> tr("Not Connected")
+                    },
+                    Modifier.weight(1f),
                     style = MaterialTheme.typography.titleMedium,
                 )
-                host.connectingSince?.let { Quiet(Activity.elapsed((now(1000) - it) / 1000)) }
+                host.connectingSince?.takeIf { state == State.Connecting }?.let { Quiet(Activity.elapsed((now(1000) - it) / 1000)) }
             }
             val progress = host.progress
             if (state == State.Connecting && progress != null) Steps(progress, host.hub)
@@ -149,24 +160,16 @@ fun ConnectionCard(host: HostConnection) {
                 outdated != null && state != State.Offline -> host.update(outdated)
                 state == State.Connecting -> host.note ?: tr("Looking for the Mac…")
                 state is State.Failed -> state.why
-                model.closedByUser(host) -> tr("You closed the connection to this Mac.")
                 else -> null
             }
-            detail?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium) }
+            val seen = if (showsSessions && host.away) tr("These are its sessions as this device last saw them.") else null
+            for (text in listOfNotNull(detail, seen)) {
+                Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+            }
             if (host.localOnly) {
                 Quiet(tr("This Mac uses the local network only. Join its Wi-Fi, or share this iPhone's connection with it."))
             }
-            Row(Modifier, Arrangement.spacedBy(8.dp)) {
-                val kept = model.connects(host)
-                if (!kept) {
-                    Button({ model.connect(host.id) }) { Text(tr("Connect")) }
-                } else {
-                    if (state is State.Failed) Button({ model.connect(host.id) }) { Text(tr("Try Now")) }
-                    LinedButton({ model.closeConnection(host.id) }, color = MaterialTheme.colorScheme.onSurface) {
-                        Text(tr("Close Connection"))
-                    }
-                }
-            }
+            if (state is State.Failed) Button({ model.connect(host.id) }) { Text(tr("Try Again")) }
         }
     }
 }
@@ -194,19 +197,5 @@ private fun Steps(progress: String, hub: String?) {
                 Text(text, textAlign = TextAlign.Center, style = MaterialTheme.typography.labelSmall)
             }
         }
-    }
-}
-
-/** At the end of the Mac's row in the list. */
-@Composable
-fun RowConnectionButton(host: HostConnection) {
-    val model = LocalShell.current.model
-    val label = @Composable { text: String -> Text(text, style = MaterialTheme.typography.labelMedium, maxLines = 1) }
-    if (model.connects(host)) {
-        LinedButton({ model.closeConnection(host.id) }, color = MaterialTheme.colorScheme.onSurface) {
-            label(tr("Close Connection"))
-        }
-    } else if (!host.online) {
-        FilledTonalButton({ model.connect(host.id) }) { label(tr("Connect")) }
     }
 }

@@ -606,7 +606,6 @@ private fun Bottom(ui: SessionUi, composer: ComposerState, room: Dp) = Column(Mo
 /** What the session does now, in one line, or why nothing can be sent. Absent with nothing to say. */
 @Composable
 private fun StatusLine(host: HostConnection, session: SessionModel, showTasks: () -> Unit) {
-    val model = LocalShell.current.model
     val s = session.summary
     val tasks = session.tasks
     val running = tasks.count { it.running }
@@ -617,8 +616,8 @@ private fun StatusLine(host: HostConnection, session: SessionModel, showTasks: (
     when {
         outdated != null && !host.online -> Line(host.update(outdated), { icon(Icons.Default.Update) })
         !host.online -> Line(
-            ConnectionText.detail(host, model) ?: ConnectionText.title(host),
-            { Box(Modifier.size(8.dp).background(stateColor(host.state), CircleShape)) },
+            ConnectionText.detail(host) ?: ConnectionText.title(host),
+            { Box(Modifier.size(8.dp).background(stateColor(host.shown), CircleShape)) },
         )
         session.section == Section.ENDED -> Line(session.may.endedSays.orEmpty())
         s.restarting -> Line(

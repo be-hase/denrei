@@ -135,21 +135,28 @@ struct HostConnectionTests {
         #expect(!connection.looksAround)
     }
 
-    @Test func aTryThatFailedIsMadeAgainOnlyForAMacStillWanted() {
+    @Test func aMacThatIsOffStaysNotConnectedWhileItIsTriedAgain() {
         let (connection, device) = connection()
-        var wanted = true
-        connection.stillWanted = { wanted }
+        #expect(connection.away)
         connection.start()
-        connection.link("failed", #""error":{"code":"not_found"}"#)
+        #expect(!connection.away && connection.looksAround)
+        connection.link("failed", #""error":{"code":"not_found"},"gave_up":false"#)
+        #expect(connection.away && !connection.gaveUp && connection.looksAround)
         connection.link("connecting")
-        #expect(connection.state == .connecting && device.told("disconnect").isEmpty)
-        wanted = false
-        connection.link("failed", #""error":{"code":"not_found"}"#)
-        #expect(why(connection) != "" && device.told("disconnect").count == 1)
-        connection.link("offline")
-        #expect(why(connection) != "", "it says why until it is opened again")
-        connection.start()
-        #expect(connection.state == .connecting && device.told("connect").count == 2)
+        #expect(connection.state == .connecting && connection.away)
+        guard case .failed(let why) = connection.shown else { Issue.record("why it failed goes on showing"); return }
+        #expect(!why.isEmpty)
+        connection.link("failed", #""error":{"code":"not_found"},"gave_up":true"#)
+        #expect(connection.away && connection.gaveUp && !connection.looksAround, "nothing is looked for until it is asked to")
+        connection.connectNow()
+        #expect(device.told("connect").count == 2)
+        connection.link("connecting")
+        #expect(!connection.away && !connection.gaveUp && connection.looksAround)
+        online(connection)
+        #expect(!connection.away && connection.version != nil)
+        // What was there goes on by itself.
+        connection.link("connecting")
+        #expect(!connection.away)
     }
 
     @Test func aCommandWaitsForItsResultOverABreakOfAKeptChannel() async throws {

@@ -3,7 +3,6 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use denrei_proto::handshake::{Channel, MAX_RECORD_PLAINTEXT};
@@ -31,7 +30,6 @@ const ACK_RECORDS: u32 = 32;
 const ACK_BYTES: usize = 1024 * 1024;
 const HISTORY: i64 = 300;
 const LOOK_LOCAL_AGAIN: Duration = Duration::from_secs(30);
-const OUTDATED_RETRY: Duration = Duration::from_secs(300);
 /// How long the Mac has to answer `unpaired` on the channel.
 pub(crate) const UNPAIR_WAIT: Duration = Duration::from_secs(5);
 /// For a last record to be written before its transport closes.
@@ -63,31 +61,36 @@ pub(crate) enum Cmd {
     },
 }
 
-/// The retry backoff: 0.5 s to 30 s, or 5 s to 60 s after a try that sent an internet offer.
-struct Backoff {
-    local: Duration,
-    internet: Duration,
+/// How long after a channel was lost the link tries again.
+const AGAIN: Duration = Duration::from_millis(500);
+/// How long it waits after a try that failed, and then after another. Once one more failed it
+/// stops, until the app asks again or the network changes.
+const WAITS: [Duration; 2] = [Duration::from_secs(5), Duration::from_secs(10)];
+
+/// The tries in a row that failed.
+#[derive(Default)]
+struct Tries {
+    failed: usize,
 }
 
-impl Default for Backoff {
-    fn default() -> Self {
-        Self {
-            local: Duration::from_millis(500),
-            internet: Duration::from_secs(5),
+impl Tries {
+    /// How long to wait after one that ended with `why`; none to stop. `lost`: it had a channel,
+    /// which starts the count anew.
+    fn next(&mut self, lost: bool, why: &Fail) -> Option<Duration> {
+        if lost {
+            self.failed = 0;
+            return Some(jitter(AGAIN));
         }
-    }
-}
-
-impl Backoff {
-    fn next(&mut self, offered: bool) -> Duration {
-        let (d, max) = if offered {
-            (&mut self.internet, 60)
-        } else {
-            (&mut self.local, 30)
-        };
-        let now = *d;
-        *d = (now * 2).min(Duration::from_secs(max));
-        jitter(now)
+        let wait = *WAITS.get(self.failed)?;
+        self.failed += 1;
+        match why {
+            // Only an update helps.
+            Fail::Outdated { .. } => None,
+            Fail::RelayLimited { retry_after } => {
+                Some(jitter(wait).max(Duration::from_secs(*retry_after)))
+            }
+            _ => Some(jitter(wait)),
+        }
     }
 }
 
@@ -547,8 +550,6 @@ pub(crate) struct Link {
     cursors: Cursors,
     /// The hub's name, while the try or the channel goes through one.
     hub: Option<String>,
-    /// The Mac's own word that one side is too old, until a `welcome`.
-    outdated: bool,
     /// The enrollment the link connects under.
     held: Option<i64>,
     telling: Telling,
@@ -564,7 +565,6 @@ impl Link {
             kept: Kept::default(),
             cursors: Cursors::default(),
             hub: None,
-            outdated: false,
             held: None,
             telling: Telling::default(),
         }
@@ -656,25 +656,27 @@ impl Link {
     /// Connects, and again after each failure, until the app doesn't want the Mac. False once
     /// the app let the link go.
     async fn wanted(&mut self) -> bool {
-        let mut backoff = Backoff::default();
+        let mut tries = Tries::default();
         loop {
             let Some(host) = self.core.host(&self.id) else {
                 return false;
             };
             self.held = host.enrollment;
-            let offered = Arc::new(AtomicBool::new(false));
-            let (why, mut was_online) = match self.connect(&host, &offered).await {
+            let (why, mut was_online) = match self.connect(&host).await {
                 Tried::Online(greeted) => match self.online(greeted).await {
                     End::Lost(why) => (why, true),
                     End::Moved => {
-                        backoff = Backoff::default();
+                        tries = Tries::default();
                         continue;
                     }
                     End::Stopped => return true,
                     End::Gone => return false,
                 },
                 Tried::Failed(why) => (why, false),
-                Tried::Restart => continue,
+                Tried::Restart => {
+                    tries = Tries::default();
+                    continue;
+                }
                 Tried::Stopped { keep } => return self.stopped(keep).await,
                 Tried::Gone => return false,
             };
@@ -690,39 +692,31 @@ impl Link {
                 self.state("offline", false, json!({}));
                 return true;
             }
-            if matches!(why, Fail::Outdated { .. }) {
-                self.outdated = true;
-            }
             if why == Fail::Unstored {
                 was_online = false;
             }
             let kept = self.kept.lock().await.is_some();
-            if was_online {
-                backoff = Backoff::default();
-            }
+            let wait = tries.next(was_online, &why);
             // A channel that is kept is about to go on: that isn't a failure yet.
             if was_online && kept {
                 self.state("connecting", true, json!({}));
             } else {
-                self.state("failed", kept, json!({"error": why}));
+                let gave_up = wait.is_none() || why == Fail::PairAgain;
+                self.state("failed", kept, json!({"error": why, "gave_up": gave_up}));
             }
             if why == Fail::PairAgain {
                 return true;
             }
-            let mut wait = backoff.next(offered.load(Ordering::Relaxed));
-            if let Fail::RelayLimited { retry_after } = why {
-                wait = wait.max(Duration::from_secs(retry_after));
-            }
-            if self.outdated {
-                wait = wait.max(OUTDATED_RETRY);
-            }
-            let end = Instant::now() + wait;
+            let end = wait.map(|wait| Instant::now() + wait);
             loop {
                 tokio::select! {
-                    () = sleep_until(end) => break,
+                    () = until(end) => break,
                     cmd = self.rx.recv() => match cmd {
                         None => return false,
-                        Some(Cmd::Want | Cmd::Network { .. }) => break,
+                        Some(Cmd::Want | Cmd::Network { .. }) => {
+                            tries = Tries::default();
+                            break;
+                        }
                         Some(Cmd::Unwant { keep }) => {
                             return self.stopped(keep).await;
                         }
@@ -744,7 +738,7 @@ impl Link {
     }
 
     /// One try, up to the Mac's `welcome` or the kept channel on a new transport.
-    async fn connect(&mut self, host: &PairedHost, offered: &Arc<AtomicBool>) -> Tried {
+    async fn connect(&mut self, host: &PairedHost) -> Tried {
         let Some(key) = host.verifying_key() else {
             return Tried::Failed(Fail::PairAgain);
         };
@@ -756,9 +750,7 @@ impl Link {
         let was_kept = self.kept.lock().await.is_some();
         self.state("connecting", was_kept, json!({}));
         let (tell, mut told) = mpsc::unbounded_channel::<Progress>();
-        let offered = offered.clone();
         let progress: OnProgress = Arc::new(move |p| {
-            offered.store(true, Ordering::Relaxed);
             let _ = tell.send(p);
         });
         let (core, kept) = (self.core.clone(), self.kept.clone());
@@ -815,11 +807,10 @@ impl Link {
         let (mut live, welcome) = *greeted;
         let device = self.core.keys.signer.public();
         let address = live.pipe.address.map(|a| a.to_string());
-        if let Some((_, details)) = &welcome {
-            if !self.update(|h| h.learn(details, &device)) {
-                return End::Lost(Fail::Unstored);
-            }
-            self.outdated = false;
+        if let Some((_, details)) = &welcome
+            && !self.update(|h| h.learn(details, &device))
+        {
+            return End::Lost(Fail::Unstored);
         }
         if let Some(a) = address {
             self.reached(a);
@@ -1157,4 +1148,51 @@ enum Tried {
         keep: bool,
     },
     Gone,
+}
+
+async fn until(end: Option<Instant>) {
+    match end {
+        Some(end) => sleep_until(end).await,
+        None => std::future::pending().await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn waits(tries: &mut Tries, lost: bool, why: &Fail) -> Option<u64> {
+        let wait = tries.next(lost, why)?.as_secs_f64();
+        [0.5, 5.0, 10.0, 60.0]
+            .into_iter()
+            .position(|s| (s * 0.75..=s * 1.25).contains(&wait))
+            .map(|n| [0, 5, 10, 60][n])
+    }
+
+    #[test]
+    fn three_tries_in_a_row_may_fail() {
+        let mut tries = Tries::default();
+        let why = Fail::NotFound;
+        assert_eq!(waits(&mut tries, false, &why), Some(5));
+        assert_eq!(waits(&mut tries, false, &why), Some(10));
+        assert_eq!(waits(&mut tries, false, &why), None);
+        assert_eq!(waits(&mut tries, false, &why), None, "not asked again");
+        // One had a channel: at once again, and three more.
+        assert_eq!(waits(&mut tries, true, &why), Some(0));
+        assert_eq!(waits(&mut tries, false, &why), Some(5));
+        assert_eq!(waits(&mut tries, false, &why), Some(10));
+        assert_eq!(waits(&mut tries, false, &why), None);
+    }
+
+    #[test]
+    fn what_failed_says_how_long_to_wait() {
+        let mut tries = Tries::default();
+        let limited = Fail::RelayLimited { retry_after: 60 };
+        assert_eq!(tries.next(false, &limited), Some(Duration::from_secs(60)));
+        assert_eq!(
+            tries.next(false, &Fail::Outdated { side: "mac" }),
+            None,
+            "only an update helps"
+        );
+    }
 }

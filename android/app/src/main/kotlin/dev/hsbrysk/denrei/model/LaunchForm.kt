@@ -140,6 +140,24 @@ class LaunchForm internal constructor(private val host: HostConnection, private 
         images.clear(keeps.toSet())
     }
 
+    /**
+     * New Session of another Mac, in place of this one: what is written goes along. If the other one
+     * can't take it, having something of its own, each keeps what it has.
+     */
+    fun move(to: HostConnection): LaunchForm {
+        val other = to.newSession(preferences)
+        if (other === this) return this
+        val takes = !locked && !other.locked
+        if (takes && !other.hasWritten && other.agent != agent) other.pick(agent)
+        if (!locked && hasWritten && (other.locked || other.hasWritten)) return other
+        if (takes && hasWritten) {
+            other.prompt = prompt
+            other.images.take(images.handOverToAnotherMac(), to)
+        }
+        cancel()
+        return other
+    }
+
     // Picking
 
     fun pick(agent: String) {
@@ -150,6 +168,11 @@ class LaunchForm internal constructor(private val host: HostConnection, private 
     fun search(text: String) = tell("search", text)
 
     fun pick(candidate: LaunchCandidate) = tell("directory", candidate.path)
+
+    /** One picked before the form was opened, with its agent. */
+    fun place(recent: RecentDirectory) {
+        if (!locked) tell("place", recent.json)
+    }
 
     fun pick(conversation: PastConversation?) = tell("conversation", conversation?.id)
 

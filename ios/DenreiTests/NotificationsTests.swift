@@ -415,14 +415,39 @@ struct NotificationsTests {
         let app = try App()
         let mac = try app.add(app.macKey, "Mac")
         await app.model.notifications.set(.done, on: true, for: mac)
-        app.model.openHost = nil
+        app.model.tab = .macs
         let notifications = app.model.notifications
         notifications.tapped(try note(app, "codex:1", enrollment: 4))
         notifications.tapped(try note(app, "codex:1", by: P256.Signing.PrivateKey()))
         notifications.tapped(nil)
-        #expect(app.model.openSession == nil && app.model.openHost == nil)
+        #expect(app.model.openSession == nil && app.model.tab == .macs)
         notifications.tapped(try note(app, "codex:1"))
-        #expect(app.model.openSession == OpenTarget(host: mac.id, session: "codex:1") && app.model.openHost == mac.id)
+        #expect(app.model.openSession == OpenTarget(host: mac.id, session: "codex:1"))
+        #expect(app.model.tab == .sessions && app.model.onlyHost == mac.id, "how its Mac's connection goes shows meanwhile")
+        #expect(app.model.takeOpenSession() == nil && app.model.openSession != nil, "not listed yet")
+        mac.demo([Data(#"{"t":"welcome","clock":1,"host":{"name":"Mac","version":"1"},"sessions":[{"id":"codex:1","agent":"codex","cwd":"/src/a","rc":true,"status":"active","turn":"idle"}]}"#.utf8)])
+        #expect(app.model.takeOpenSession()?.session.id == "codex:1")
+        #expect(app.model.openSession == nil && app.model.onlyHost == nil, "the list has every Mac's again")
+    }
+
+    @Test func newSessionOfAnotherMacKeepsWhatIsWritten() async throws {
+        let app = try App()
+        let one = try app.add(app.macKey, "One"), two = try app.add(P256.Signing.PrivateKey(), "Two")
+        for mac in [one, two] {
+            mac.demo([Data(#"{"t":"welcome","clock":1,"host":{"name":"Mac","version":"1"},"sessions":[]}"#.utf8)])
+        }
+        let first = one.newSession()
+        first.prompt = "Fix the tests"
+        let second = first.move(to: two)
+        #expect(second.host === two && second.prompt == "Fix the tests")
+        // The other has something of its own: each keeps what it has.
+        first.closed(locked: false)
+        let third = one.newSession()
+        #expect(third !== first && third.prompt.isEmpty)
+        third.prompt = "Something else"
+        #expect(third.move(to: two) === second && second.prompt == "Fix the tests")
+        third.closed(locked: false)
+        #expect(one.newSession() === third && third.prompt == "Something else")
     }
 
     @Test func theSessionOnTheScreenHasNoNotifications() async throws {

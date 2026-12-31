@@ -7,19 +7,11 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.remember
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import dev.hsbrysk.denrei.Strings
 import dev.hsbrysk.denrei.model.HostConnection
@@ -27,55 +19,40 @@ import dev.hsbrysk.denrei.model.Notifications
 import dev.hsbrysk.denrei.model.Notifications.Permission
 import dev.hsbrysk.denrei.tr
 
-/** Settings > Notifications: what each Mac tells this device (docs/spec/10-android-app.md#notifications). */
+/** On a Mac's page: what it tells this device (docs/spec/10-android-app.md#notifications). */
 @Composable
-fun NotificationsScreen(screens: Screens) {
-    val model = LocalShell.current.model
-    val notifications = model.notifications
+fun MacNotifications(host: HostConnection) {
+    val notifications = LocalShell.current.model.notifications
     val context = LocalContext.current
-    Screen({ Text(tr("Notifications")) }, screens::back) { padding ->
-        Column(Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
-            if (notifications.permission == Permission.DENIED) {
-                Spacer(Modifier.size(16.dp))
-                Group {
-                    ListRow(null) { Text(tr("Notifications from Denrei are off in this device's settings.")) }
-                    Line()
-                    ListRow({
-                        context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
-                    }) { Text(tr("Open Settings")) }
-                }
-            }
-            if (notifications.failed && notifications.permission == Permission.ALLOWED) {
-                Spacer(Modifier.size(16.dp))
-                Group {
-                    ListRow(null) {
-                        Text(tr("Apple's push service couldn't be reached, so notifications aren't set up yet. The app tries again the next time you open it."))
-                    }
-                }
-            }
-            for (host in model.hosts) {
-                SectionTitle(host.name)
-                val enabled = notifications.permission != Permission.DENIED && host.notifies != false
-                val on = notifications.on(host)
-                Group {
-                    SwitchRow(tr("When work waits for you"), Notifications.ANSWER in on, enabled) { notifications.set(Notifications.ANSWER, it, host) }
-                    Line()
-                    SwitchRow(tr("When work is finished"), Notifications.DONE in on, enabled) { notifications.set(Notifications.DONE, it, host) }
-                }
-                for (note in notes(host, notifications)) Footnote(note)
-            }
-            Spacer(Modifier.size(16.dp))
-            Footnote(tr("Work waits for you at an approval, a question, an error, or an instruction that wasn't delivered."))
+    val denied = notifications.permission == Permission.DENIED
+    val enabled = !denied && host.notifies != false
+    val on = notifications.on(host)
+    SectionTitle(tr("Notifications"))
+    Group {
+        SwitchRow(tr("When work waits for you"), Notifications.ANSWER in on, enabled) { notifications.set(Notifications.ANSWER, it, host) }
+        Line()
+        SwitchRow(tr("When work is finished"), Notifications.DONE in on, enabled) { notifications.set(Notifications.DONE, it, host) }
+        if (denied) {
+            Line()
+            ListRow(null) { Text(tr("Notifications from Denrei are off in this device's settings.")) }
+            Line()
+            ListRow({
+                context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+            }) { Text(tr("Open Settings"), color = MaterialTheme.colorScheme.primary) }
         }
     }
+    for (note in notes(host, notifications)) Footnote(note)
 }
 
-/** Only what stands in the way, or what the user should know. */
+/** What they are, and what stands in the way. */
 @Composable
 private fun notes(host: HostConnection, notifications: Notifications): List<String> {
     if (host.notifies == false) return listOf(tr("To get notifications, update Denrei on this Mac."))
     val hubs = if (host.localOnly) notifications.hubs(host).map { it.name } else emptyList()
     return listOfNotNull(
+        tr("Work waits for you at an approval, a question, an error, or an instruction that wasn't delivered."),
+        tr("Apple's push service couldn't be reached, so notifications aren't set up yet. The app tries again the next time you open it.")
+            .takeIf { notifications.failed && notifications.permission == Permission.ALLOWED && notifications.on(host).isNotEmpty() },
         when {
             !host.localOnly -> null
             hubs.isEmpty() -> tr("This Mac uses the local network only. Its notifications need a hub on the same network.")

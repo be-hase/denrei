@@ -16,6 +16,9 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
+/** The app's tabs. */
+enum class Tab { SESSIONS, MACS, SETTINGS }
+
 /** The app's state: the paired Macs with their connections. On the main thread. */
 class AppModel(
     private val core: Core,
@@ -35,27 +38,25 @@ class AppModel(
     var untold by mutableStateOf(store.untold)
         private set
 
-    /** Something to tell the user in the list until dismissed. */
+    /** Something to tell the user, above the sessions and the Macs, until dismissed. */
     var notice by mutableStateOf<String?>(null)
 
     /** A pairing link opened from outside the app. */
     var pendingLink by mutableStateOf<String?>(null)
 
-    /** A Mac to show, such as one just paired. */
-    var openHost by mutableStateOf<String?>(null)
+    /** The tab in front. */
+    var tab by mutableStateOf(Tab.SESSIONS)
+
+    /** The Mac whose sessions alone are listed; null: those of all. */
+    var onlyHost by mutableStateOf<String?>(null)
 
     /** A session to show once it is listed, with its Mac. */
     var openSession by mutableStateOf<Pair<String, String>?>(null)
+        private set
 
     /** The hub each local-only Mac that has one is reached through. */
     private var hubs by mutableStateOf(mapOf<String, String>())
     private var active = false
-
-    /** The Macs the user opened or connected to: connected in the foreground until they close it. */
-    private var opened by mutableStateOf(setOf<String>())
-
-    /** Those whose connection the user closed, until they open or connect to one again. */
-    private var closed by mutableStateOf(setOf<String>())
 
     /** Something shared from another app, until a session for it is chosen. */
     var shared by mutableStateOf<Shared?>(null)
@@ -92,7 +93,7 @@ class AppModel(
         active = true
         core.call("foreground", "on" to true)
         notifications.changed()
-        hosts.filter(::connects).forEach { start(it.id) }
+        hosts.forEach { start(it.id) }
     }
 
     /** Each channel lets its transport go, kept to be resumed when the app comes back. */
@@ -122,15 +123,7 @@ class AppModel(
         core.call("services", "services" to found.map { jsonOf("name" to it.name, "addrs" to it.addrs) })
     }
 
-    // Which Macs to connect to
-
-    /**
-     * Whether the app connects to [host]: it is the only Mac, or the user opened or connected to it,
-     * and they haven't closed its connection since. The other Macs wait until they are opened.
-     */
-    fun connects(host: HostConnection) = (hosts.size == 1 || host.id in opened) && host.id !in closed
-
-    fun closedByUser(host: HostConnection) = host.id in closed
+    // Connecting: to every Mac, while the app is in front
 
     private fun start(id: String) {
         if (active) core.call("connect", "host" to id)
@@ -138,18 +131,44 @@ class AppModel(
 
     private fun stop(id: String, keep: Boolean) = core.call("disconnect", "host" to id, "keep" to keep)
 
-    /** The user opened a Mac, or asked to connect to it: one waiting to try again tries now. */
+    /** The user asked to try a Mac again: one that waits to, or gave up, tries now. */
     fun connect(id: String) {
-        if (host(id) == null) return
-        closed = closed - id
-        opened = opened + id
+        val host = host(id) ?: return
+        host.triesAgain()
         start(id)
     }
 
-    fun closeConnection(id: String) {
-        closed = closed + id
-        opened = opened - id
-        stop(id, keep = false)
+    // The one list
+
+    /** The Macs whose sessions are listed. */
+    val listed: List<HostConnection> get() = host(onlyHost)?.let(::listOf) ?: hosts
+
+    /** Those in [section], of all the Macs listed: most recent first, then by id, then as the Macs are. */
+    fun sessions(section: Section): List<SessionModel> = listed.flatMap { it.sessions(section) }.sortedWith(HostConnection.RECENT_FIRST)
+
+    /**
+     * The Mac New Session begins with: one whose last launch still has something to tell, or else the
+     * one used last. Null when none takes one.
+     */
+    val hostForNewSession: HostConnection?
+        get() = listed.firstOrNull { it.hasLaunchToTell } ?: listed.filter { it.online }.maxByOrNull { it.lastActivity }
+
+    /** A session named from elsewhere, to show once it is there: until then, its Mac's sessions are listed. */
+    fun openSession(host: String, session: String) {
+        val mac = host(host) ?: return
+        openSession = host to session
+        tab = Tab.SESSIONS
+        onlyHost = host
+        if (!mac.online) connect(host)
+    }
+
+    /** The session to show, once it is listed. */
+    val opens: SessionModel? get() = openSession?.let { (host, session) -> host(host)?.sessions?.get(session) }
+
+    /** It is shown: the list has every Mac's again. */
+    fun opened() {
+        openSession = null
+        onlyHost = null
     }
 
     // Hubs
@@ -230,7 +249,6 @@ class AppModel(
         hosts = hosts.filter { it.id != id } + new
         notifications.changed()
         findHubs()
-        openHost = id
         connect(id)
         return null
     }
@@ -286,12 +304,10 @@ class AppModel(
         host.launching.forget()
         cache.forget(host.id)
         notifications.forgot(host.id)
-        opened = opened - host.id
-        closed = closed - host.id
+        if (onlyHost == host.id) onlyHost = null
+        if (openSession?.first == host.id) openSession = null
         findHubs()
         if (attention.keepOnly(hosts.map { it.id }.toSet())) attentionChanged()
-        // The one left is the only Mac.
-        hosts.filter(::connects).forEach { start(it.id) }
     }
 
     private companion object {

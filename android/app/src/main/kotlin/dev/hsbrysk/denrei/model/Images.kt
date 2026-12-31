@@ -351,6 +351,13 @@ class ImageDraft {
             moved.value += 1
         }
 
+    /** All of them, for a draft of another Mac: an upload is on its own Mac only. */
+    fun handOverToAnotherMac(): List<ImageChip> {
+        resuming?.cancel()
+        forgetUploads()
+        return handOver()
+    }
+
     fun take(given: List<ImageChip>, host: HostConnection) {
         if (given.isEmpty()) return
         uploadedTo = host

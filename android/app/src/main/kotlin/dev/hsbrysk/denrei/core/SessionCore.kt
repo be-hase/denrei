@@ -76,7 +76,7 @@ class SessionCore {
         fun text(detail: JsonObject): JsonElement = ask("text", detail)
 
         /** What the core says to a question that is about no Mac: `Question` there. */
-        fun ask(what: String, with: JsonObject): JsonElement =
+        fun ask(what: String, with: JsonElement): JsonElement =
             Json.parseToJsonElement(Native.ask(jsonOf(what to with).toString().toByteArray()).decodeToString())
     }
 }

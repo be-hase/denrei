@@ -2,7 +2,6 @@ import SwiftUI
 import DenreiKit
 
 struct SettingsView: View {
-    @Environment(\.dismiss) private var dismiss
     @Environment(AppModel.self) private var model
     @State private var appLock = Settings.shared.appLock
     @State private var lockAfter = Settings.shared.appLockAfterMinutes
@@ -19,11 +18,6 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                if model.notifications.available, !model.hosts.isEmpty {
-                    Section {
-                        NavigationLink("Notifications") { NotificationsView() }
-                    }
-                }
                 Section("Security") {
                     Toggle("Lock the app", isOn: guarded($appLock, \.appLock, weakens: { $0 && !$1 }, needsPasscode: { $0 }))
                     if appLock {
@@ -90,7 +84,6 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("Settings")
-            .navigationBarTitleDisplayMode(.inline)
             // With the lock on, notifications leave the titles out.
             .onChange(of: appLock) { _, _ in model.notifications.changed() }
             .onChange(of: imageLongEdge) { _, v in Settings.shared.imageLongEdge = v }
@@ -99,11 +92,6 @@ struct SettingsView: View {
             .onChange(of: sendAfterDictation) { _, v in Settings.shared.sendAfterDictation = v }
             .onChange(of: readRepliesAloud) { _, v in Settings.shared.readRepliesAloud = v }
             .onChange(of: handsFree) { _, v in Settings.shared.handsFree = v }
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(role: .close) { dismiss() }
-                }
-            }
             .alert("Set a passcode first", isPresented: $needsPasscode) {
                 Button("OK") {}
             } message: {

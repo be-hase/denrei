@@ -14,6 +14,8 @@ extension Agent {
 /// Starts an agent on the Mac in one of its recent directories (docs/spec/07-ios-app.md#new-session).
 struct NewSessionView: View {
     let form: NewSessionForm
+    /// Another Mac was picked.
+    let pick: (HostConnection) -> Void
     /// With the id of the launch once the Mac took it.
     let launched: (String) -> Void
     @Environment(AppModel.self) private var model
@@ -33,6 +35,7 @@ struct NewSessionView: View {
         @Bindable var form = form
         NavigationStack {
             Form {
+                if model.hosts.count > 1 { macs.disabled(form.launching) }
                 Section {
                     Picker("Agent", selection: Binding { agent } set: { form.pick(agent: $0) }) {
                         Text(Agent.claude.displayName).tag(Agent.claude)
@@ -251,6 +254,31 @@ struct NewSessionView: View {
         form.opens = { [dismiss, launched] id in
             dismiss()
             launched(id)
+        }
+    }
+
+    private var macs: some View {
+        Section("Which Mac") {
+            ForEach(model.hosts) { mac in
+                let picked = mac === host
+                Button { if !picked { pick(mac) } } label: {
+                    HStack {
+                        Text(mac.hostName).foregroundStyle(mac.takesNewSession ? .primary : .secondary)
+                        Spacer()
+                        if mac.state != .online {
+                            Text(mac.away ? "Not Connected" : "Connecting…").font(.footnote).foregroundStyle(.secondary)
+                        }
+                        if picked {
+                            Image(systemName: "checkmark").foregroundStyle(.tint).fontWeight(.semibold)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!mac.takesNewSession)
+                .accessibilityAddTraits(picked ? .isSelected : [])
+            }
         }
     }
 

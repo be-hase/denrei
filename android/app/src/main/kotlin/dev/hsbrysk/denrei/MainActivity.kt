@@ -79,10 +79,7 @@ class MainActivity : FragmentActivity() {
         if (BuildConfig.DEBUG) intent.getStringExtra("denrei.services")?.let(app::servicesForTest)
         val session = intent.getStringExtra(SESSION)
         val host = intent.getStringExtra(HOST)
-        if (host != null && session != null && model.host(host) != null) {
-            model.openHost = host
-            model.openSession = host to session
-        }
+        if (host != null && session != null) model.openSession(host, session)
         Shared.of(intent, packageName)?.let(model::share)
         val link = intent.data ?: return
         // Asked about before anything is sent (PairSheet).

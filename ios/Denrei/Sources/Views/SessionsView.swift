@@ -1,9 +1,9 @@
 import DenreiKit
 import SwiftUI
 
-/// The sessions of one Mac, by section.
+/// The sessions of every Mac, or of the one picked above them, by section.
 struct SessionsView: View {
-    let host: HostConnection
+    let pair: () -> Void
     @Environment(AppModel.self) private var model
     @Environment(AppLock.self) private var lock
     @State private var renaming: SessionModel?
@@ -16,95 +16,148 @@ struct SessionsView: View {
     @State private var info: String?
     @State private var opened: SessionModel?
     /// A launch from this device, shown until its session is (`LaunchView`).
-    @State private var watching: String?
-    @State private var newSession: NewSessionForm?
-    @State private var endingSeveral = false
+    @State private var watching: LaunchOf?
     /// End for a session, while it is confirmed.
     @State private var ending: EndRequest?
-    @State private var endingLaunch: Launch?
+    @State private var endingLaunch: (launch: Launch, host: HostConnection)?
     @State private var disconnecting: SessionModel?
     /// The session whose conversation the Resume sheet starts again.
     @State private var resuming: ResumeForm?
     /// For what `OutboxSection` offers, which changes with time.
     @State private var now = Date.now
 
-    /// Opens the session the widget named, once it is listed.
+    /// The Macs whose sessions are listed.
+    private var hosts: [HostConnection] { model.listed }
+    /// Each row says which Mac it is of.
+    private var several: Bool { hosts.count > 1 }
+
+    /// Opens the session the widget or a notification named, once it is listed.
     private func openTarget() {
-        guard let target = model.openSession, target.host == host.id, let s = host.sessions[target.session] else { return }
-        model.openSession = nil
-        opened = s
+        guard let target = model.takeOpenSession() else { return }
+        watching = nil
+        opened = target.session
     }
 
-    /// Opens launch `id`, which a session's screen asked for, in place of that session.
-    private func show(launch id: String?) {
-        guard let id, host.openLaunch == id else { return }
-        host.openLaunch = nil
+    /// The Mac with a launch to open, which New Session or a session's screen asked for.
+    private var launchAsked: LaunchOf? {
+        for host in model.hosts { if let id = host.openLaunch { return LaunchOf(host: host, id: id) } }
+        return nil
+    }
+
+    /// Opens it, in place of that session.
+    private func showLaunch() {
+        guard let asked = launchAsked else { return }
+        asked.host.openLaunch = nil
         opened = nil
-        watching = id
+        watching = asked
+    }
+
+    /// Most recent first within each section, then by id, so that sessions with the same time keep
+    /// their places.
+    private func sessions(in section: SessionSection) -> [SessionModel] {
+        hosts.count == 1 ? hosts[0].sessions(in: section) : hosts.flatMap { $0.sessions(in: section) }
+            .sorted { ($0.lastActivity, $1.id, $1.host.id) > ($1.lastActivity, $0.id, $0.host.id) }
     }
 
     var body: some View {
-        withDialogs(list)
+        NavigationStack {
+            withDialogs(list)
+        }
     }
 
     private var list: some View {
+        rows
+            .navigationTitle("Sessions")
+            .navigationSubtitle(ConnectionSubtitle.text(hosts))
+            .task {
+                // The commands waiting: read off the main thread, every few seconds while shown.
+                while !Task.isCancelled {
+                    await model.refreshOutbox()
+                    now = .now
+                    try? await Task.sleep(for: .seconds(5))
+                }
+            }
+            .navigationDestination(item: $opened) { s in
+                SessionView(host: s.host, session: s)
+                    .onChange(of: launchAsked) { _, _ in showLaunch() }
+                    .toolbarVisibility(.hidden, for: .tabBar)
+            }
+            .navigationDestination(item: $watching) { of in
+                LaunchView(host: of.host, launchID: of.id)
+                    .onChange(of: launchAsked) { _, _ in showLaunch() }
+                    .toolbarVisibility(.hidden, for: .tabBar)
+            }
+            // The screen shown hears of it at once: this one may only once it shows again.
+            .onChange(of: launchAsked, initial: true) { _, _ in showLaunch() }
+            .onChange(of: model.hosts.map(\.id)) { _, ids in
+                closeForgotten(ids)
+            }
+            .toolbar {
+                // Offline too when a launch is kept unanswered or its refusal unread.
+                Button("New Session", systemImage: "plus") {
+                    if let host = model.hostForNewSession { model.startSession(on: host) }
+                }
+                .disabled(model.hostForNewSession == nil)
+            }
+            .sheet(item: $resuming) { form in
+                ResumeSheet(form: form)
+            }
+            .task(id: agentsToAsk) {
+                // Whether each Mac resumes conversations, for the agents of the sessions here.
+                for asked in agentsToAsk {
+                    guard let host = model.host(asked.host) else { continue }
+                    for agent in asked.agents where host.asksAgain(agent) { await host.loadModels(agent) }
+                }
+            }
+            .onChange(of: lock.locked) { _, locked in
+                // Nothing stays above the lock screen.
+                guard locked else { return }
+                resuming = nil
+                ending = nil
+                endingLaunch = nil
+                disconnecting = nil
+                renaming?.keep(name: newLabel)
+                renaming = nil
+            }
+            .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+                TextField("Label", text: $newLabel)
+                Button("Cancel", role: .cancel) {}
+                Button("Rename") {
+                    if let s = renaming { run(.sessionRename(session: s.id, label: newLabel), on: s.host) }
+                }
+            }
+            .alert("Couldn't do that", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+                Button("OK") {}
+            } message: {
+                Text(error ?? "")
+            }
+            .alert(info ?? "", isPresented: Binding(get: { info != nil }, set: { if !$0 { info = nil } })) {
+                Button("OK") {}
+            }
+    }
+
+    private var rows: some View {
         List {
-            if host.state != .online {
-                Section {
-                    ConnectionCard(host: host)
-                }
+            if model.hosts.count > 1 {
+                // To the screen's edges, past the sides the list keeps free.
+                Section { MacFilter() }.listSectionMargins(.horizontal, 0)
             }
-            OutboxSection(host: host, now: now)
-            FailedSharesSection(host: host.id)
-            if !host.hostNotices.isEmpty {
-                Section("From the Mac") {
-                    ForEach(host.hostNotices) { notice in
-                        let label = Label { Text(notice.text) } icon: {
-                            if notice.level == .warn {
-                                Image(systemName: "exclamationmark.triangle").foregroundStyle(Color.attentionMark)
-                            } else {
-                                Image(systemName: "info.circle")
-                            }
-                        }
-                        Group {
-                            // About a launch: its page, to End it again.
-                            if let launch = notice.launch, host.launches[launch] != nil {
-                                Button { watching = launch } label: { label }
-                                    .buttonStyle(.plain)
-                            } else {
-                                label
-                            }
-                        }
-                        .swipeActions {
-                            Button("Dismiss") { host.launching.dismiss(notice: notice.id) }
-                        }
-                    }
-                }
+            NoticeSection()
+            if model.hosts.isEmpty { NoMacs(pair: pair) }
+            connections
+            ForEach(hosts) { OutboxSection(host: $0, now: now) }
+            FailedSharesSection(host: model.onlyHost)
+            ForEach(hosts) { notices(of: $0) }
+            ForEach(hosts) { host in
+                StartingSection(host: host, named: several, watching: $watching) { endingLaunch = ($0, host) }
             }
-            StartingSection(host: host, watching: $watching) { endingLaunch = $0 }
             ForEach(SessionSection.allCases) { section in
-                let rows = host.sessions(in: section)
+                let rows = sessions(in: section)
                 if !rows.isEmpty {
                     Section {
                         if section != .ended || showsEnded {
-                            ForEach(rows) { s in
-                                Button {
-                                    opened = s
-                                } label: {
-                                    HStack {
-                                        SessionRow(session: s)
-                                        Image(systemName: "chevron.right")
-                                            .font(.footnote.bold())
-                                            .foregroundStyle(.tertiary)
-                                            .accessibilityHidden(true)
-                                    }
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .swipeActions(allowsFullSwipe: false) { swipe(for: s) }
-                                .contextMenu { menu(for: s) }
-                                .modifier(confirmations(of: s))
-                            }
+                            // Two Macs may have a session of the same id.
+                            ForEach(rows, id: \.self) { row(for: $0) }
                         }
                     } header: {
                         if section == .ended {
@@ -122,112 +175,97 @@ struct SessionsView: View {
                     }
                 }
             }
-            if host.state == .online, host.sessions.isEmpty, !host.launches.values.contains(where: { $0.state == .starting }) {
+            if hosts.contains(where: { $0.state == .online }),
+               hosts.allSatisfy({ $0.sessions.isEmpty && !$0.launches.values.contains { $0.state == .starting } }) {
                 ContentUnavailableView(
                     "No sessions",
                     systemImage: "terminal",
-                    description: Text("Tap + to start a new session, or to resume one of this Mac's conversations.")
+                    description: Text("Tap + to start a new session, or to resume a past conversation.")
                 )
             }
         }
-        .navigationTitle(host.hostName)
-        .navigationSubtitle(ConnectionSubtitle.text(host))
-        // The app connects to the Mac whose screens are open (until the host list shows).
-        .onAppear { model.shownHost = host.id }
-        .task {
-            // The commands waiting: read off the main thread, every few seconds while shown.
-            while !Task.isCancelled {
-                await model.refreshOutbox()
-                now = .now
-                try? await Task.sleep(for: .seconds(5))
+    }
+
+    /// A Mac was forgotten, here or there: nothing of it stays open. `ids`: those left.
+    private func closeForgotten(_ ids: [String]) {
+        func gone(_ host: HostConnection?) -> Bool { host.map { !ids.contains($0.id) } ?? false }
+        if gone(opened?.host) { opened = nil }
+        if gone(watching?.host) { watching = nil }
+        if gone(resuming?.host) { resuming = nil }
+        if gone(ending?.session.host) { ending = nil }
+        if gone(disconnecting?.host) { disconnecting = nil }
+        if gone(renaming?.host) { renaming = nil }
+        if gone(endingLaunch?.host) { endingLaunch = nil }
+    }
+
+    /// How connecting goes: of the one Mac listed, or of all of them while there is none to use.
+    @ViewBuilder private var connections: some View {
+        if let only = hosts.first, !several {
+            if only.state != .online {
+                Section { ConnectionCard(host: only, named: model.hosts.count > 1, showsSessions: !only.sessions.isEmpty) }
             }
+        } else if !hosts.contains(where: { $0.state == .online }) {
+            Section { ForEach(hosts) { UnconnectedRow(host: $0) } }
         }
-        .navigationDestination(item: $opened) { s in
-            SessionView(host: host, session: s)
-                .onChange(of: host.openLaunch) { _, id in show(launch: id) }
-        }
-        .navigationDestination(item: $watching) { id in
-            LaunchView(host: host, launchID: id)
-                .onChange(of: host.openLaunch) { _, id in show(launch: id) }
-        }
-        // The screen shown hears of it at once: this one may only once it shows again.
-        .onChange(of: host.openLaunch) { _, id in show(launch: id) }
-        .onChange(of: host.launching.changeRequest) { _, asked in
-            guard asked else { return }
-            host.launching.changeSeen()
-            newSession = host.newSession()
-        }
-        .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                // The rest, behind one button: ending several sessions, and the connection.
-                Menu("More", systemImage: "ellipsis") {
-                    if !host.ends.isEmpty {
-                        Button("End Sessions…", systemImage: "xmark.circle") { endingSeveral = true }
+    }
+
+    @ViewBuilder private func notices(of host: HostConnection) -> some View {
+        if !host.hostNotices.isEmpty {
+            Section {
+                ForEach(host.hostNotices) { notice in
+                    let label = Label { Text(notice.text) } icon: {
+                        if notice.level == .warn {
+                            Image(systemName: "exclamationmark.triangle").foregroundStyle(Color.attentionMark)
+                        } else {
+                            Image(systemName: "info.circle")
+                        }
                     }
-                    Section(ConnectionText.full(host, closed: model.closed.contains(host.id))) {
-                        ConnectionButton(host: host)
-                        HubLinkToggle(host: host)
+                    Group {
+                        // About a launch: its page, to End it again.
+                        if let launch = notice.launch, host.launches[launch] != nil {
+                            Button { watching = LaunchOf(host: host, id: launch) } label: { label }
+                                .buttonStyle(.plain)
+                        } else {
+                            label
+                        }
+                    }
+                    .swipeActions {
+                        Button("Dismiss") { host.launching.dismiss(notice: notice.id) }
                     }
                 }
-                .accessibilityValue(ConnectionText.full(host, closed: model.closed.contains(host.id)))
-                // Offline too when a launch is kept unanswered or its refusal unread.
-                Button("New Session", systemImage: "plus") { newSession = host.newSession() }
-                    .disabled(host.state != .online && host.unansweredLaunch == nil && host.settledLaunch?.refusal == nil)
+            } header: {
+                if several { Text(verbatim: host.hostName) } else { Text("From the Mac") }
             }
         }
-        .sheet(item: $newSession) { form in
-            NewSessionView(form: form) { id in watching = id }
-        }
-        .sheet(isPresented: $endingSeveral) {
-            EndSessionsView(host: host)
-        }
-        .sheet(item: $resuming) { form in
-            ResumeSheet(form: form)
-        }
-        .task(id: ResumeAsked(online: host.state == .online, agents: agentsToAsk)) {
-            // Whether the Mac resumes conversations, for the agents of the sessions here.
-            guard host.state == .online else { return }
-            for agent in agentsToAsk.sorted(by: { $0.rawValue < $1.rawValue }) where host.asksAgain(agent) {
-                await host.loadModels(agent)
+    }
+
+    private func row(for s: SessionModel) -> some View {
+        Button {
+            opened = s
+        } label: {
+            HStack {
+                SessionRow(session: s, named: several)
+                Image(systemName: "chevron.right")
+                    .font(.footnote.bold())
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
             }
+            .contentShape(Rectangle())
         }
-        .onChange(of: lock.locked) { _, locked in
-            // Nothing stays above the lock screen.
-            guard locked else { return }
-            newSession = nil
-            endingSeveral = false
-            resuming = nil
-            ending = nil
-            endingLaunch = nil
-            disconnecting = nil
-            renaming?.keep(name: newLabel)
-            renaming = nil
-        }
-        .alert("Rename", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
-            TextField("Label", text: $newLabel)
-            Button("Cancel", role: .cancel) {}
-            Button("Rename") {
-                if let s = renaming { run(.sessionRename(session: s.id, label: newLabel)) }
-            }
-        }
-        .alert("Couldn't do that", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
-            Button("OK") {}
-        } message: {
-            Text(error ?? "")
-        }
-        .alert(info ?? "", isPresented: Binding(get: { info != nil }, set: { if !$0 { info = nil } })) {
-            Button("OK") {}
-        }
+        .buttonStyle(.plain)
+        .swipeActions(allowsFullSwipe: false) { swipe(for: s) }
+        .contextMenu { menu(for: s) }
+        .modifier(confirmations(of: s))
     }
 
     /// The confirmations of End and Disconnect for `s`, on its row, which they point at.
     private func confirmations(of s: SessionModel) -> RowConfirmations {
         RowConfirmations(
-            session: s, host: host,
+            session: s,
             ending: Binding(get: { ending?.session == s ? ending : nil }, set: { if $0 == nil, ending?.session == s { ending = nil } }),
             disconnecting: Binding(get: { disconnecting == s }, set: { if !$0, disconnecting == s { disconnecting = nil } }),
-            end: { run($0.command, quiet: true) },
-            disconnect: { run(.sessionRcOff(session: s.id), quiet: true) })
+            end: { run($0.command, on: s.host, quiet: true) },
+            disconnect: { run(.sessionRcOff(session: s.id), on: s.host, quiet: true) })
     }
 
     /// The confirmation of End for a launch still starting, and what opens a session by itself.
@@ -237,21 +275,21 @@ struct SessionsView: View {
             LaunchView.endTitle,
             isPresented: Binding(get: { endingLaunch != nil }, set: { if !$0 { endingLaunch = nil } }),
             titleVisibility: .visible, presenting: endingLaunch
-        ) { launch in
+        ) { launch, host in
             Button("End", role: .destructive) {
                 // Taken: its page shows how it ends, and offers End again if the stop fails.
-                run(.sessionEnd(.launch(launch.id))) { watching = launch.id }
+                run(.sessionEnd(.launch(launch.id)), on: host) { watching = LaunchOf(host: host, id: launch.id) }
             }
-        } message: { launch in
+        } message: { launch, host in
             Text(LaunchView.endMessage(launch.agent, in: host))
         }
         .onChange(of: model.openSession, initial: true) { _, _ in openTarget() }
-        .onChange(of: host.sessions.count) { _, _ in
+        .onChange(of: model.hosts.reduce(0) { $0 + $1.sessions.count }) { _, _ in
             openTarget()
             #if DEBUG
             // For trying the app in the simulator: open the first session.
             if opened == nil, ProcessInfo.processInfo.environment["DENREI_OPEN_SESSION"] != nil {
-                opened = host.sessions.values.first
+                opened = model.hosts.lazy.flatMap(\.sessions.values).first
             }
             #endif
         }
@@ -259,7 +297,7 @@ struct SessionsView: View {
 
     /// Whether Ended is open.
     private var showsEnded: Bool {
-        endedShown ?? SessionSection.allCases.allSatisfy { $0 == .ended || host.sessions(in: $0).isEmpty }
+        endedShown ?? SessionSection.allCases.allSatisfy { $0 == .ended || sessions(in: $0).isEmpty }
     }
 
     /// The swipe buttons, from the edge: what applies of Resume, End and Disconnect, then
@@ -268,7 +306,7 @@ struct SessionsView: View {
     private func swipe(for s: SessionModel) -> some View {
         ForEach(s.actions, id: \.self) { action in
             switch action {
-            case .resume: Button("Resume") { resuming = host.resuming(s) }.tint(.accentColor)
+            case .resume: Button("Resume") { resuming = s.host.resuming(s) }.tint(.accentColor)
             // Not of the destructive role: the list would take the row away as if deleted, and
             // the confirmation on it with it.
             case .end:
@@ -284,7 +322,7 @@ struct SessionsView: View {
     private func menu(for s: SessionModel) -> some View {
         let actions = s.actions
         if actions.contains(.resume) {
-            Button("Resume", systemImage: "arrow.clockwise") { resuming = host.resuming(s) }
+            Button("Resume", systemImage: "arrow.clockwise") { resuming = s.host.resuming(s) }
         }
         Button("Rename", systemImage: "pencil") { rename(s) }
         if actions.contains(.disconnect) {
@@ -298,7 +336,7 @@ struct SessionsView: View {
     /// Ends `s`: at once, or after a confirmation when something is lost by it.
     private func end(_ s: SessionModel) {
         let request = EndRequest(session: s, command: s.endCommand)
-        if s.may.endAsks { ending = request } else { run(request.command, quiet: true) }
+        if s.may.endAsks { ending = request } else { run(request.command, on: s.host, quiet: true) }
     }
 
     private func rename(_ s: SessionModel) {
@@ -307,18 +345,21 @@ struct SessionsView: View {
     }
 
     private struct ResumeAsked: Equatable {
-        var online: Bool
-        var agents: Set<Agent>
+        var host: String
+        var agents: [Agent]
     }
 
-    /// The agents of the sessions here: whether the Mac resumes them says what Ended offers,
-    /// and what End and Disconnect say.
-    private var agentsToAsk: Set<Agent> {
-        Set(host.sessions.values.filter { $0.may.conversation != nil }.map(\.summary.agent))
+    /// The agents of the sessions of each connected Mac: whether it resumes them says what Ended
+    /// offers, and what End and Disconnect say.
+    private var agentsToAsk: [ResumeAsked] {
+        hosts.filter { $0.state == .online }.map { host in
+            let agents = Set(host.sessions.values.filter { $0.may.conversation != nil }.map(\.summary.agent))
+            return ResumeAsked(host: host.id, agents: agents.sorted { $0.rawValue < $1.rawValue })
+        }
     }
 
     /// `quiet`: what the Mac answers isn't shown.
-    private func run(_ op: Command.Op, quiet: Bool = false, then: @escaping () -> Void = {}) {
+    private func run(_ op: Command.Op, on host: HostConnection, quiet: Bool = false, then: @escaping () -> Void = {}) {
         Task {
             do {
                 // A stop with nothing to stop, or one already under way, says so.
@@ -332,10 +373,90 @@ struct SessionsView: View {
     }
 }
 
+/// A launch of a Mac, to show its page.
+private struct LaunchOf: Hashable, Identifiable {
+    let host: HostConnection
+    let id: String
+
+    static func == (a: Self, b: Self) -> Bool { a.host === b.host && a.id == b.id }
+    func hash(into hasher: inout Hasher) { hasher.combine(id) }
+}
+
+/// Above the list: every Mac's sessions, or those of one.
+private struct MacFilter: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        ScrollViewReader { scroll in
+            ScrollView(.horizontal) {
+                HStack(spacing: 8) {
+                    chip(nil)
+                    ForEach(model.hosts) { chip($0) }
+                }
+                .padding(.horizontal, 16)
+            }
+            .scrollIndicators(.hidden)
+            // One picked elsewhere may be out of sight.
+            .onChange(of: model.onlyHost, initial: true) { _, id in scroll.scrollTo(id ?? "", anchor: .center) }
+        }
+        .listRowInsets(EdgeInsets())
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
+    }
+
+    private func chip(_ host: HostConnection?) -> some View {
+        let picked = model.onlyHost == host?.id
+        return Button { model.onlyHost = host?.id } label: {
+            HStack(spacing: 6) {
+                if let host {
+                    StateDot(host: host)
+                    Text(verbatim: host.hostName)
+                } else {
+                    Text("All")
+                }
+            }
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(picked ? Color.white : .primary)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(picked ? Color.accentColor : Color(.secondarySystemGroupedBackground), in: .capsule)
+        }
+        .buttonStyle(.plain)
+        .id(host?.id ?? "")
+        .accessibilityAddTraits(picked ? .isSelected : [])
+        .accessibilityValue(host.map { ConnectionText.title($0) } ?? "")
+    }
+}
+
+/// A Mac that isn't connected, in a list of several with none to use.
+private struct UnconnectedRow: View {
+    let host: HostConnection
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        HStack(spacing: 12) {
+            HostIcon(host: host)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: host.hostName).font(.headline)
+                Text(ConnectionText.detail(host) ?? ConnectionText.title(host)).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if case .failed = host.shown {
+                Button("Try Again") { model.connect(host.id) }
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.small)
+            }
+        }
+    }
+}
+
 /// Launches still starting, from any device: each opens its `LaunchView`.
 private struct StartingSection: View {
     let host: HostConnection
-    @Binding var watching: String?
+    /// Says which Mac it is.
+    let named: Bool
+    @Binding var watching: LaunchOf?
     let end: (Launch) -> Void
 
     var body: some View {
@@ -347,7 +468,7 @@ private struct StartingSection: View {
             Section(starting.contains { $0.state == .failed } ? "Launches" : "Starting") {
                 ForEach(starting) { launch in
                     Button {
-                        watching = launch.id
+                        watching = LaunchOf(host: host, id: launch.id)
                     } label: {
                         HStack {
                             if launch.state == .failed {
@@ -358,9 +479,10 @@ private struct StartingSection: View {
                             }
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(URL(fileURLWithPath: launch.path).lastPathComponent).font(.headline)
-                                Text(launch.state == .failed
-                                     ? String(localized: "\(launch.agent.displayName) · failed")
-                                     : "\(launch.agent.displayName) · \(launch.device)")
+                                Text(verbatim: [launch.state == .failed
+                                    ? String(localized: "\(launch.agent.displayName) · failed")
+                                    : "\(launch.agent.displayName) · \(launch.device)", named ? host.hostName : nil]
+                                    .compactMap(\.self).joined(separator: " · "))
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
@@ -387,7 +509,6 @@ private struct StartingSection: View {
 
 private struct RowConfirmations: ViewModifier {
     let session: SessionModel
-    let host: HostConnection
     @Binding var ending: EndRequest?
     @Binding var disconnecting: Bool
     let end: (EndRequest) -> Void
@@ -414,6 +535,8 @@ private struct RowConfirmations: ViewModifier {
 
 private struct SessionRow: View {
     let session: SessionModel
+    /// Says which Mac it is on.
+    let named: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
     /// As wide as the widest agent's icon, so that the rows line up.
     @ScaledMetric private var iconWidth = 26.0
@@ -426,13 +549,14 @@ private struct SessionRow: View {
             : AnyLayout(HStackLayout(alignment: .top, spacing: 10))
         row {
             Image(systemName: s.agent == .codex ? "chevron.left.forwardslash.chevron.right" : "sparkle")
-                .foregroundStyle(.tint)
+                .foregroundStyle(session.host.away ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tint))
                 .frame(width: large ? nil : iconWidth)
                 .accessibilityLabel(s.agent.displayName)
             VStack(alignment: .leading, spacing: 2) {
                 let layout = large ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
                 layout {
                     Text(session.title).font(.headline).lineLimit(large ? 3 : 1)
+                        .foregroundStyle(session.host.away ? .secondary : .primary)
                         .fixedSize(horizontal: false, vertical: large)
                     if !large { Spacer() }
                     if session.lastActivity > .distantPast {
@@ -440,7 +564,7 @@ private struct SessionRow: View {
                             .font(.caption2).foregroundStyle(.secondary)
                     }
                 }
-                Text(Self.describe(session)).font(.caption).foregroundStyle(.secondary)
+                Text(Self.describe(session, named: named)).font(.caption).foregroundStyle(.secondary)
                 if let line = session.lastLine {
                     Text(line).font(.footnote).foregroundStyle(.secondary).lineLimit(large ? 3 : 1)
                 }
@@ -449,9 +573,9 @@ private struct SessionRow: View {
         .padding(.vertical, 2)
     }
 
-    /// The agent, the directory when the name is another, and where it runs when that isn't
-    /// the app's own: its state is the section's.
-    static func describe(_ session: SessionModel) -> String {
+    /// The agent, the directory when the name is another, where it runs when that isn't
+    /// the app's own, and with `named` its Mac: its state is the section's.
+    static func describe(_ session: SessionModel, named: Bool) -> String {
         let s = session.summary
         var parts = [s.agent.displayName]
         if session.title != session.directory { parts.append(session.directory) }
@@ -471,7 +595,33 @@ private struct SessionRow: View {
         } else if session.may.archived {
             parts.append(String(localized: "Archived"))
         }
-        return parts.joined(separator: " · ")
+        if named { parts.append(session.host.hostName) }
+        let text = parts.joined(separator: " · ")
+        return session.host.away ? String(localized: "\(text) (not connected)") : text
+    }
+}
+
+/// Instructions shared from other apps that won't be sent (of one Mac, or all), each with
+/// why, until the user discards it.
+struct FailedSharesSection: View {
+    let host: String?
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let failed = model.failedShares.filter { host == nil || $0.host == host }
+        if !failed.isEmpty {
+            Section("Shared, not sent") {
+                ForEach(failed) { share in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(share.text.isEmpty ? String(localized: "Images only") : share.text).lineLimit(2)
+                        Text(share.failure ?? "").font(.caption).foregroundStyle(.secondary)
+                    }
+                    .swipeActions {
+                        Button("Discard", role: .destructive) { model.discardShare(share.id) }
+                    }
+                }
+            }
+        }
     }
 }
 

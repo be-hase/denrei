@@ -33,7 +33,7 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
 
         data object Online : State
 
-        /** Waiting to try again, with the reason. */
+        /** Waiting to try again, or to be asked to ([gaveUp]), with the reason. */
         class Failed(private val say: () -> String) : State {
             val why: String get() = say()
         }
@@ -59,6 +59,26 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
     var state by mutableStateOf<State>(State.Offline)
         private set
     val online get() = state == State.Online
+
+    /** As many tries in a row failed as the core makes: it waits until the user asks, or the network changes. */
+    var gaveUp by mutableStateOf(false)
+        private set
+
+    /** How a try failed since the Mac was last online, or since the user asked to try. */
+    private var missed by mutableStateOf<State?>(null)
+
+    /**
+     * The state as it is shown: once a try failed, that it did and why, also while the Mac is tried
+     * again by itself, so that a Mac that is off doesn't change to connecting and back with each try.
+     */
+    val shown get() = if (state == State.Connecting) missed ?: state else state
+
+    /** Not connected, as shown. */
+    val away get() = shown != State.Online && shown != State.Connecting
+
+    /** Denrei for Mac's version, once it said so in this run of the app. */
+    var version by mutableStateOf<String?>(null)
+        private set
 
     /** When the try under way began, while connecting. */
     var connectingSince by mutableStateOf<Long?>(null)
@@ -153,10 +173,15 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
     // Sessions
 
     /** Most recent first, then by id, so that those of the same time keep their places. */
-    fun sessions(section: Section): List<SessionModel> = sessions.values.filter { it.section == section }
-        .sortedWith(compareByDescending<SessionModel> { it.lastActivity }.thenBy { it.id })
+    fun sessions(section: Section): List<SessionModel> = sessions.values.filter { it.section == section }.sortedWith(RECENT_FIRST)
 
     val needsAttention get() = sessions.values.count { it.section == Section.NEEDS_YOU }
+
+    /** When any of its sessions was last active. */
+    val lastActivity get() = sessions.values.maxOfOrNull { it.lastActivity } ?: 0
+
+    /** A launch has no answer yet, or was refused and that wasn't read: New Session tells, also offline. */
+    val hasLaunchToTell get() = launching.unanswered != null || launching.settled?.refusal != null
 
     /** Has the core do [what] in [session], and shows what changed. Its answer. */
     fun did(session: String, what: String, vararg fields: Pair<String, Any?>): JsonElement? = take(sessionCore.did(session, what, *fields))
@@ -237,6 +262,11 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
         }
     }
 
+    /** The user asked to try again: what failed before doesn't count. */
+    internal fun triesAgain() {
+        missed = null
+    }
+
     private fun changed(o: JsonObject) {
         val was = state
         val error = o.obj("error")?.let(::ConnectionFailed)
@@ -249,6 +279,8 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
             "failed" -> State.Failed { error?.connecting(name, hub).orEmpty() }
             else -> State.Offline
         }
+        gaveUp = o.isOn("gave_up")
+        missed = if (state == State.Connecting) missed else state.takeIf { it is State.Failed }
         knows()
         connectingSince = if (state != State.Connecting) null else connectingSince.takeIf { was == state } ?: System.currentTimeMillis()
         if (error != null) {
@@ -293,6 +325,7 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
         replaying = true
         name = w.name
         videoBytes = w.videoBytes
+        version = w.version
         take(sessionCore.said(json))
     }
 
@@ -489,6 +522,19 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
         }
     }
 
+    /** The directories its agents were used in last, whichever it was; null when the Mac says none. */
+    suspend fun recentDirectories(): List<RecentDirectory>? {
+        val lists = Agent.all.mapNotNull { agent ->
+            try {
+                jsonOf("agent" to agent, "data" to send(Op.launchCandidates(agent, null, null)).data)
+            } catch (_: Trouble) {
+                null
+            }
+        }
+        if (lists.isEmpty()) return null
+        return (SessionCore.ask("recent", JsonArray(lists)) as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.let(RecentDirectory::of) }
+    }
+
     // Launches
 
     val launching = Launching(this, kept)
@@ -614,6 +660,9 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
 
     companion object {
         private const val RESULT_TIMEOUT = 30_000L
+
+        /** By id too, so that those of the same time keep their places. */
+        val RECENT_FIRST = compareByDescending<SessionModel> { it.lastActivity }.thenBy { it.id }
 
         /** The most a channel message holds. */
         const val MAX_MESSAGE = 256 * 1024

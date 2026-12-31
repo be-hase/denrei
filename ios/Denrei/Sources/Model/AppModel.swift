@@ -12,13 +12,18 @@ final class AppModel: DeviceEvents {
     var pendingLink: String?
     /// What was written in the pairing sheet when the lock closed it, for its next opening.
     @ObservationIgnored var pairingWritten: (link: String, name: String)?
-    /// A host to show, such as one just paired.
-    var openHost: String?
-    /// A session to show, from the attention widget or a notification: its host's sessions open it once it is
-    /// listed.
-    var openSession: OpenTarget?
+    /// The tab in front.
+    var tab = AppTab.sessions
+    /// The one Mac whose sessions are listed; nil: those of all.
+    var onlyHost: String?
+    /// A session to show, from the attention widget or a notification: the list opens it once it is there.
+    private(set) var openSession: OpenTarget?
     /// What was shared to a session, waiting for a channel to its Mac.
     let outbox: Outbox
+    /// The shares with images a Mac the app had given up on was tried again for.
+    @ObservationIgnored var wantedFor: Set<String> = []
+    /// New Session, while it is open.
+    var newSession: NewSessionForm?
     /// Instructions shared from other apps that won't be sent, until discarded.
     var failedShares: [SharedInstruction] = []
     /// Something to tell the user in the list until dismissed: a Mac removed this device,
@@ -51,24 +56,6 @@ final class AppModel: DeviceEvents {
     /// Watches the network while the app is active.
     private var monitor: NWPathMonitor?
     private var network: (satisfied: Bool, interfaces: [String])?
-    /// The Mac whose screens are open: its sessions, or one of them, a launch. The app
-    /// connects to a Mac only while it is wanted (`wanted(_:)`), not to every paired one.
-    var shownHost: String? {
-        didSet {
-            guard let shownHost, shownHost != oldValue else { return }
-            // Opening a Mac asks to connect to it: the app connects to it while in the
-            // foreground, until the user closes the connection.
-            keep(shownHost)
-            want(shownHost)
-        }
-    }
-    /// The Macs the user opened or connected to: connected while the app is in the
-    /// foreground, until they close the connection.
-    private(set) var kept: Set<String> = []
-    /// Macs whose connection the user closed, until they open or connect to one again: not
-    /// connected for being shown or the only Mac either (`wanted(_:)`).
-    private(set) var closed: Set<String> = []
-
     init(
         store: HostStore = .standard, outbox: Outbox = Outbox(url: SharedPaths.outbox),
         unpairings: Unpairings = Unpairings(), notifications: Notifications = Notifications(),
@@ -98,12 +85,8 @@ final class AppModel: DeviceEvents {
     /// Shows `hosts` in place of the paired ones, which stay as stored (Demo.swift).
     func demo(_ hosts: [HostConnection]) { self.hosts = hosts }
 
-    /// Also which Macs the user connected to or closed, and the unpairings still to tell.
-    func demo(kept: Set<String>, closed: Set<String>, unpairing: [PendingUnpairing]) {
-        self.kept = kept
-        self.closed = closed
-        self.unpairing = unpairing
-    }
+    /// Also the unpairings still to tell.
+    func demo(unpairing: [PendingUnpairing]) { self.unpairing = unpairing }
     #endif
 
     /// Loads the keys, and with them the paired Macs and the device core.
@@ -148,9 +131,8 @@ final class AppModel: DeviceEvents {
     func becameActive() {
         active = true
         watchNetwork()
-        // What the share extension left counts in which Macs are wanted.
+        for h in hosts { h.start() }
         takeShares()
-        for h in hosts where wanted(h) { h.start() }
         notifications.becameActive()
         tellUnpaired()
         unpairingsChanged()
@@ -267,63 +249,43 @@ final class AppModel: DeviceEvents {
         removedByHost(connection)
     }
 
-    // MARK: Which Macs to connect to
+    // MARK: Connecting
 
-    /// Whether the app connects to `host`: it is the only Mac, its screens are open, or the
-    /// user opened or connected to it (`kept`), unless they closed its connection since; or
-    /// the user shared something to it that waits for a channel (in the outbox, or still
-    /// with the share extension). The other Macs wait until they are opened.
-    func wanted(_ host: HostConnection) -> Bool {
-        let now = Date.now.unixMilliseconds
-        return connects(host)
-            || outbox.entries(host: host.id).contains { !$0.stale(nowMS: now) }
-            || SharedPaths.shares.entries.contains {
-                $0.host == host.id && $0.failure == nil && now - $0.created <= OutboxEntry.staleAfter
-            }
-    }
-
-    /// Whether the app connects to `host` of the user's accord: it is the only Mac, its
-    /// screens are open, or the user opened or connected to it, and they haven't closed its
-    /// connection since. What `ConnectionButton` offers follows this.
-    func connects(_ host: HostConnection) -> Bool {
-        let open = hosts.count == 1 || shownHost == host.id || kept.contains(host.id)
-        return open && !closed.contains(host.id)
-    }
-
-    /// The user asked to connect to `id` (its row, or its screen): as opening it, it is kept
-    /// connected, and one waiting to try again tries now.
+    /// The user asked to connect to `id` (Try Again), or something goes to it now: one that waits
+    /// to try again, or gave up, tries now.
     func connect(_ id: String) {
-        // Gone meanwhile (a menu's action after the Mac was removed): nothing to keep.
-        guard let connection = host(id) else { return }
-        keep(id)
-        guard active else { return }
+        guard active, let connection = host(id) else { return }
         connection.connectNow()
         lookAround()
     }
 
-    /// `id` is connected while the app is in the foreground, until the user closes the
-    /// connection.
-    private func keep(_ id: String) {
-        closed.remove(id)
-        kept.insert(id)
-    }
-
-    /// The user closed the connection to `id`: it isn't connected again until they open it
-    /// or connect to it, or send it something.
-    func closeConnection(_ id: String) {
-        closed.insert(id)
-        kept.remove(id)
-        host(id)?.stop(sendOutbox: true)
-        lookAround()
-    }
-
-    /// Connects to the Mac `id` when the app is in the foreground and it is wanted: it was
-    /// opened, or something for it waits. It stays connected until the app goes to the
-    /// background, and connects again when the app comes back if it is still wanted.
+    /// Something new waits to go to the Mac `id`: if the app gave up on it, it is tried again.
     func want(_ id: String) {
-        guard active, let connection = host(id), wanted(connection) else { return }
-        connection.start()
-        lookAround()
+        guard host(id)?.gaveUp == true else { return }
+        connect(id)
+    }
+
+    // MARK: The one list
+
+    /// The Macs whose sessions are listed.
+    var listed: [HostConnection] {
+        guard let onlyHost, let only = host(onlyHost) else { return hosts }
+        return [only]
+    }
+
+    /// The Mac New Session begins with: one whose last launch still has something to tell, or else the
+    /// one used last.
+    var hostForNewSession: HostConnection? {
+        let able = listed.filter(\.takesNewSession)
+        let used = able.filter { $0.state == .online }.max { $0.lastActivity < $1.lastActivity }
+        return able.first(where: \.hasLaunchToTell) ?? used
+    }
+
+    /// Opens New Session, with a directory of the Mac's picked if there is one.
+    func startSession(on host: HostConnection, in recent: RecentDirectory? = nil) {
+        let form = host.newSession()
+        if let recent { form.place(recent) }
+        newSession = form
     }
 
     // MARK: Pairing
@@ -377,11 +339,11 @@ final class AppModel: DeviceEvents {
         let connection = connection(for: stored, earlierLinks: device.call("last_link").number ?? 0)
         hosts = hosts.filter { $0 !== old } + [connection]
         old?.left()
+        old?.forgotten()
         // Not to be told it was unpaired: it holds this device again.
         telling.remove(id)
         unpairings.remove(id)
         notifications.changed()
-        openHost = connection.id
         if active { connection.start() }
         lookAround()
     }
@@ -419,7 +381,18 @@ final class AppModel: DeviceEvents {
     func open(host: String, session: String) {
         guard self.host(host) != nil else { return }
         openSession = OpenTarget(host: host, session: session)
-        openHost = host
+        want(host)
+        tab = .sessions
+        // Until it is there: how its Mac's connection goes shows above the sessions of that Mac.
+        onlyHost = host
+    }
+
+    /// The session to show, once it is listed. The list has every Mac's again.
+    func takeOpenSession() -> (host: HostConnection, session: SessionModel)? {
+        guard let target = openSession, let host = host(target.host), let session = host.sessions[target.session] else { return nil }
+        openSession = nil
+        onlyHost = nil
+        return (host, session)
     }
 
     /// Forgets a host (Forget): it goes from the list at once, and the Mac is told, so it
@@ -510,6 +483,7 @@ final class AppModel: DeviceEvents {
     private func drop(_ connection: HostConnection) {
         connection.left()
         hosts.removeAll { $0 === connection }
+        connection.forgotten()
         notifications.changed()
         notifications.forgot(host: connection.id)
         Task { [id = connection.host.id] in await ImageCache.shared.forget(host: id) }
@@ -524,11 +498,8 @@ final class AppModel: DeviceEvents {
             }.value
             await self?.refreshOutbox()
         }
-        if shownHost == connection.id { shownHost = nil }
-        kept.remove(connection.id)
-        closed.remove(connection.id)
-        // The one left is the only Mac.
-        for h in hosts { want(h.id) }
+        if onlyHost == connection.id { onlyHost = nil }
+        if openSession?.host == connection.id { openSession = nil }
         lookAround()
     }
 
@@ -540,10 +511,6 @@ final class AppModel: DeviceEvents {
             notifications.connected(to: connection, fresh: fresh)
         }
         connection.needsYouChanged = { [weak self] in self?.shareSessions() }
-        connection.stillWanted = { [weak self, weak connection] in
-            guard let self, let connection else { return false }
-            return wanted(connection)
-        }
         connection.sharedNotSent = { [weak self] _, text in
             guard let self else { return }
             failedShares = SharedPaths.shares.entries.filter { $0.failure != nil }
@@ -582,6 +549,7 @@ final class AppModel: DeviceEvents {
     func sendAgain(_ entry: OutboxEntry) async {
         let outbox = outbox
         await Task.detached(priority: .userInitiated) { _ = try? outbox.renew(entry.commandID, nowMS: Date.now.unixMilliseconds) }.value
+        want(entry.host)
         host(entry.host)?.flushOutbox()
         await refreshOutbox()
     }
@@ -646,6 +614,9 @@ final class BackgroundTask {
         id = .invalid
     }
 }
+
+/// The app's tabs.
+enum AppTab: Hashable { case sessions, macs, settings }
 
 /// A session to open.
 struct OpenTarget: Equatable {

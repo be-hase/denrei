@@ -22,7 +22,7 @@ Each record states a decision, its context and its consequences, with the date i
 | [0016](0016-approvals-wait-until-the-user-is-at-the-mac.md) | Approvals of PC-started turns wait until the user is at the Mac | Superseded by [0025](0025-no-agent-plugins.md) |
 | [0017](0017-signaling-through-a-relay.md) | Signaling through a relay the Mac stays connected to, and no push notifications | Accepted, amended by [0034](0034-notifications-when-work-waits-for-the-user.md) |
 | [0018](0018-reaching-a-mac-through-another-mac.md) | Reaching a local-only Mac through another Mac on its network | Accepted, amended by [0034](0034-notifications-when-work-waits-for-the-user.md) |
-| [0019](0019-letting-connections-go-in-the-background.md) | Letting connections go in the background | Accepted |
+| [0019](0019-letting-connections-go-in-the-background.md) | Letting connections go in the background | Accepted, amended by [0038](0038-one-list-for-every-mac.md) |
 | [0020](0020-waking-launched-claude-sessions.md) | Waking launched Claude sessions by restarting them, for an instruction | Superseded by [0024](0024-the-daemon-runs-device-sessions.md) |
 | [0021](0021-slash-commands-from-a-device.md) | Slash commands from a device: the model runs custom ones, the daemon runs built-ins | Accepted, amended on 2026-12-21, by [0024](0024-the-daemon-runs-device-sessions.md), by [0025](0025-no-agent-plugins.md) and by [0026](0026-side-chats.md) |
 | [0022](0022-codex-permission-modes.md) | Codex permission modes in Claude Code's names, and never full access | Accepted, amended by [0024](0024-the-daemon-runs-device-sessions.md) and [0025](0025-no-agent-plugins.md) |
@@ -41,3 +41,4 @@ Each record states a decision, its context and its consequences, with the date i
 | [0035](0035-the-iphone-app-on-the-device-core.md) | The iPhone app connects through the device core in Rust | Accepted |
 | [0036](0036-the-android-app-comes-from-github.md) | The Android app comes from GitHub Releases first | Accepted |
 | [0037](0037-stills-of-videos-from-our-own-program.md) | Stills of videos come from a small program of our own | Accepted |
+| [0038](0038-one-list-for-every-mac.md) | One list for every Mac, each connected to by itself | Accepted |

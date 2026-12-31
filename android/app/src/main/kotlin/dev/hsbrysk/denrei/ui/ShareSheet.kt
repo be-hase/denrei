@@ -1,6 +1,5 @@
 package dev.hsbrysk.denrei.ui
 
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -31,9 +30,7 @@ fun ShareSheet(shared: Shared, onDismiss: () -> Unit) {
         shared.images.forEach { uri ->
             session.images.add(model.preferences.images) { resolver.openInputStream(uri)?.use { it.readImage() } }
         }
-        if (!host.online) model.connect(host.id)
-        model.openHost = host.id
-        model.openSession = host.id to session.id
+        model.openSession(host.id, session.id)
         onDismiss()
     }
     FullSheet(tr("Send to a Session"), onDismiss) { padding ->
@@ -61,7 +58,7 @@ fun ShareSheet(shared: Shared, onDismiss: () -> Unit) {
                     item("away-${host.id}") {
                         Group {
                             Quiet(ConnectionText.title(host), Modifier.padding(16.dp))
-                            if (!model.connects(host)) Row(Modifier.padding(start = 16.dp, bottom = 10.dp)) { RowConnectionButton(host) }
+                            if (host.away) SmallButton(tr("Try Again")) { model.connect(host.id) }
                         }
                     }
                 }

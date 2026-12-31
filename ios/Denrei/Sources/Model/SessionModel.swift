@@ -35,7 +35,9 @@ struct Instruction: Decodable {
 final class SessionModel: Identifiable {
     let id: String
     /// The Mac it is of, which has the core.
-    @ObservationIgnored unowned let host: HostConnection
+    /// A screen that still shows the session of a Mac just forgotten has it too: `HostConnection.forgotten`
+    /// lets go of the sessions then.
+    @ObservationIgnored let host: HostConnection
     private(set) var summary: SessionSummary
     private(set) var section = SessionSection.idle
 

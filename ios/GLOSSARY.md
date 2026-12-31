@@ -34,7 +34,7 @@ The apps are in English (the source) and Japanese. These are the words their Jap
 | Launch | 起動 | Starting a session's agent. A session the app started, where it matters: アプリから起動 (not デバイスから起動) |
 | Start (a session) | 開始 | In the timeline: デバイスからセッションを開始しました |
 | Disconnect (a session) | 接続解除 | Only for a session attached at a Mac with Denrei 0.1.4 or older, whose agent keeps running there. Any other is ended (終了) |
-| Connect, close the connection (to a Mac) | 接続、切断 | Not 接続解除, which is for a session |
+| Connect (to a Mac) | 接続 | The app does it by itself. Connected 接続済み, Not Connected 未接続, Try Again 再試行. Not 接続解除, which is for a session |
 | Remote control | リモートコントロール | Not in the app's own texts: a session is started, resumed or ended. Only in what older Macs say |
 | Instruction | 指示 | What the user sends to an agent |
 | Prompt | 指示 | The first instruction of a launched session |
@@ -46,7 +46,7 @@ The apps are in English (the source) and Japanese. These are the words their Jap
 | Plan mode | プランモード | The Plan permission mode (Claude Code's and Codex's), which `/plan` switches to |
 | Compact (a conversation) | 圧縮 | Compacting: 圧縮中 |
 | Reply | 返信 | What an agent writes: 返答 |
-| Notification | 通知 | What the system shows for a Mac. Its page in Settings: 通知 |
+| Notification | 通知 | What the system shows for a Mac. Its part of a Mac's page: 通知 |
 | Work waits for you | 対応が必要なとき | The switch, and the group of notifications: 承認待ち, 質問, エラー, 指示が配信されなかった. Something needs you in Denrei: Denreiで対応が必要です |
 | Work is finished | 作業が終わったとき | The switch. The notification: 作業が終わりました |
 | Subagent | サブエージェント | |
@@ -79,7 +79,7 @@ The apps are in English (the source) and Japanese. These are the words their Jap
 | Relay (the gateway's) | 中継 | |
 | Hub | ハブ | A Mac that connects devices to the other Macs on its network. Through a hub: <hub>経由 |
 | Personal Hotspot | インターネット共有 | Apple's name for it |
-| Settings | 設定 | |
+| Sessions, Macs, Settings (the tabs) | セッション、Mac、設定 | |
 | Acknowledgements | 謝辞 | The licenses of the code the apps are built from |
 
 - Sentences end in です or ます. Buttons, titles and states are nouns.

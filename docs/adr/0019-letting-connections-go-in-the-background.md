@@ -1,6 +1,6 @@
 # ADR-0019: Letting connections go in the background
 
-- Status: Accepted
+- Status: Accepted, amended by [ADR-0038](0038-one-list-for-every-mac.md)
 - Date: 2026-12-21
 - Supersedes: [ADR-0014](0014-staying-connected-in-the-background.md)
 

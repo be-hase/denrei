@@ -37,7 +37,7 @@ Claude Code and Codex both have official remote control features. Some environme
 | --- | --- |
 | The daemon (`denrei`, Rust) | Runs the sessions you start or resume from the phone: Claude Code as a process of its own, Codex as a thread on your own Codex app-server. Passes on your instructions and your answers to approvals, and keeps each session's event log for the phone |
 | Denrei for Mac | A menu bar app that runs the daemon, and shows pairing and status |
-| The Denrei iOS app | Pairs with the Mac by QR code, shows the sessions and their approvals, and connects to the Macs you keep connected whenever it is open |
+| The Denrei iOS app | Pairs with the Mac by QR code, shows the sessions and their approvals, and connects to your Macs whenever it is open |
 | The Denrei Android app | The same on Android, with the device side of the protocol and the sessions from the Rust workspace |
 | The gateway | A small Cloudflare Worker that the daemon keeps a connection to. It relays the sealed requests that let the two sides find each other over the internet, and stores nothing |
 

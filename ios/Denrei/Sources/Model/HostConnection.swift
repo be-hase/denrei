@@ -92,9 +92,6 @@ final class HostConnection: Identifiable {
     /// The channel caught up, or goes on after a break (`fresh` false): what waits for a channel
     /// can go.
     var caughtUpHook: ((_ fresh: Bool) -> Void)?
-    /// Whether the app still wants this Mac (`AppModel.wanted`): a try that failed is made
-    /// again only then.
-    var stillWanted: (() -> Bool)?
     /// The last try was refused in cleartext ("this device is not paired", say): shown, never
     /// acted on, with a way to forget the Mac here.
     private(set) var refused = false
@@ -124,9 +121,18 @@ final class HostConnection: Identifiable {
     /// The channel is there, and what it begins with (`welcome`, or `resumed`) comes next: the Mac
     /// shows as connected with that.
     private var arriving: LinkState?
-    /// A try failed, or a channel was lost, since the start: another is made only while the app
-    /// still wants the Mac (`stillWanted`).
-    private var tried = false
+    /// As many tries in a row failed as the core makes: it waits until it is asked again
+    /// (`connectNow`), or the network changes.
+    private(set) var gaveUp = false
+    /// How a try failed since the Mac was last online, or since the user asked to try.
+    private var missed: State?
+    /// The state as it is shown: once a try failed, that it did and why, also while the Mac is tried
+    /// again by itself, so that a Mac that is off doesn't change to connecting and back with each try.
+    var shown: State { state == .connecting ? missed ?? state : state }
+    /// Not connected, as shown.
+    var away: Bool { shown != .online && shown != .connecting }
+    /// Denrei for Mac's version, once it said so in this run of the app.
+    private(set) var version: String?
     /// The stops the core hasn't said to be over: until then, what it says is of before them.
     private var stopping = 0
     /// The last `stop` while it still sends the outbox: the core hasn't been told yet.
@@ -189,6 +195,17 @@ final class HostConnection: Identifiable {
         sessions.values.count { $0.section == .needsYou }
     }
 
+    /// The Mac isn't paired any more, or anew with another connection: the sessions of this one
+    /// go once no screen shows them.
+    func forgotten() { sessions = [:] }
+
+    /// When any of its sessions was last active.
+    var lastActivity: Date { sessions.values.map(\.lastActivity).max() ?? .distantPast }
+
+    /// A launch has no answer yet, or was refused and that wasn't read: New Session tells, also offline.
+    var hasLaunchToTell: Bool { unansweredLaunch != nil || settledLaunch?.refusal != nil }
+    var takesNewSession: Bool { state == .online || hasLaunchToTell }
+
     // MARK: Lifecycle
     /// How the link to the Mac is, as the core says it (`daemon/crates/denrei-device/src/link.rs`).
     private struct LinkState: Decodable {
@@ -197,6 +214,8 @@ final class HostConnection: Identifiable {
         let kind: Kind
         /// The channel lost its transport and is kept: what was asked on it may still be answered.
         let kept: Bool
+        /// It failed too often in a row to be tried again unasked.
+        let gaveUp: Bool
         /// The name of the hub the try, or the channel, goes through.
         let hub: String?
         let progress: InternetProgress?
@@ -207,6 +226,7 @@ final class HostConnection: Identifiable {
             let o = try CoreObject(decoder)
             kind = try o("state")
             kept = try o.on("kept")
+            gaveUp = try o.on("gave_up")
             hub = try o.some("hub")
             progress = try o.some("progress")
             error = try (o.some("error") as JSONValue?).map(ConnectionFailed.init)
@@ -218,11 +238,12 @@ final class HostConnection: Identifiable {
         }
     }
 
-    /// Connects, and reconnects until `stop()`.
+    /// Connects, and again when the channel is lost, until `stop()`. After a few tries in a row that
+    /// failed, only once asked to (`gaveUp`).
     func start() {
         guard !wanted, device != nil else { return }
         wanted = true
-        tried = false
+        gaveUp = false
         state = .connecting
         guard up else { return connect() }
         // The last stop still sends the outbox: the connection goes on in its place.
@@ -239,11 +260,12 @@ final class HostConnection: Identifiable {
     }
 
     /// The Mac may be found on the local network, and isn't connected there.
-    var looksAround: Bool { wanted && !(state == .online && path == .local) }
+    var looksAround: Bool { wanted && !gaveUp && !(state == .online && path == .local) }
 
     /// The user asked to connect: one waiting to try again (or that stopped trying) tries
     /// now.
     func connectNow() {
+        missed = nil
         guard wanted else { return start() }
         if state != .online, state != .connecting { connect() }
     }
@@ -255,6 +277,8 @@ final class HostConnection: Identifiable {
     @discardableResult
     func stop(sendOutbox: Bool = false, keep: Bool = false) -> Task<Void, Never>? {
         wanted = false
+        gaveUp = false
+        missed = nil
         lastSend = nil
         arriving = nil
         failPending(ConnectionFailed.closed)
@@ -336,16 +360,6 @@ final class HostConnection: Identifiable {
         outbox.entries(host: id).filter { !$0.stale(nowMS: Date.now.unixMilliseconds) }
     }
 
-    /// The app no longer wants this Mac (`stillWanted`): it isn't tried again until the next
-    /// `start()`. A channel that is kept stays, and so do commands waiting for their results.
-    private func unwanted() -> Bool {
-        guard stillWanted?() == false else { return false }
-        Log.shared.add("host \(id.prefix(6)): no longer wanted; not tried again")
-        wanted = false
-        disconnect(keep: true)
-        return true
-    }
-
     /// What the core says of this Mac: `link` is the number of the link that says it, 0 for none.
     func heard(link: Int64, _ kind: String, _ json: Data) {
         guard link == 0 || link > earlierLinks else { return }
@@ -393,25 +407,18 @@ final class HostConnection: Identifiable {
     private func follow(_ now: LinkState) {
         switch now.kind {
         case .online:
-            tried = true
             // Moved to another path while it is up.
             if state == .online { show(now) } else { arriving = now }
         case .connecting:
             arriving = nil
-            // Another try, not how far this one has got.
-            if now.progress == nil, tried, unwanted() {
-                if state == .connecting || state == .online { state = .offline }
-                path = nil
-                progress = nil
-                return
-            }
+            gaveUp = false
             triedHub = now.hub
             path = nil
             progress = now.progress
             state = .connecting
         case .failed:
             arriving = nil
-            tried = true
+            gaveUp = now.gaveUp
             let error = now.error ?? .disconnected
             // Not for one that says which side to update: forgetting the Mac wouldn't help.
             refused = error.refused && error.outdated == nil
@@ -429,12 +436,11 @@ final class HostConnection: Identifiable {
             progress = nil
             if !now.kept { failPending(error) }
             state = .failed(explain(error))
+            missed = state
             if error.code == "pair_again" {
                 // Nothing to look for: the core stopped trying.
                 wanted = false
                 up = false
-            } else {
-                _ = unwanted()
             }
         case .offline:
             // The core stopped of itself.
@@ -448,6 +454,7 @@ final class HostConnection: Identifiable {
         arriving = nil
         show(now)
         progress = nil
+        missed = nil
         state = .online
     }
 
@@ -558,6 +565,7 @@ final class HostConnection: Identifiable {
         outdated = nil
         outdatedByMac = false
         hostName = w.host.name
+        version = w.host.version.isEmpty ? nil : w.host.version
         videoBytes = w.host.videoBytes
         arrive()
         #if DEBUG

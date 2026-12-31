@@ -87,8 +87,8 @@ extension AppModel {
                     // Too old to go (and not being sent): not sent, without a channel for it.
                     connection.sharedRefused(entry, SharedTooOld().localizedDescription)
                 } else {
-                    // Its images go over the channel only.
-                    want(entry.host)
+                    // Its images go over the channel only. Tried for once: this is looked at often.
+                    if wantedFor.insert(entry.id).inserted { want(entry.host) }
                 }
                 continue
             }

@@ -171,26 +171,34 @@ fun Screen(
     onBack: (() -> Unit)?,
     actions: @Composable RowScope.() -> Unit = {},
     close: Boolean = false,
+    /** Under the title, where it stays. */
+    below: @Composable () -> Unit = {},
     floating: @Composable () -> Unit = {},
     bottom: @Composable () -> Unit = {},
     content: @Composable (PaddingValues) -> Unit,
 ) = Scaffold(
     topBar = {
-        TopAppBar(
-            title = title,
-            navigationIcon = {
-                if (onBack != null) {
-                    IconButton(onBack) {
-                        if (close) {
-                            Icon(Icons.Default.Close, tr("Close"))
-                        } else {
-                            Icon(Icons.AutoMirrored.Default.ArrowBack, tr("Back"))
+        // Rows scroll under it.
+        Surface {
+            Column {
+                TopAppBar(
+                    title = title,
+                    navigationIcon = {
+                        if (onBack != null) {
+                            IconButton(onBack) {
+                                if (close) {
+                                    Icon(Icons.Default.Close, tr("Close"))
+                                } else {
+                                    Icon(Icons.AutoMirrored.Default.ArrowBack, tr("Back"))
+                                }
+                            }
                         }
-                    }
-                }
-            },
-            actions = actions,
-        )
+                    },
+                    actions = actions,
+                )
+                below()
+            }
+        }
     },
     bottomBar = bottom,
     floatingActionButton = floating,

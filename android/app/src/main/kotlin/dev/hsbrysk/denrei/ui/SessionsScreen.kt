@@ -6,6 +6,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -14,9 +15,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Cancel
@@ -31,15 +33,18 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -47,6 +52,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -74,201 +81,264 @@ import kotlinx.coroutines.launch
 
 /** What a screen of sessions asks, one thing at a time. */
 private sealed interface Asked {
-    data class Rename(val session: SessionModel) : Asked
+    /** The Mac it is about, if one. */
+    val host: HostConnection? get() = null
 
-    data class End(val session: SessionModel, val op: Op) : Asked
+    data class Rename(val session: SessionModel) : Asked {
+        override val host get() = session.host
+    }
 
-    data class EndLaunch(val launch: Launch) : Asked
+    data class End(val session: SessionModel, val op: Op) : Asked {
+        override val host get() = session.host
+    }
 
-    data class Disconnect(val session: SessionModel) : Asked
+    data class EndLaunch(override val host: HostConnection, val launch: Launch) : Asked
 
-    data class Trouble(val text: String) : Asked
+    data class Disconnect(val session: SessionModel) : Asked {
+        override val host get() = session.host
+    }
 
-    data class Info(val text: String) : Asked
+    data class Trouble(override val host: HostConnection, val text: String) : Asked
+
+    data class Info(override val host: HostConnection, val text: String) : Asked
 }
 
-/** The sessions of one Mac, by section. */
+/** The sessions of all Macs in one list, by section, or those of the Mac picked above it (docs/spec/07-ios-app.md#sessions). */
 @Composable
-fun SessionsScreen(host: HostConnection, screens: Screens) {
+fun SessionsScreen(screens: Screens) {
     val model = LocalShell.current.model
     var asked by remember { mutableStateOf<Asked?>(null) }
-    var menu by remember { mutableStateOf(false) }
-    var newSession by rememberSaveable { mutableStateOf(false) }
-    var endingSeveral by remember { mutableStateOf(false) }
     var resuming by remember { mutableStateOf<SessionModel?>(null) }
     /** Opened or folded by the user; until then it is folded while there is anything above it. */
     var endedShown by rememberSaveable { mutableStateOf<Boolean?>(null) }
-    val others = Section.entries.filter { it != Section.ENDED }.map { it to host.sessions(it) }.filter { it.second.isNotEmpty() }
-    val ended = host.sessions(Section.ENDED)
+    val listed = model.listed
+    // A row says which Mac it is of when that isn't plain from the list.
+    val named = listed.size > 1
+    val others = Section.entries.filter { it != Section.ENDED }.map { it to model.sessions(it) }.filter { it.second.isNotEmpty() }
+    val ended = model.sessions(Section.ENDED)
     val showsEnded = endedShown ?: others.isEmpty()
 
     /** [quiet]: what the Mac answers isn't shown. */
-    fun run(op: Op, quiet: Boolean = false, kind: LaunchRefusal.Kind? = null, then: () -> Unit = {}) {
+    fun run(host: HostConnection, op: Op, quiet: Boolean = false, kind: LaunchRefusal.Kind? = null, then: () -> Unit = {}) {
         main.launch {
             try {
                 val result = host.send(op)
-                if (!quiet) result.message?.let { asked = Asked.Info(it.userText) }
+                if (!quiet) result.message?.let { asked = Asked.Info(host, it.userText) }
                 then()
             } catch (e: Trouble) {
-                asked = Asked.Trouble(kind?.let { LaunchRefusal.text(e, it) } ?: e.userText)
+                // One forgotten meanwhile has nothing left to say.
+                if (host in model.hosts) asked = Asked.Trouble(host, kind?.let { LaunchRefusal.text(e, it) } ?: e.userText)
             }
         }
     }
 
     fun end(session: SessionModel) {
-        val op = host.endCommand(session)
-        if (session.may.endAsks) asked = Asked.End(session, op) else run(op, true, LaunchRefusal.Kind.END)
+        val op = session.host.endCommand(session)
+        if (session.may.endAsks) asked = Asked.End(session, op) else run(session.host, op, true, LaunchRefusal.Kind.END)
     }
 
-    // The app connects to the Mac whose screens are open.
-    OpensSession(host, screens)
-    val agents = ended.filter { it.may.conversation != null }.map { it.summary.agent }.toSet() +
-        others.flatMap { it.second }.filter { it.may.conversation != null }.map { it.summary.agent }
-    LaunchedEffect(host.online, agents) {
-        // Whether the Mac resumes conversations says what Ended offers, and what End says.
-        if (host.online) agents.sorted().filter(host::asksAgain).forEach { host.loadModels(it) }
-    }
-    LaunchedEffect(host.launching.changeRequest) {
-        if (host.launching.changeRequest) {
-            host.launching.changeSeen()
-            newSession = true
-        }
+    for (host in listed) key(host.id) { AsksWhatItTakes(host) }
+
+    @Composable
+    fun Row(session: SessionModel) = Group {
+        SessionRow(
+            session, named, { screens.session(session.host, session.id) }, { resuming = session },
+            { asked = Asked.Rename(session) }, { asked = Asked.Disconnect(session) }, { end(session) },
+        )
     }
 
     Screen(
         {
             Column {
-                Text(host.name, maxLines = 1, overflow = Ellipsis)
-                Quiet(ConnectionText.title(host), maxLines = 1)
+                Text(tr("Sessions"), maxLines = 1)
+                if (listed.isNotEmpty()) Quiet(ConnectionText.of(listed), maxLines = 1)
             }
         },
-        screens::back,
-        actions = {
-            // Offline too, when a launch is kept unanswered or its refusal unread.
-            IconButton(
-                { newSession = true },
-                enabled = host.online || host.launching.unanswered != null || host.launching.settled?.refusal != null,
-            ) { Icon(Icons.Default.Add, tr("New Session")) }
-            Box {
-                IconButton({ menu = true }) { Icon(Icons.Default.MoreVert, tr("More")) }
-                DropdownMenu(menu, { menu = false }) {
-                    if (host.ends.isNotEmpty()) {
-                        MenuItem(tr("End Sessions…"), Icons.Default.Cancel) {
-                            menu = false
-                            endingSeveral = true
-                        }
-                        HorizontalDivider()
-                    }
-                    ConnectionMenuItems(host) { menu = false }
-                }
-            }
-        },
+        null,
+        below = { if (model.hosts.size > 1) Filter() },
+        floating = { if (model.hosts.isNotEmpty()) NewSessionButton(model.hostForNewSession) { screens.newSession(it, null) } },
+        bottom = { Tabs(screens) },
     ) { padding ->
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = padding.above(24.dp)) {
-            if (!host.online) item("connection") { ConnectionCard(host) }
-            val notices = host.launching.notices
-            if (notices.isNotEmpty()) {
-                item("from-mac") {
-                    SectionTitle(tr("From the Mac"))
-                    Group {
-                        for (notice in notices) {
-                            val launch = notice.launch?.takeIf { it in host.launches }
-                            ListRow(
-                                launch?.let { { screens.launch(host, it) } },
-                                leading = {
-                                    val warns = notice.level != Level.INFO
-                                    Icon(
-                                        if (warns) Icons.Default.Warning else Icons.Default.Info, null, Modifier.size(20.dp),
-                                        if (warns) signals.attention else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                },
-                                trailing = {
-                                    IconButton({ host.launching.dismiss(notice.id) }) { Icon(Icons.Default.Close, tr("Dismiss")) }
-                                },
-                            ) { Text(notice.text, style = MaterialTheme.typography.bodyMedium) }
-                        }
+        // The last row can be scrolled clear of the button.
+        LazyColumn(Modifier.fillMaxSize(), contentPadding = padding.above(88.dp)) {
+            // One item, and never empty: what comes in it is in sight for a list that isn't scrolled.
+            item("above") {
+                Column(Modifier.heightIn(min = 1.dp)) {
+                    model.notice?.let { Notice(it) }
+                    if (model.hosts.isEmpty()) NoMacs(screens.pair)
+                    val one = listed.singleOrNull()
+                    if (one != null && !one.online) {
+                        ConnectionCard(one, named = model.hosts.size > 1, showsSessions = one.sessions.isNotEmpty())
+                    } else if (listed.isNotEmpty() && listed.none { it.online }) {
+                        Connections(listed)
                     }
+                    FromTheMac(listed, screens)
+                    Starting(listed, screens) { host, launch -> asked = Asked.EndLaunch(host, launch) }
                 }
-            }
-            item("starting") {
-                Starting(host, { screens.launch(host, it) }) { asked = Asked.EndLaunch(it) }
             }
             for ((section, rows) in others) {
                 item(section.name) { SectionTitle(section.title) }
-                items(rows, { it.id }) { session ->
-                    Group {
-                        SessionRow(
-                            host, session, { screens.session(host, session.id) }, { resuming = session },
-                            { asked = Asked.Rename(session) }, { asked = Asked.Disconnect(session) }, { end(session) },
-                        )
-                    }
-                }
+                items(rows, SessionModel::key) { Row(it) }
             }
             if (ended.isNotEmpty()) {
-                item("ended") {
-                    val spoken = if (showsEnded) tr("Expanded") else tr("Collapsed")
-                    Row(
-                        Modifier.fillMaxWidth().clickable { endedShown = !showsEnded }
-                            .padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 6.dp)
-                            .semantics {
-                                heading()
-                                stateDescription = spoken
-                            },
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            "${Section.ENDED.title} (${ended.size})", color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.titleSmall,
-                        )
-                        Icon(
-                            Icons.Default.ExpandMore, null, Modifier.size(20.dp).rotate(if (showsEnded) 0f else -90f),
-                            MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                if (showsEnded) {
-                    items(ended, { it.id }) { session ->
-                        Group {
-                            SessionRow(
-                                host, session, { screens.session(host, session.id) }, { resuming = session },
-                                { asked = Asked.Rename(session) }, { asked = Asked.Disconnect(session) }, { end(session) },
-                            )
-                        }
-                    }
-                }
+                item("ended") { EndedTitle(ended.size, showsEnded) { endedShown = !showsEnded } }
+                if (showsEnded) items(ended, SessionModel::key) { Row(it) }
             }
-            if (host.online && host.sessions.isEmpty() && host.launches.values.none { it.state == Launch.STARTING }) {
+            // Not while one is still being asked.
+            val settled = listed.any { it.online } && listed.all { it.online || it.away }
+            if (settled && listed.all { host -> host.sessions.isEmpty() && host.launches.values.none { it.state == Launch.STARTING } }) {
                 item("empty") {
                     Empty(
                         Icons.Default.Terminal, tr("No sessions"),
-                        tr("Tap + to start a new session, or to resume one of this Mac's conversations."),
+                        tr("Tap + to start a new session, or to resume a past conversation."),
                     )
                 }
             }
         }
     }
 
-    if (newSession) NewSessionSheet(host, { screens.launch(host, it) }, { screens.session(host, it) }) { newSession = false }
-    if (endingSeveral) EndSessionsSheet(host) { endingSeveral = false }
-    resuming?.let { ResumeSheet(host, it, { id -> screens.launch(host, id) }) { resuming = null } }
+    LaunchedEffect(model.hosts.map { it.id }) {
+        // A Mac was forgotten, here or there: nothing of it stays open.
+        if (resuming?.host.let { it != null && it !in model.hosts }) resuming = null
+        if (asked?.host.let { it != null && it !in model.hosts }) asked = null
+    }
+    resuming?.let { ResumeSheet(it.host, it, { id -> screens.launch(it.host, id) }) { resuming = null } }
     val dismiss = { asked = null }
     when (val now = asked) {
         null -> {}
         is Asked.Rename -> AskName(now.session, dismiss) {
-            run(Op.sessionRename(now.session.id, it.trim()))
+            run(now.session.host, Op.sessionRename(now.session.id, it.trim()))
         }
         is Asked.End -> Confirm(tr("End this session?"), now.session.may.endSays, tr("End"), onDismiss = dismiss) {
-            run(now.op, true, LaunchRefusal.Kind.END)
+            run(now.session.host, now.op, true, LaunchRefusal.Kind.END)
         }
-        is Asked.EndLaunch -> Confirm(tr("End this launch?"), endLaunchMessage(now.launch.agent, host), tr("End"), onDismiss = dismiss) {
+        is Asked.EndLaunch -> Confirm(tr("End this launch?"), endLaunchMessage(now.launch.agent, now.host), tr("End"), onDismiss = dismiss) {
             // Taken: its page shows how it ends, and offers End again if the stop fails.
-            run(Op.sessionEnd(launch = now.launch.id), kind = LaunchRefusal.Kind.END) { screens.launch(host, now.launch.id) }
+            run(now.host, Op.sessionEnd(launch = now.launch.id), kind = LaunchRefusal.Kind.END) { screens.launch(now.host, now.launch.id) }
         }
         is Asked.Disconnect -> Confirm(
             tr("Disconnect this session?"), now.session.may.disconnectSays, tr("Disconnect"), false, dismiss,
-        ) { run(Op.sessionRcOff(now.session.id), true) }
+        ) { run(now.session.host, Op.sessionRcOff(now.session.id), true) }
         is Asked.Trouble -> Told(tr("Couldn't do that"), now.text, dismiss)
         is Asked.Info -> Told(null, now.text, dismiss)
+    }
+}
+
+/** In the list of all Macs, two of them may have sessions of the same id. */
+private val SessionModel.key get() = "${host.id}/$id"
+
+/** Whether a Mac resumes conversations says what Ended offers, and what End says. */
+@Composable
+private fun AsksWhatItTakes(host: HostConnection) {
+    val agents = host.sessions.values.filter { it.may.conversation != null }.map { it.summary.agent }.toSet()
+    LaunchedEffect(host.online, agents) {
+        if (host.online) agents.sorted().filter(host::asksAgain).forEach { host.loadModels(it) }
+    }
+}
+
+/** All the Macs, or one of them. */
+@Composable
+private fun Filter() {
+    val model = LocalShell.current.model
+    val picked = model.hosts.indexOfFirst { it.id == model.onlyHost } + 1
+    val row = rememberLazyListState()
+    LaunchedEffect(picked) {
+        // Picked elsewhere, it may be out of sight.
+        val shown = row.layoutInfo
+        val chip = shown.visibleItemsInfo.find { it.index == picked }
+        if (chip == null || chip.offset < 0 || chip.offset + chip.size > shown.viewportEndOffset) row.animateScrollToItem(picked)
+    }
+    val colors = FilterChipDefaults.filterChipColors(labelColor = MaterialTheme.colorScheme.onSurface)
+    LazyRow(Modifier.fillMaxWidth(), row, PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        item("all") { FilterChip(picked == 0, { model.onlyHost = null }, { Text(tr("All")) }, colors = colors) }
+        items(model.hosts, { it.id }) { host ->
+            FilterChip(
+                host.id == model.onlyHost, { model.onlyHost = host.id }, { Text(host.name, maxLines = 1) },
+                leadingIcon = { StateDot(host) }, colors = colors,
+            )
+        }
+    }
+}
+
+/** [host]: the Mac it begins with; null: none takes a session now. */
+@Composable
+private fun NewSessionButton(host: HostConnection?, open: (HostConnection) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    FloatingActionButton(
+        { host?.let(open) }, if (host == null) Modifier.semantics { disabled() } else Modifier,
+        containerColor = if (host == null) colors.surfaceContainerHighest else colors.primary,
+        contentColor = if (host == null) colors.onSurface.copy(alpha = 0.38f) else colors.onPrimary,
+        elevation = if (host == null) FloatingActionButtonDefaults.elevation(0.dp, 0.dp, 0.dp, 0.dp) else FloatingActionButtonDefaults.elevation(),
+    ) { Icon(Icons.Default.Add, tr("New Session")) }
+}
+
+/** The Macs listed, while none of them is online: how each is. */
+@Composable
+private fun Connections(hosts: List<HostConnection>) = Group {
+    val model = LocalShell.current.model
+    hosts.forEachIndexed { i, host ->
+        if (i > 0) Line()
+        ListRow(
+            null, leading = { HostIcon(host) },
+            trailing = { if (host.shown is HostConnection.State.Failed) SmallButton(tr("Try Again")) { model.connect(host.id) } },
+        ) {
+            Text(host.name, maxLines = 1, overflow = Ellipsis, style = MaterialTheme.typography.titleMedium)
+            Quiet(ConnectionText.title(host))
+            ConnectionText.detail(host)?.let { Quiet(it, maxLines = 2) }
+        }
+    }
+}
+
+/** What the Macs tell that is about no session. */
+@Composable
+private fun FromTheMac(hosts: List<HostConnection>, screens: Screens) {
+    val notices = hosts.flatMap { host -> host.launching.notices.map { host to it } }
+    if (notices.isEmpty()) return
+    SectionTitle(tr("From the Mac"))
+    Group {
+        for ((host, notice) in notices) {
+            val launch = notice.launch?.takeIf { it in host.launches }
+            ListRow(
+                launch?.let { { screens.launch(host, it) } },
+                leading = {
+                    val warns = notice.level != Level.INFO
+                    Icon(
+                        if (warns) Icons.Default.Warning else Icons.Default.Info, null, Modifier.size(20.dp),
+                        if (warns) signals.attention else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                },
+                trailing = {
+                    IconButton({ host.launching.dismiss(notice.id) }) { Icon(Icons.Default.Close, tr("Dismiss")) }
+                },
+            ) {
+                Text(notice.text, style = MaterialTheme.typography.bodyMedium)
+                if (hosts.size > 1) Quiet(host.name)
+            }
+        }
+    }
+}
+
+/** The heading of the sessions that ended, which folds them. */
+@Composable
+private fun EndedTitle(count: Int, shown: Boolean, fold: () -> Unit) {
+    val spoken = if (shown) tr("Expanded") else tr("Collapsed")
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = fold)
+            .padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 6.dp)
+            .semantics {
+                heading()
+                stateDescription = spoken
+            },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            "${Section.ENDED.title} ($count)", color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.titleSmall,
+        )
+        Icon(
+            Icons.Default.ExpandMore, null, Modifier.size(20.dp).rotate(if (shown) 0f else -90f),
+            MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 
@@ -276,71 +346,56 @@ fun endLaunchMessage(agent: String?, host: HostConnection): String =
     tr("It stops on the Mac. If its session has started meanwhile, that ends too.") + "\n" +
         conversationStays(agent == null || !host.cannotResume(agent))
 
-/** Opens what is asked for from elsewhere: a launch, or a session named from outside the app. */
-@Composable
-fun OpensSession(host: HostConnection, screens: Screens) {
-    val model = LocalShell.current.model
-    LaunchedEffect(host.launching.open) {
-        val launch = host.launching.open ?: return@LaunchedEffect
-        host.launching.open = null
-        screens.launch(host, launch)
-    }
-    // Its Mac's sessions are gone to first (Navigation): that would close it again.
-    val target = model.openSession?.takeIf { model.openHost == null && it.first == host.id && it.second in host.sessions }
-    LaunchedEffect(target) {
-        if (target != null) {
-            model.openSession = null
-            screens.session(host, target.second)
-        }
-    }
-}
-
 /** Launches still starting, from any device, and those started here that failed before their reason was seen. */
 @Composable
-private fun Starting(host: HostConnection, open: (String) -> Unit, end: (Launch) -> Unit) {
-    val starting = host.launches.values
-        .filter { it.state == Launch.STARTING || it.state == Launch.FAILED && it.id in host.launching.unseen }.sortedBy { it.id }
+private fun Starting(hosts: List<HostConnection>, screens: Screens, end: (HostConnection, Launch) -> Unit) {
+    val starting = hosts.flatMap { host ->
+        host.launches.values.filter { it.state == Launch.STARTING || it.state == Launch.FAILED && it.id in host.launching.unseen }
+            .sortedBy { it.id }.map { host to it }
+    }
     if (starting.isEmpty()) return
-    SectionTitle(if (starting.any { it.state == Launch.FAILED }) tr("Launches") else tr("Starting"))
+    SectionTitle(if (starting.any { it.second.state == Launch.FAILED }) tr("Launches") else tr("Starting"))
     Group {
-        for (launch in starting) {
+        for ((host, launch) in starting) {
             val failed = launch.state == Launch.FAILED
             val agent = Agent.name(launch.agent)
             ListRow(
-                { open(launch.id) },
+                { screens.launch(host, launch.id) },
                 leading = { if (failed) Icon(Icons.Default.Warning, null, tint = signals.red) else Spinner(22.dp) },
                 trailing = {
                     if (failed) {
                         IconButton({ host.launching.sawFailure(launch.id) }) { Icon(Icons.Default.Close, tr("Dismiss")) }
                     } else {
-                        SmallButton(tr("End"), host.online, signals.bad) { end(launch) }
+                        SmallButton(tr("End"), host.online, signals.bad) { end(host, launch) }
                     }
                 },
             ) {
                 Text(fileName(launch.path), maxLines = 1, overflow = Ellipsis, style = MaterialTheme.typography.titleMedium)
-                Quiet(if (failed) tr("%@ · failed", agent) else "$agent · ${launch.device}")
+                val about = if (failed) tr("%@ · failed", agent) else "$agent · ${launch.device}"
+                Quiet(if (hosts.size > 1) "$about · ${host.name}" else about)
             }
         }
     }
 }
 
 @Composable
-fun AgentIcon(agent: String, modifier: Modifier = Modifier) = Icon(
-    if (agent == Agent.CODEX) Icons.Default.Code else Icons.Default.AutoAwesome, Agent.name(agent), modifier,
-    MaterialTheme.colorScheme.primary,
+fun AgentIcon(agent: String, modifier: Modifier = Modifier, tint: Color = MaterialTheme.colorScheme.primary) = Icon(
+    if (agent == Agent.CODEX) Icons.Default.Code else Icons.Default.AutoAwesome, Agent.name(agent), modifier, tint,
 )
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SessionRow(
-    host: HostConnection,
     session: SessionModel,
+    /** It says which Mac it is of. */
+    named: Boolean,
     open: () -> Unit,
     resume: () -> Unit,
     rename: () -> Unit,
     disconnect: () -> Unit,
     end: () -> Unit,
 ) {
+    val host = session.host
     var menu by remember { mutableStateOf(false) }
 
     @Composable
@@ -354,17 +409,20 @@ private fun SessionRow(
             .heightIn(min = 60.dp).padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 4.dp),
         Arrangement.spacedBy(12.dp),
     ) {
-        AgentIcon(session.summary.agent, Modifier.size(22.dp))
+        // Grey while its Mac isn't connected: this is how it was last seen.
+        val grey = MaterialTheme.colorScheme.onSurfaceVariant
+        AgentIcon(session.summary.agent, Modifier.size(22.dp), if (host.away) grey else MaterialTheme.colorScheme.primary)
         Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    session.title, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = Ellipsis,
+                    session.title, Modifier.weight(1f), if (host.away) grey else Color.Unspecified, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = Ellipsis,
                     style = MaterialTheme.typography.bodyLarge,
                 )
                 Spacer(Modifier.size(8.dp))
                 if (session.lastActivity > 0) Ago(session.lastActivity)
             }
-            Quiet(describe(session))
+            val about = describe(session, named)
+            Quiet(if (host.away) tr("%@ (not connected)", about) else about)
             session.lastLine?.let { Quiet(it.trim(), maxLines = 1) }
         }
         Box {
@@ -381,8 +439,8 @@ private fun SessionRow(
     }
 }
 
-/** The agent, the directory when the name is another, and where it is when that isn't the app's own. */
-private fun describe(session: SessionModel): String {
+/** The agent, the directory when the name is another, where it is when that isn't the app's own, and its Mac if [named]. */
+private fun describe(session: SessionModel, named: Boolean): String {
     val s = session.summary
     val state = when {
         s.turn == Turn.STOPPING -> tr("Stopping…")
@@ -394,6 +452,6 @@ private fun describe(session: SessionModel): String {
         else -> null
     }
     val worktree = tr("Worktree").takeIf { SessionModel.home(s.cwd).second }
-    return listOfNotNull(Agent.name(s.agent), session.directory.takeIf { it != session.title }, worktree, s.placeText, state)
+    return listOfNotNull(Agent.name(s.agent), session.directory.takeIf { it != session.title }, worktree, s.placeText, state, session.host.name.takeIf { named })
         .joinToString(" · ")
 }

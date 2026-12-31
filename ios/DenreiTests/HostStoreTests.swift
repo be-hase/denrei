@@ -254,7 +254,7 @@ struct PairingStorageTests {
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         let model = model(store: url)
         #expect(throws: AppModel.SaveFailed.self) { try model.add(paired()) }
-        #expect(model.hosts.isEmpty && model.openHost == nil, "not added, so never connected")
+        #expect(model.hosts.isEmpty, "not added, so never connected")
     }
 
     @Test func aPairedMacIsSavedBeforeItIsAdded() throws {
@@ -263,7 +263,7 @@ struct PairingStorageTests {
         let model = model(store: url)
         let host = paired()
         try model.add(host)
-        #expect(model.hosts.map(\.id) == [host.id.text] && model.openHost == host.id.text)
+        #expect(model.hosts.map(\.id) == [host.id.text])
         #expect(HostStore(url: url, secrets: MemorySecrets()).load().first?.id == host.id)
     }
 

@@ -40,11 +40,11 @@ struct ScreensTests {
             let id = self.session(of: step).flatMap { run.host.sessions[$0] == nil ? nil : $0 }
             let of = id ?? "list"
             // Made anew each time: at its end, with no scroll there under way.
-            let screen = NavigationStack {
+            let screen = Group {
                 if let id, let session = run.host.sessions[id] {
-                    SessionView(host: run.host, session: session)
+                    NavigationStack { SessionView(host: run.host, session: session) }
                 } else {
-                    SessionsView(host: run.host)
+                    SessionsView {}
                 }
             }
             window.rootViewController = UIHostingController(

@@ -11,7 +11,7 @@ class MadeUpMac(private val now: Long) {
 
     /** What it says once connected. */
     fun messages(): List<String> = listOf(
-        """{"t":"welcome","host":{"name":"Desk","side_chat":true,"prompt_cancel":true},"clock":$now,"sessions":[
+        """{"t":"welcome","host":{"name":"Desk","version":"0.2.13","side_chat":true,"prompt_cancel":true},"clock":$now,"sessions":[
           {"id":"claude:shop","agent":"claude","cwd":"/Users/me/src/shop","surface":"launched","rc":true,"status":"active","turn":"idle","title":"Add a coupon field","launch":{"id":"l1","held":"daemon","model":"model-large","effort":"medium","mode":"auto","attach_hint":"claude --resume shop"},
             "background":[{"id":"b1","kind":"shell","description":"npm run dev"},{"id":"a1","kind":"subagent","description":"Look for unused styles","agent_type":"Explore"}]},
           {"id":"codex:notes","agent":"codex","cwd":"/Users/me/src/notes","surface":"launched","rc":true,"status":"active","turn":"running","title":"Sort the notes by date","launch":{"id":"l2","held":"daemon"}},
@@ -27,6 +27,16 @@ class MadeUpMac(private val now: Long) {
         event("codex:notes", 2, 3, "tool.started", """"tool_use_id":"t1","name":"shell","summary":"ls notes","input":{"command":"ls notes"}"""),
         event("claude:api", 1, 2, "approval.requested", """"n":1,"tool":"Bash","summary":"Bash: rm -r build","command":"rm -r build","input":{"command":"rm -r build"},"options":["allow","allow_session","deny"],"displayable":true,"digest":"d1""""),
         event("claude:old", 1, 3000, "message.user", """"origin":"device","text":"Speed up the image upload""""),
+        """{"t":"caught_up"}""",
+    )
+
+    /** ...and another Mac, with a few sessions. */
+    fun another(name: String): List<String> = listOf(
+        """{"t":"welcome","host":{"name":"$name","version":"0.2.13"},"clock":$now,"sessions":[
+          {"id":"claude:site","agent":"claude","cwd":"/Users/me/src/site","surface":"launched","rc":true,"status":"active","turn":"awaiting_approval","title":"Shorten the page titles","launch":{"id":"l1","held":"daemon"}},
+          {"id":"codex:media","agent":"codex","cwd":"/Users/me/src/media","surface":"launched","rc":true,"status":"active","turn":"idle","title":"Convert the pictures","launch":{"id":"l2","held":"daemon"}}]}""",
+        event("claude:site", 1, 6, "approval.requested", """"n":1,"tool":"Bash","summary":"Bash: npm run build","command":"npm run build","input":{"command":"npm run build"},"options":["allow","deny"],"displayable":true,"digest":"d1""""),
+        event("codex:media", 1, 90, "message.assistant", """"final":true,"markdown":"All 120 pictures are converted.""""),
         """{"t":"caught_up"}""",
     )
 

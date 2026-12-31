@@ -120,7 +120,7 @@ struct SessionView: View {
                         showingSide = true
                     }
                 }
-                StatusLine(host: host, session: session, closed: model.closed.contains(host.id)) {
+                StatusLine(host: host, session: session) {
                     showingTasks = BackgroundTasks(host: host, session: session)
                 }
                 if session.may.openAtMac, session.summary.rc {
@@ -1095,8 +1095,6 @@ extension Delivery {
 private struct StatusLine: View {
     let host: HostConnection
     let session: SessionModel
-    /// The user closed the connection to this Mac.
-    let closed: Bool
     let showTasks: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -1115,7 +1113,7 @@ private struct StatusLine: View {
                 line(Text(host.update(side)), icon: Image(systemName: "arrow.down.circle"))
             } else if host.state != .online {
                 // The header says it isn't connected: here, why, or how far connecting has got.
-                line(Text(ConnectionText.detail(host, closed: closed) ?? ConnectionText.title(host)), dot: dotColor)
+                line(Text(ConnectionText.detail(host) ?? ConnectionText.title(host)), dot: dotColor)
             } else if session.section == .ended {
                 line(Text(session.may.endedSays ?? ""))
             } else if summary.launchRestarting {
@@ -1146,7 +1144,7 @@ private struct StatusLine: View {
     }
 
     private var dotColor: Color {
-        switch host.state {
+        switch host.shown {
         case .failed: .red
         case .connecting: .accentColor
         default: .secondary

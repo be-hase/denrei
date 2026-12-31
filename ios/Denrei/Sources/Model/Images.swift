@@ -187,6 +187,16 @@ final class ImageDraft {
         return given
     }
 
+    /// All of them, for a draft of another Mac: an upload is on its own Mac only.
+    func handOverToAnotherMac() -> [ImageChip] {
+        resuming?.cancel()
+        for chip in chips {
+            chip.forgetUpload()
+            chip.interrupted = false
+        }
+        return handOver()
+    }
+
     /// Images another draft handed over, all of them, also past what an instruction takes. Those already
     /// here come once.
     func take(_ given: [ImageChip], for host: HostConnection) {
@@ -370,9 +380,12 @@ final class ImageDraft {
                         if case .uploading = chip.state { chip.set(.uploading(received, of: total)) }
                     }
                 }
+                try Task.checkCancellation()
                 chip.uploaded(attachment)
                 use(attachment.id)
             } catch {
+                // Handed to another Mac's draft meanwhile: it is as that one has it.
+                if Task.isCancelled { throw error }
                 chip.interrupted = error is ConnectionFailed
                 chip.set(.failed(error.words(for: .upload)))
                 throw error
