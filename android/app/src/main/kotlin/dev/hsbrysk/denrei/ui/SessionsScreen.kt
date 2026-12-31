@@ -1,7 +1,6 @@
 package dev.hsbrysk.denrei.ui
 
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -12,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -20,7 +20,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -29,14 +28,18 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -60,16 +63,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import dev.hsbrysk.denrei.model.Agent
 import dev.hsbrysk.denrei.model.HostConnection
@@ -435,7 +436,7 @@ private fun SessionRow(
     session: SessionModel,
     /** It says which Mac it is of. */
     named: Boolean,
-    /** Listed under it: its name isn't said again, and a dot says the state. */
+    /** Listed under it: its name isn't said again. */
     project: Project?,
     open: () -> Unit,
     resume: () -> Unit,
@@ -454,45 +455,30 @@ private fun SessionRow(
         }
     Row(
         Modifier.fillMaxWidth().combinedClickable(onLongClickLabel = tr("More"), onLongClick = { menu = true }, onClick = open)
-            .heightIn(min = 52.dp).padding(start = 16.dp, top = 7.dp, bottom = 7.dp, end = 4.dp),
-        Arrangement.spacedBy(12.dp),
+            .padding(start = 16.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
+        Arrangement.spacedBy(14.dp),
     ) {
         // Grey while its Mac isn't connected: this is how it was last seen.
         val grey = MaterialTheme.colorScheme.onSurfaceVariant
-        Box {
-            AgentIcon(session.summary.agent, Modifier.size(20.dp), if (host.away) grey else MaterialTheme.colorScheme.primary)
-            if (project != null && (session.section == Section.NEEDS_YOU || session.section == Section.RUNNING)) {
-                val spoken = session.section.title
-                val color = if (host.away) grey else if (session.section == Section.NEEDS_YOU) signals.attention else MaterialTheme.colorScheme.primary
-                Box(
-                    Modifier.align(Alignment.BottomEnd).offset(6.dp, 5.dp).background(MaterialTheme.colorScheme.surfaceContainer, CircleShape)
-                        .padding(2.dp).size(9.dp).background(color, CircleShape).semantics { contentDescription = spoken },
-                )
-            }
+        val lines = if (LocalDensity.current.fontScale >= 1.5f) 3 else 1
+        // As high as the name, which it stands beside.
+        Box(Modifier.height(with(LocalDensity.current) { MaterialTheme.typography.bodyLarge.lineHeight.toDp() }), Alignment.Center) {
+            StateMark(session.section, host.away)
         }
-        Column(Modifier.weight(1f)) {
+        Column(Modifier.weight(1f), Arrangement.spacedBy(1.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    session.title, Modifier.weight(1f), if (host.away) grey else Color.Unspecified, fontWeight = FontWeight.Medium, maxLines = 1, overflow = Ellipsis,
+                    session.title, Modifier.weight(1f), if (host.away) grey else Color.Unspecified, fontWeight = FontWeight.Medium, maxLines = lines, overflow = Ellipsis,
                     style = MaterialTheme.typography.bodyLarge,
                 )
                 Spacer(Modifier.size(8.dp))
                 if (session.lastActivity > 0) Ago(session.lastActivity)
             }
-            // In one line: what it is, then the last line of the reply.
-            val about = describe(session, named, project)
-            val what = if (!host.away) about else if (about.isEmpty()) tr("Not Connected") else tr("%@ (not connected)", about)
-            val line = session.lastLine?.trim().orEmpty()
-            val strong = if (host.away) grey else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f)
-            Text(
-                buildAnnotatedString {
-                    withStyle(SpanStyle(strong)) { append(what) }
-                    if (what.isNotEmpty() && line.isNotEmpty()) append(" · ")
-                    append(line)
-                },
-                color = grey, maxLines = if (LocalDensity.current.fontScale >= 1.5f) 3 else 1, overflow = Ellipsis,
-                style = MaterialTheme.typography.bodySmall,
-            )
+            session.lastLine?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                val color = if (host.away) grey else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f)
+                Text(it, color = color, maxLines = lines, overflow = Ellipsis, style = MaterialTheme.typography.bodyMedium)
+            }
+            Text(about(session, named, project), color = grey, maxLines = lines, overflow = Ellipsis, style = MaterialTheme.typography.bodySmall)
         }
         Box {
             IconButton({ menu = true }, Modifier.size(36.dp)) {
@@ -508,8 +494,35 @@ private fun SessionRow(
     }
 }
 
-/** The directory when neither the name nor the [project] says it, where it is when that isn't the app's own, and its Mac if [named]. */
-private fun describe(session: SessionModel, named: Boolean, project: Project?): String {
+/** How a session is: grey while its Mac isn't connected. */
+@Composable
+private fun StateMark(section: Section, away: Boolean) {
+    val grey = MaterialTheme.colorScheme.onSurfaceVariant
+    val spoken = section.title
+    val modifier = Modifier.size(20.dp)
+    when (section) {
+        Section.NEEDS_YOU -> Icon(Icons.Default.Error, spoken, modifier, if (away) grey else signals.attention)
+        Section.RUNNING -> {
+            val color = if (away) grey else MaterialTheme.colorScheme.primary
+            // Not how far it got, which the ring would say for itself.
+            val ring = modifier.padding(1.dp).clearAndSetSemantics { contentDescription = spoken }
+            // It turns only while the Mac says so.
+            if (away) {
+                CircularProgressIndicator({ 0.3f }, ring, color, 2.dp, color.copy(alpha = 0.3f), gapSize = 0.dp)
+            } else {
+                CircularProgressIndicator(ring, color, 2.dp, color.copy(alpha = 0.3f), gapSize = 0.dp)
+            }
+        }
+        Section.IDLE -> Icon(Icons.Default.RadioButtonUnchecked, spoken, modifier, grey.copy(alpha = 0.6f))
+        Section.ENDED -> Icon(Icons.Default.StopCircle, spoken, modifier, grey.copy(alpha = 0.6f))
+    }
+}
+
+/**
+ * What is out of the ordinary first, as the end may be cut off. Then the directory when neither the name nor
+ * the [project] says it, the agent, its Mac if [named], and where it is when that isn't the app's own.
+ */
+private fun about(session: SessionModel, named: Boolean, project: Project?): String {
     val s = session.summary
     val state = when {
         s.turn == Turn.STOPPING -> tr("Stopping…")
@@ -520,7 +533,8 @@ private fun describe(session: SessionModel, named: Boolean, project: Project?): 
         session.may.archived -> tr("Archived")
         else -> null
     }
-    val worktree = tr("Worktree").takeIf { SessionModel.home(s.cwd).second }
-    return listOfNotNull(session.directory.takeIf { project == null && it != session.title }, worktree, s.placeText, state, session.host.name.takeIf { named })
-        .joinToString(" · ")
+    return listOfNotNull(
+        tr("Not Connected").takeIf { session.host.away }, state, session.directory.takeIf { project == null && it != session.title },
+        Agent.name(s.agent), session.host.name.takeIf { named }, tr("Worktree").takeIf { SessionModel.home(s.cwd).second }, s.placeText,
+    ).joinToString(" · ")
 }

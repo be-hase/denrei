@@ -212,8 +212,6 @@ struct SessionsView: View {
         }
         .listSectionSpacing(.compact)
         .contentMargins(.top, 4, for: .scrollContent)
-        // As low as a row with two lines of text is.
-        .environment(\.defaultMinListRowHeight, 40)
     }
 
     /// A Mac was forgotten, here or there: nothing of it stays open. `ids`: those left.
@@ -278,7 +276,7 @@ struct SessionsView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .listRowInsets(.vertical, 7)
+        .listRowInsets(.vertical, 11)
         .swipeActions(allowsFullSwipe: false) { swipe(for: s) }
         .contextMenu { menu(for: s) }
         .modifier(confirmations(of: s))
@@ -563,29 +561,27 @@ private struct SessionRow: View {
     let session: SessionModel
     /// Says which Mac it is on.
     let named: Bool
-    /// Listed under it: its name isn't said again, and a dot says the state.
+    /// Listed under it: its name isn't said again.
     let project: SessionProject?
     @Environment(\.dynamicTypeSize) private var typeSize
-    /// As wide as the widest agent's icon, so that the rows line up.
-    @ScaledMetric private var iconWidth = 26.0
 
     var body: some View {
-        let s = session.summary
         let large = typeSize.isAccessibilitySize
         // At the largest text sizes, the text gets the whole width.
         let row = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
-            : AnyLayout(HStackLayout(alignment: .top, spacing: 10))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
         row {
-            Image(systemName: s.agent == .codex ? "chevron.left.forwardslash.chevron.right" : "sparkle")
-                .foregroundStyle(session.host.away ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tint))
-                .font(.subheadline)
-                .frame(width: large ? nil : iconWidth)
-                .overlay(alignment: .bottomTrailing) { stateDot }
-                .accessibilityLabel(s.agent.displayName)
-            VStack(alignment: .leading, spacing: 1) {
+            let mark = StateMark(section: session.section, away: session.host.away)
+            if large {
+                mark
+            } else {
+                // As high as the name, which it stands beside.
+                Text(verbatim: " ").font(.callout).hidden().overlay { mark }.frame(width: 20)
+            }
+            VStack(alignment: .leading, spacing: 3) {
                 let layout = large ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
                 layout {
-                    Text(session.title).font(.subheadline.weight(.medium)).lineLimit(large ? 3 : 1)
+                    Text(session.title).font(.callout.weight(.medium)).lineLimit(large ? 3 : 1)
                         .foregroundStyle(session.host.away ? .secondary : .primary)
                         .fixedSize(horizontal: false, vertical: large)
                     if !large { Spacer() }
@@ -594,40 +590,23 @@ private struct SessionRow: View {
                             .font(.caption2).foregroundStyle(.secondary)
                     }
                 }
-                about.font(.caption).lineLimit(large ? 4 : 1)
+                if let line = session.lastLine {
+                    Text(line).font(.footnote).lineLimit(large ? 3 : 1)
+                        .foregroundStyle(session.host.away ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary.opacity(0.75)))
+                }
+                Text(about).font(.caption).foregroundStyle(.secondary).lineLimit(large ? 4 : 1)
             }
+            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
         }
     }
 
-    /// In one line: what it is, then the last line of the reply.
-    private var about: Text {
-        let what = Self.describe(session, named: named, in: project)
-        var text = AttributedString(what)
-        if !session.host.away { text.foregroundColor = .primary.opacity(0.75) }
-        if let line = session.lastLine { text += AttributedString(what.isEmpty ? line : " · " + line) }
-        return Text(text).foregroundStyle(.secondary)
-    }
-
-    /// Under a project, that it waits for the user or runs.
-    @ViewBuilder private var stateDot: some View {
-        if project != nil, session.section == .needsYou || session.section == .running {
-            Circle()
-                .fill(session.host.away ? Color.secondary : session.section == .needsYou ? .attentionMark : .accentColor)
-                .frame(width: 9, height: 9)
-                .background(Circle().fill(Color(.secondarySystemGroupedBackground)).padding(-2))
-                .offset(x: 3, y: 4)
-                .accessibilityLabel(session.section.title)
-        }
-    }
-
-    /// The directory when neither the name nor the project says it, where it runs when that isn't
-    /// the app's own, and with `named` its Mac.
-    static func describe(_ session: SessionModel, named: Bool, in project: SessionProject?) -> String {
+    /// What is out of the ordinary first, as the end may be cut off. Then the directory when neither the
+    /// name nor the project says it, the agent, with `named` its Mac, and where it runs when that isn't
+    /// the app's own.
+    private var about: String {
         let s = session.summary
         var parts: [String] = []
-        if project == nil, session.title != session.directory { parts.append(session.directory) }
-        if SessionModel.home(of: s.cwd).worktree { parts.append(String(localized: "Worktree")) }
-        if let place = s.place { parts.append(place) }
+        if session.host.away { parts.append(String(localized: "Not Connected")) }
         if s.turn == .stopping {
             // Running and stopping share a section: only the stop is said.
             parts.append(String(localized: "Stopping…"))
@@ -642,10 +621,57 @@ private struct SessionRow: View {
         } else if session.may.archived {
             parts.append(String(localized: "Archived"))
         }
+        if project == nil, session.title != session.directory { parts.append(session.directory) }
+        parts.append(s.agent.displayName)
         if named { parts.append(session.host.hostName) }
-        let text = parts.joined(separator: " · ")
-        return !session.host.away ? text
-            : text.isEmpty ? String(localized: "Not Connected") : String(localized: "\(text) (not connected)")
+        if SessionModel.home(of: s.cwd).worktree { parts.append(String(localized: "Worktree")) }
+        if let place = s.place { parts.append(place) }
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// How a session is: grey while its Mac isn't connected, as this is how it was last seen.
+private struct StateMark: View {
+    let section: SessionSection
+    let away: Bool
+    @ScaledMetric(relativeTo: .callout) private var size = 16.0
+
+    var body: some View {
+        mark.frame(width: size, height: size)
+            .accessibilityElement()
+            .accessibilityLabel(section.title)
+    }
+
+    @ViewBuilder private var mark: some View {
+        switch section {
+        case .needsYou:
+            Image(systemName: "exclamationmark.circle.fill").resizable()
+                .foregroundStyle(away ? Color.secondary : .attentionMark)
+        case .running: RunningRing(still: away)
+        case .idle: Circle().strokeBorder(.tertiary, lineWidth: 1.75)
+        case .ended: Image(systemName: "stop.circle").resizable().foregroundStyle(.tertiary)
+        }
+    }
+}
+
+private struct RunningRing: View {
+    /// Grey, and doesn't turn.
+    let still: Bool
+    @State private var turning = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let color = still ? Color.secondary : .accentColor
+        let turns = turning && !still && !reduceMotion
+        ZStack {
+            Circle().inset(by: 1).stroke(color.opacity(0.3), lineWidth: 2)
+            Circle().inset(by: 1).trim(from: 0, to: 0.3)
+                .stroke(color, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                .rotationEffect(.degrees(turns ? 360 : 0))
+                .animation(turns ? .linear(duration: 1.2).repeatForever(autoreverses: false) : nil, value: turns)
+        }
+        .onAppear { turning = true }
+        .onDisappear { turning = false }
     }
 }
 

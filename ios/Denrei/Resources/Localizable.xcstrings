@@ -45,16 +45,6 @@
         }
       }
     },
-    "%@ (not connected)" : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%@（未接続）"
-          }
-        }
-      }
-    },
     "%@ answered. Connecting through it…" : {
       "localizations" : {
         "ja" : {
