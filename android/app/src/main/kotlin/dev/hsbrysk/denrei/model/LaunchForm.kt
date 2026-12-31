@@ -49,6 +49,28 @@ class LaunchForm internal constructor(private val host: HostConnection, private 
 
     /** The directories to pick from as they show: the one picked stays in sight, also when a search doesn't find it. */
     val directories get() = listOfNotNull(apart) + candidates
+
+    /** Those in the form itself: the latest, and the one picked. */
+    var few by mutableStateOf(listOf<LaunchCandidate>())
+        private set
+
+    /** There are others, in the list. */
+    var further by mutableStateOf(false)
+        private set
+
+    /** The Mac listed the agent's directories. */
+    var known by mutableStateOf(false)
+        private set
+
+    /** The list of all of them is shown. */
+    var choosing by mutableStateOf(false)
+        private set
+
+    fun showDirectories(shown: Boolean) {
+        choosing = shown
+        if (query.isNotEmpty()) search("")
+    }
+
     var worktree by mutableStateOf(false)
         private set
     private var written by mutableStateOf("")
@@ -312,18 +334,23 @@ class LaunchForm internal constructor(private val host: HostConnection, private 
         if (launched != null && host.form === this) host.form = null
     }
 
+    private fun directories(value: JsonElement) = (value as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.let(LaunchCandidate::of) }
+
     private fun set(field: String, value: JsonElement) {
         val o = value as? JsonObject
         when (field) {
             "agent" -> agent = value.text.orEmpty()
             "query" -> query = value.text.orEmpty()
-            "candidates" -> candidates = (value as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.let(LaunchCandidate::of) }
+            "candidates" -> candidates = directories(value)
             "more" -> more = value.isTrue
             "loading" -> loading = value.isTrue
             "load_error" -> notLoaded = value
             "reloaded" -> loadedAgain = value
             "generation" -> generation = value.number ?: 0
             "selected" -> selected = o?.let(LaunchCandidate::of)
+            "few" -> few = directories(value)
+            "further" -> further = value.isTrue
+            "known" -> known = value.isTrue
             "apart" -> apart = o?.let(LaunchCandidate::of)
             "worktree" -> worktree = value.isTrue
             "prompt" -> written = value.text.orEmpty()

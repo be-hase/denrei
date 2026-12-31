@@ -153,7 +153,6 @@ struct NewSessionView: View {
                     }
                 }
             }
-            .searchable(text: Binding { form.query } set: { form.search($0) }, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search directories")
             .autocorrectionDisabled()
             .textInputAutocapitalization(.never)
             .navigationTitle("New Session")
@@ -282,43 +281,19 @@ struct NewSessionView: View {
         }
     }
 
-    @ViewBuilder
+    /// The latest few, and the one picked: all of them are in a list of their own.
     private var directories: some View {
-        Section {
-            ForEach(form.directories) { c in
-                Button {
-                    form.pick(c)
-                } label: {
-                    CandidateRow(candidate: c, selected: form.selected?.path == c.path)
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(form.selected?.path == c.path ? .isSelected : [])
+        Section("Directory") {
+            ForEach(form.few) { c in
+                CandidateButton(candidate: c, form: form)
             }
-            if form.loading {
-                HStack {
-                    Spacer()
-                    ProgressView()
-                    Spacer()
-                }
-            } else if let loadError = form.loadError {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(loadError).foregroundStyle(.secondary)
-                    Button("Try Again") { form.reload() }
-                }
-            } else if form.more {
-                Button("Load More") { Task { await form.load(more: true) } }
-            } else if form.candidates.isEmpty {
-                Text(form.query.isEmpty
-                     ? "\(agent.displayName) hasn't been used in any directory on this Mac yet."
-                     : "No recent directory matches.")
-                    .foregroundStyle(.secondary)
+            if form.further {
+                NavigationLink { DirectoryPicker(form: form) } label: { Text("All Directories").foregroundStyle(.tint) }
             }
-        } header: {
-            Text("Directory")
-        } footer: {
-            VStack(alignment: .leading, spacing: 4) {
-                if let reloaded = form.reloaded { Text(reloaded) }
-                Text("Directories \(agent.displayName) was used in, newest first.")
+            if !form.known {
+                DirectoriesNotListed(form: form)
+            } else if form.few.isEmpty {
+                NoDirectories(agent: agent)
             }
         }
     }
@@ -362,6 +337,95 @@ struct NewSessionView: View {
         let heard = voice.draft.trimmingCharacters(in: .whitespacesAndNewlines)
         if voice.active, !heard.isEmpty { form.prompt = form.prompt.appending(dictation: heard) }
         voice.cancel()
+    }
+}
+
+/// Every directory the agent was used in, and a search among them.
+private struct DirectoryPicker: View {
+    let form: NewSessionForm
+    @Environment(\.dismiss) private var dismiss
+    @Environment(AppLock.self) private var lock
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(form.directories) { c in
+                    CandidateButton(candidate: c, form: form) { dismiss() }
+                }
+                if form.loading || form.loadError != nil {
+                    DirectoriesNotListed(form: form)
+                } else if form.more {
+                    Button("Load More") { Task { await form.load(more: true) } }
+                } else if form.candidates.isEmpty {
+                    if form.query.isEmpty {
+                        NoDirectories(agent: form.agent)
+                    } else {
+                        Text("No recent directory matches.").foregroundStyle(.secondary)
+                    }
+                }
+            } footer: {
+                VStack(alignment: .leading, spacing: 4) {
+                    if let reloaded = form.reloaded { Text(reloaded) }
+                    Text("Directories \(form.agent.displayName) was used in, newest first.")
+                }
+            }
+        }
+        .disabled(form.locked)
+        .searchable(text: Binding { form.query } set: { form.search($0) }, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search directories")
+        .autocorrectionDisabled()
+        .textInputAutocapitalization(.never)
+        .navigationTitle("Directory")
+        .navigationBarTitleDisplayMode(.inline)
+        .onDisappear {
+            // The lock closes the form, which stays for its next opening.
+            if !lock.locked { form.search("") }
+        }
+    }
+}
+
+/// The directories are being listed, or couldn't be.
+private struct DirectoriesNotListed: View {
+    let form: NewSessionForm
+
+    var body: some View {
+        if let error = form.loadError {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(error).foregroundStyle(.secondary)
+                Button("Try Again") { form.reload() }
+            }
+        } else {
+            HStack {
+                Spacer()
+                ProgressView()
+                Spacer()
+            }
+        }
+    }
+}
+
+private struct NoDirectories: View {
+    let agent: Agent
+
+    var body: some View {
+        Text("\(agent.displayName) hasn't been used in any directory on this Mac yet.").foregroundStyle(.secondary)
+    }
+}
+
+private struct CandidateButton: View {
+    let candidate: LaunchCandidate
+    let form: NewSessionForm
+    var picked: () -> Void = {}
+
+    var body: some View {
+        let selected = form.selected?.path == candidate.path
+        Button {
+            form.pick(candidate)
+            picked()
+        } label: {
+            CandidateRow(candidate: candidate, selected: selected)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 

@@ -67,6 +67,7 @@ import dev.hsbrysk.denrei.model.AtMac
 import dev.hsbrysk.denrei.model.EndItem
 import dev.hsbrysk.denrei.model.HostConnection
 import dev.hsbrysk.denrei.model.Launch
+import dev.hsbrysk.denrei.model.LaunchCandidate
 import dev.hsbrysk.denrei.model.LaunchForm
 import dev.hsbrysk.denrei.model.LaunchRefusal
 import dev.hsbrysk.denrei.model.Op
@@ -181,54 +182,16 @@ fun NewSessionSheet(
                     }
                 }
             }
-            item("directory") {
-                SectionTitle(tr("Directory"))
-                OutlinedTextField(
-                    form.query, form::search, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), !form.locked,
-                    placeholder = { Text(tr("Search directories")) }, leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true,
-                    keyboardOptions = KeyboardOptions(KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Search),
-                )
-                form.reloaded?.let { Footnote(it) }
-            }
-            items(form.directories, { it.path }) { c ->
-                val selected = c.path == form.selected?.path
-                ListRow(
-                    { form.pick(c) }, enabled = !form.locked,
-                    leading = {
-                        Icon(
-                            if (selected) Icons.Default.CheckCircle else Icons.Default.Folder, null,
-                            tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    },
-                    trailing = { if (c.lastUsed > 0) Ago(c.lastUsed) },
-                ) {
-                    Row(Modifier, Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
-                        Text(c.name, Modifier.weight(1f, false), maxLines = 1, overflow = Ellipsis)
-                        if (c.git) Text("Git", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
-                    }
-                    Text(
-                        c.path, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
-                        overflow = androidx.compose.ui.text.style.TextOverflow.StartEllipsis, style = MaterialTheme.typography.bodySmall,
-                    )
+            item("directory") { SectionTitle(tr("Directory")) }
+            items(form.few, { it.path }) { c -> DirectoryRow(c, form) { form.pick(c) } }
+            item("directories") {
+                if (form.further) {
+                    Box(Modifier.padding(horizontal = 8.dp)) { SmallButton(tr("All Directories"), !form.locked) { form.showDirectories(true) } }
                 }
-            }
-            item("end") {
-                val error = form.loadError
-                when {
-                    form.loading -> Row(Modifier.fillMaxWidth().padding(16.dp), Arrangement.Center) { Spinner(24.dp) }
-                    error != null -> {
-                        Footnote(error)
-                        SmallButton(tr("Try Again"), onClick = form::reload)
-                    }
-                    form.more -> SmallButton(tr("Load More")) { scope.launch { form.load(true) } }
-                    form.candidates.isEmpty() -> Footnote(
-                        if (form.query.isBlank()) {
-                            tr("%@ hasn't been used in any directory on this Mac yet.", Agent.name(form.agent))
-                        } else {
-                            tr("No recent directory matches.")
-                        },
-                    )
-                    else -> Footnote(tr("Directories %@ was used in, newest first.", Agent.name(form.agent)))
+                if (!form.known) {
+                    DirectoriesNotListed(form)
+                } else if (form.few.isEmpty()) {
+                    NoDirectories(form)
                 }
             }
             item("choices") {
@@ -282,6 +245,7 @@ fun NewSessionSheet(
             Column(Modifier.padding(padding).verticalScroll(rememberScrollState())) { SettingsFields(form.draft) { form.draft = it } }
         }
     }
+    if (form.choosing) DirectoryPicker(form, { scope.launch { form.load(true) } }) { form.showDirectories(false) }
     if (form.picking) {
         ConversationPicker(
             form.past, form.picked, form.searched, { form.searched = it },
@@ -332,6 +296,76 @@ private fun Unanswered(host: HostConnection, form: LaunchForm) {
 }
 
 // Past conversations
+
+/** Every directory the agent was used in, and a search among them. */
+@Composable
+private fun DirectoryPicker(form: LaunchForm, more: () -> Unit, onDismiss: () -> Unit) = FullSheet(tr("Directory"), onDismiss) { padding ->
+    LazyColumn(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding(), contentPadding = PaddingValues(bottom = 32.dp)) {
+        item("search") {
+            OutlinedTextField(
+                form.query, form::search, Modifier.fillMaxWidth().padding(16.dp), !form.locked,
+                placeholder = { Text(tr("Search directories")) }, leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true,
+                keyboardOptions = KeyboardOptions(KeyboardCapitalization.None, autoCorrectEnabled = false, imeAction = ImeAction.Search),
+            )
+            form.reloaded?.let { Footnote(it) }
+        }
+        items(form.directories, { it.path }) { c ->
+            DirectoryRow(c, form) {
+                form.pick(c)
+                onDismiss()
+            }
+        }
+        item("end") {
+            when {
+                form.loading || form.loadError != null -> DirectoriesNotListed(form)
+                form.more -> SmallButton(tr("Load More"), onClick = more)
+                form.candidates.isNotEmpty() -> Footnote(tr("Directories %@ was used in, newest first.", Agent.name(form.agent)))
+                form.query.isBlank() -> NoDirectories(form)
+                else -> Footnote(tr("No recent directory matches."))
+            }
+        }
+    }
+}
+
+/** The directories are being listed, or couldn't be. */
+@Composable
+private fun DirectoriesNotListed(form: LaunchForm) {
+    val error = form.loadError
+    if (error == null) {
+        Row(Modifier.fillMaxWidth().padding(16.dp), Arrangement.Center) { Spinner(24.dp) }
+    } else {
+        Footnote(error)
+        SmallButton(tr("Try Again"), onClick = form::reload)
+    }
+}
+
+@Composable
+private fun NoDirectories(form: LaunchForm) =
+    Footnote(tr("%@ hasn't been used in any directory on this Mac yet.", Agent.name(form.agent)))
+
+@Composable
+private fun DirectoryRow(c: LaunchCandidate, form: LaunchForm, pick: () -> Unit) {
+    val selected = c.path == form.selected?.path
+    ListRow(
+        pick, enabled = !form.locked,
+        leading = {
+            Icon(
+                if (selected) Icons.Default.CheckCircle else Icons.Default.Folder, null,
+                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        },
+        trailing = { if (c.lastUsed > 0) Ago(c.lastUsed) },
+    ) {
+        Row(Modifier, Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+            Text(c.name, Modifier.weight(1f, false), maxLines = 1, overflow = Ellipsis)
+            if (c.git) Text("Git", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
+        }
+        Text(
+            c.path, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.StartEllipsis, style = MaterialTheme.typography.bodySmall,
+        )
+    }
+}
 
 @Composable
 private fun ConversationPicker(

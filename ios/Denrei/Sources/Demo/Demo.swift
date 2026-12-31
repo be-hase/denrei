@@ -999,7 +999,7 @@ enum Demo: String {
     private static func answer(_ op: Command.Op) -> CommandResult? {
         var data: [String: Any]?
         if case .launchCandidates = op {
-            data = ["candidates": [("my-app", true, 0.1), ("api-server", true, 1), ("shop", true, 5), ("notes", false, 30)].map {
+            data = ["candidates": [("my-app", true, 0.1), ("api-server", true, 1), ("shop", true, 5), ("notes", false, 30), ("website", true, 52), ("feed-reader", true, 75), ("dotfiles", true, 170)].map {
                 ["name": $0.0, "path": "/Users/me/src/\($0.0)", "git": $0.1, "last_used": now - Int64($0.2 * 3_600_000)] as [String: Any]
             }]
         }

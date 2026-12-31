@@ -1,6 +1,8 @@
 package dev.hsbrysk.denrei
 
 import android.app.Application
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.fillMaxSize
@@ -61,6 +63,9 @@ class TabsTest {
     private lateinit var controller: ActivityController<FragmentActivity>
     private val mac = MadeUpMac(NOW)
 
+    /** Commands are answered. */
+    private var asks = false
+
     @Before
     fun open() {
         useStrings()
@@ -72,6 +77,13 @@ class TabsTest {
         // Stores what a Mac is called, as the core does.
         val core = object : Core {
             override fun call(what: String, vararg fields: Pair<String, Any?>): JsonElement {
+                if (what == "send" && asks) {
+                    val sent = fields.toMap()
+                    // Once the command waits for it.
+                    mac.answer(sent["json"].toString())?.let { said ->
+                        Handler(Looper.getMainLooper()).post { model.host(sent["host"].toString())?.says(said) }
+                    }
+                }
                 if (what != "rename") return JsonNull
                 val (host, name) = fields.toMap().let { it["host"] as String to it["name"] as String }
                 val own = model.hosts.first { it.id == host }.ownName
@@ -179,9 +191,21 @@ class TabsTest {
         compose.waitForIdle()
         assertNull(model.hosts[0].form)
         assertEquals("Fix the test", model.hosts[1].form?.prompt)
-        compose.onNode(hasSetTextAction() and hasText("Search directories")).assertExists()
         tap("Close")
         assertNull(model.hosts[1].form)
+    }
+
+    @Test
+    fun aDirectoryPickedInTheListOfAllShowsInTheForm() {
+        asks = true
+        connect(second = false)
+        tap("New Session")
+        assertTrue(shows("shop") && !shows("dotfiles"))
+        tap("All Directories")
+        compose.onNode(hasSetTextAction() and hasText("Search directories")).assertExists()
+        tap("dotfiles")
+        assertEquals("dotfiles", model.hosts[0].form?.selected?.name)
+        assertTrue(shows("dotfiles") && !shows("Search directories"))
     }
 
     @Test

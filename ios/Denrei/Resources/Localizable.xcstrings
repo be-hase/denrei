@@ -873,6 +873,16 @@
         }
       }
     },
+    "All Directories" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "すべてのディレクトリ"
+          }
+        }
+      }
+    },
     "Allow" : {
       "localizations" : {
         "ja" : {

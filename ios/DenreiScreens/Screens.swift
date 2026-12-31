@@ -1035,6 +1035,16 @@ final class Screens: XCTestCase {
         app.staticTexts["my-app"].firstMatch.tap()
         sleep(1)
         try check(app, "10-launch")
+        let all = app.buttons[japanese ? "すべてのディレクトリ" : "All Directories"].firstMatch
+        all.tap()
+        XCTAssert(app.searchFields.firstMatch.waitForExistence(timeout: 5))
+        sleep(1)
+        try check(app, "10e-launch-all-directories")
+        app.staticTexts["feed-reader"].firstMatch.tap()
+        // In the form now, before the latest.
+        XCTAssert(all.waitForExistence(timeout: 5) && app.staticTexts["feed-reader"].exists)
+        sleep(1)
+        try check(app, "10f-launch-other-directory")
     }
 
     /// New session for Codex: the AI Model picker with the models of its catalog, and the

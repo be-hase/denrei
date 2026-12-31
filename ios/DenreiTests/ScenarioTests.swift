@@ -626,6 +626,7 @@ final class ScenarioRun {
         seen(form.draft).merging([
             "agent": .string(form.agent.rawValue), "query": form.query.isEmpty ? nil : .string(form.query),
             "directories": list(form.directories.map { .string($0.path + ($0.git ? " git" : "")) }), "more": flag(form.more),
+            "few": list(form.few.map { .string($0.path + ($0.git ? " git" : "")) }), "further": flag(form.further), "known": flag(form.known),
             "loading": flag(form.loading), "load_error": text(form.loadError), "reloaded": text(form.reloaded),
             "picked": text(form.selected?.path), "worktree": flag(form.worktree), "prompt": form.prompt.isEmpty ? nil : .string(form.prompt),
             "images": list(form.images.chips.map { .string($0.uploadedID ?? "new") }),

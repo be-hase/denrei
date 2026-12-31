@@ -48,6 +48,9 @@ pub(crate) struct UsedIn {
     data: Object,
 }
 
+/// How many directories New Session has in the form itself: the others are in a list of their own.
+const FEW: usize = 3;
+
 /// How many directories a Mac's page has.
 const RECENT: usize = 5;
 
@@ -135,6 +138,9 @@ pub(crate) struct Form {
     agent: String,
     query: String,
     candidates: Vec<Candidate>,
+    /// The first of the agent's directories, whatever is searched for: one more than the form
+    /// shows. `None` until the Mac listed them.
+    latest: Option<Vec<Candidate>>,
     cursor: Option<String>,
     loading: bool,
     load_error: Option<Text>,
@@ -359,11 +365,12 @@ impl Form {
         self.picked.as_ref()?.mac.as_ref()
     }
 
-    fn view(&self, mac: &Mac, unanswered: bool) -> [(&'static str, Value); 25] {
+    fn view(&self, mac: &Mac, unanswered: bool) -> [(&'static str, Value); 28] {
         let resending = unanswered && !self.editing;
         let draft = self.draft(mac);
         let resumes = mac.resumes(&self.agent) && !self.past.unsupported;
         let able = resending || self.selected.is_some() && draft.settings().is_some();
+        let (few, further) = self.few();
         [
             ("agent", json!(self.agent)),
             ("query", json!(self.query)),
@@ -375,6 +382,9 @@ impl Form {
             ("generation", self.generation.into()),
             ("selected", json!(self.selected)),
             ("apart", json!(self.apart())),
+            ("few", json!(few)),
+            ("further", further.into()),
+            ("known", self.latest.is_some().into()),
             ("worktree", self.worktree().into()),
             ("prompt", json!(self.prompt)),
             ("draft", json!(draft)),
@@ -443,8 +453,27 @@ impl Form {
         (!listed).then_some(selected)
     }
 
+    /// The directories in the form itself: the latest, with the one picked before them when it is
+    /// none of these. And whether there are others.
+    fn few(&self) -> (Vec<&Candidate>, bool) {
+        let latest = self.latest.as_deref().unwrap_or_default();
+        let mut few: Vec<_> = latest.iter().take(FEW).collect();
+        if let Some(picked) = &self.selected
+            && !few.iter().any(|c| same(&c.path, &picked.path))
+        {
+            few.truncate(FEW - 1);
+            few.insert(0, picked);
+        }
+        let in_form = |c: &Candidate| few.iter().any(|f| same(&f.path, &c.path));
+        let further = !latest.iter().all(in_form);
+        (few, further)
+    }
+
     fn move_to(&mut self, agent: String) {
         if agent != self.agent {
+            // A search was among the other agent's.
+            self.query.clear();
+            self.latest = None;
             self.agent = agent;
             self.reloaded = None;
             self.select(None);
@@ -517,6 +546,10 @@ impl Form {
             is.clone_from(listed);
         }
         self.pick_again();
+        if self.query.trim().is_empty() {
+            let first = self.candidates.iter().take(FEW + 1);
+            self.latest = Some(first.cloned().collect());
+        }
     }
 
     /// One not on the pages loaded is listed first: the Mac checks it as any other.
@@ -720,7 +753,10 @@ impl Host {
                 }
             }
             FormDo::Directory(path) => {
-                let candidate = form.candidates.iter().find(|c| same(&c.path, &path));
+                // Those in the form itself stay while the list is loaded again.
+                let latest = form.latest.iter().flatten();
+                let mut known = form.candidates.iter().chain(latest);
+                let candidate = known.find(|c| same(&c.path, &path));
                 if let Some(candidate) = candidate.cloned() {
                     form.select(Some(candidate));
                 }
@@ -824,6 +860,9 @@ impl Host {
                 if gone {
                     form.again = None;
                     form.select(None);
+                    // Not to be picked again from the form, either: that waits for the whole list.
+                    form.latest = None;
+                    form.query.clear();
                     form.restart();
                 }
                 form.launching = false;
@@ -1187,6 +1226,66 @@ mod tests {
         );
         let form = host.form.as_ref().unwrap();
         assert!(form.apart().is_none() && form.selected.is_some());
+    }
+
+    #[test]
+    fn the_form_has_the_latest_directories_and_the_one_picked() {
+        let mut host = Host::default();
+        let does = |host: &mut Host, what: Value| {
+            let call = json!({"form": {"n": 1, "do": what}, "now": 1});
+            host.call(&call.to_string()).unwrap();
+        };
+        let lists = |host: &mut Host, paths: &[&str]| {
+            let asked = host.form.as_ref().unwrap().generation;
+            let list: Vec<_> = paths.iter().map(|p| json!({"path": p})).collect();
+            does(
+                host,
+                json!({"listed": {"asked": asked, "data": {"candidates": list}}}),
+            );
+        };
+        let few = |host: &Host| {
+            let (few, further) = host.form.as_ref().unwrap().few();
+            let paths: Vec<_> = few.iter().map(|c| c.path.clone()).collect();
+            (paths.join(" "), further)
+        };
+        let is = |few: &str, further: bool| (few.to_owned(), further);
+        does(
+            &mut host,
+            json!({"open": {"agent": "claude", "remembered": {}}}),
+        );
+        assert!(host.form.as_ref().unwrap().latest.is_none());
+        lists(&mut host, &["/a", "/b", "/c"]);
+        assert_eq!(few(&host), is("/a /b /c", false));
+        does(&mut host, json!({"reload": {}}));
+        assert_eq!(few(&host), is("/a /b /c", false), "until they are listed");
+        lists(&mut host, &["/a", "/b", "/c", "/d", "/e"]);
+        assert_eq!(few(&host), is("/a /b /c", true));
+        does(&mut host, json!({"directory": "/b"}));
+        assert_eq!(few(&host), is("/a /b /c", true), "each in its place");
+        // What a search finds is for the list alone, until one is picked.
+        does(&mut host, json!({"search": "x"}));
+        lists(&mut host, &["/x"]);
+        assert_eq!(few(&host), is("/a /b /c", true));
+        does(&mut host, json!({"directory": "/x"}));
+        assert_eq!(few(&host), is("/x /a /b", true));
+        does(&mut host, json!({"search": ""}));
+        lists(&mut host, &["/a", "/b", "/c", "/d", "/e"]);
+        assert_eq!(few(&host), is("/x /a /b", true));
+        // One in the form can be picked while the list is loaded again.
+        does(&mut host, json!({"search": "y"}));
+        does(&mut host, json!({"directory": "/a"}));
+        assert_eq!(few(&host), is("/a /b /c", true));
+        // One that is gone from the Mac isn't offered until the Mac lists what it has.
+        does(&mut host, json!({"over": {"gone": true}}));
+        assert_eq!(few(&host), is("", false));
+        does(&mut host, json!({"directory": "/a"}));
+        assert!(host.form.as_ref().unwrap().selected.is_none());
+        lists(&mut host, &["/b", "/c"]);
+        assert_eq!(few(&host), is("/b /c", false));
+        does(&mut host, json!({"agent": "codex"}));
+        assert!(host.form.as_ref().unwrap().query.is_empty());
+        assert_eq!(few(&host), is("", false));
+        assert!(host.form.as_ref().unwrap().latest.is_none());
     }
 
     #[test]

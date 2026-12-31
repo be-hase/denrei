@@ -664,6 +664,7 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
     private fun seen(form: LaunchForm) = seen(form.draft) + of(
         "agent" to form.agent, "query" to form.query.ifEmpty { null },
         "directories" to texts(form.directories.map { it.path + if (it.git) " git" else "" }), "more" to form.more,
+        "few" to texts(form.few.map { it.path + if (it.git) " git" else "" }), "further" to form.further, "known" to form.known,
         "loading" to form.loading, "load_error" to form.loadError, "reloaded" to form.reloaded,
         "picked" to form.selected?.path, "worktree" to form.worktree, "prompt" to form.prompt.ifEmpty { null },
         "images" to texts(form.images.chips.map { it.uploadedId ?: "new" }), "shows_conversations" to form.showsHistory,

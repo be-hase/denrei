@@ -33,6 +33,12 @@ final class NewSessionForm: Identifiable {
     /// The directories to pick from as they show: the one picked stays in sight, also when a search
     /// doesn't find it.
     var directories: [LaunchCandidate] { (apart.map { [$0] } ?? []) + candidates }
+    /// Those in the form itself: the latest, and the one picked.
+    private(set) var few: [LaunchCandidate] = []
+    /// There are others, in the list.
+    private(set) var further = false
+    /// The Mac listed the agent's directories.
+    private(set) var known = false
     private var inWorktree = false
     /// Each directory's own choice: off until chosen for it.
     var worktree: Bool {
@@ -390,6 +396,9 @@ extension NewSessionForm: CoreMirror {
         case "generation": try set(\.generation, name, fields)
         case "selected": try set(\.selected, name, fields)
         case "apart": try set(\.apart, name, fields)
+        case "few": try set(\.few, name, fields)
+        case "further": try set(\.further, name, fields)
+        case "known": try set(\.known, name, fields)
         case "worktree": try set(\.inWorktree, name, fields)
         case "prompt": try set(\.written, name, fields)
         case "draft": try set(\.settings, name, fields)

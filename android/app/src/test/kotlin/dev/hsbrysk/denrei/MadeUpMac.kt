@@ -48,7 +48,7 @@ class MadeUpMac(private val now: Long) {
         val command = parseObject(json) ?: return null
         val op = command.str("op") ?: command.obj("op")?.str("op")
         val data = when (op) {
-            "launch.candidates" -> """{"candidates":[{"name":"shop","path":"/Users/me/src/shop","git":true,"last_used":${ago(5)}},{"name":"notes","path":"/Users/me/src/notes","git":false,"last_used":${ago(4000)}}]}"""
+            "launch.candidates" -> """{"candidates":[{"name":"shop","path":"/Users/me/src/shop","git":true,"last_used":${ago(5)}},{"name":"notes","path":"/Users/me/src/notes","git":false,"last_used":${ago(4000)}},{"name":"website","path":"/Users/me/src/website","git":true,"last_used":${ago(5000)}},{"name":"feed-reader","path":"/Users/me/src/feed-reader","git":true,"last_used":${ago(6000)}},{"name":"dotfiles","path":"/Users/me/dotfiles","git":true,"last_used":${ago(9000)}}]}"""
             "launch.models" -> """{"models":[{"model":"model-large","name":"Large","efforts":["low","medium","high"],"default":true},{"model":"model-small","name":"Small","efforts":["low","high"]}],"permission_modes":["manual","acceptEdits","plan","auto"],"resume":true}"""
             "launch.defaults" -> """{"defaults":{"model":"model-large","effort":"medium","mode":"auto"}}"""
             "launch.history" -> """{"conversations":[{"id":"c1","title":"Fix the login redirect","updated_at":${ago(20)}},{"id":"c2","title":"Write the release notes","updated_at":${ago(40)},"running":true,"at_mac":true,"mac":{"place":"terminal","state":"idle","take_over":true,"hold":"h1"}},{"id":"c3","updated_at":${ago(9000)}}]}"""

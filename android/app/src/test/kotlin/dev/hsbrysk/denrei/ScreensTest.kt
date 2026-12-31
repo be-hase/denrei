@@ -251,6 +251,10 @@ class ScreensTest {
             tap("Add a coupon field")
         }
         visit("new-session", null) { tap("New Session") }
+        visit("new-session-directories", null) {
+            tap("New Session")
+            tap("All Directories")
+        }
         visit("new-session-picked", null) {
             tap("New Session")
             tap("shop")
