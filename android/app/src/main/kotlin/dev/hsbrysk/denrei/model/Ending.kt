@@ -1,8 +1,9 @@
 package dev.hsbrysk.denrei.model
 
+import android.icu.text.Collator
+import android.icu.text.RuleBasedCollator
 import dev.hsbrysk.denrei.Strings
 import dev.hsbrysk.denrei.core.SessionCore
-import java.text.Collator
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -29,9 +30,12 @@ data class EndItem(
     }
 }
 
-/** By their titles, as the app's language sorts them. */
-fun List<EndItem>.byTitle(): List<EndItem> =
-    sortedWith(compareBy<EndItem, String>(Collator.getInstance(Strings.locale)) { it.title }.thenBy { it.detail })
+/** By their titles, as the app's language sorts them, with numbers by how large they are: 2 before 10. */
+fun List<EndItem>.byTitle(): List<EndItem> {
+    val collator = Collator.getInstance(Strings.locale)
+    (collator as? RuleBasedCollator)?.numericCollation = true
+    return sortedWith(compareBy<EndItem, Any>(collator) { it.title }.thenBy { it.detail })
+}
 
 /** What ending [items] does. */
 fun endMessage(items: List<EndItem>): String =
