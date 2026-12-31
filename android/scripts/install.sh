@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
-# Builds the debug app from this checkout and installs it on an Android phone over Wi-Fi
+# Builds the app from this checkout as a release and installs it on an Android phone over Wi-Fi
 # (android/README.md#on-a-phone-over-wi-fi).
 #
 #   android/scripts/install.sh
+#
+# The app is the Release build, on the production gateway and with its notifications, but signed with
+# this Mac's debug key, so that it takes no release key. It has the id of the published app, which
+# Android therefore can't have next to it or put in its place: either is removed before the other.
 #
 # The phone is on the same network as this Mac, with wireless debugging on, and paired with adb once.
 # Emulators and phones on a cable are left alone. With more than one phone, ANDROID_SERIAL names the
@@ -55,10 +59,10 @@ model=$("$adb" -s "$phone" shell getprop ro.product.model </dev/null | tr -d '\r
 commit=$(git -C "$root" rev-parse --short HEAD)
 [[ -z "$(git -C "$root" status --porcelain)" ]] || commit="$commit with changes"
 echo "== building $commit for $model"
-(cd "$android" && ./gradlew :app:assembleDebug </dev/null)
+(cd "$android" && ./gradlew :app:assembleRelease -Pdenrei.sign=debug </dev/null)
 
 # Another phone may have been found since.
 one "$(phones)"
 echo "== installing on $model"
-"$adb" -s "$phone" install -r "$android/app/build/outputs/apk/debug/app-debug.apk" </dev/null
-echo "Installed the debug app ($commit) on $model"
+"$adb" -s "$phone" install -r "$android/app/build/outputs/apk/release/app-release.apk" </dev/null
+echo "Installed Denrei ($commit) on $model"

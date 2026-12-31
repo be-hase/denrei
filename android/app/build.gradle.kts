@@ -68,6 +68,8 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             vcsInfo.include = false
+            // For a phone of one's own, without the release key (android/scripts/install.sh).
+            if (providers.gradleProperty("denrei.sign").orNull == "debug") signingConfig = signingConfigs.getByName("debug")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             buildConfigField("String", "GATEWAY", "\"${local.getProperty("denrei.gateway.production", "")}\"")
             for ((name, value) in notifications("production", "dev.hsbrysk.denrei")) buildConfigField("String", name, "\"$value\"")

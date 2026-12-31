@@ -47,7 +47,7 @@ Without both, the build has no notifications.
 android/scripts/install.sh      # from the repository root
 ```
 
-It builds the debug app from this checkout and updates it on the phone, with nothing to do there. The Mac is awake and on the same Wi-Fi as the phone, whose **Wireless debugging** (in **Developer options**) is on. The app keeps its data. When Android refuses the update, the script fails and removes nothing.
+It builds the app from this checkout as a release and updates it on the phone, with nothing to do there. The app uses the production gateway and gets its notifications (the `production` values of `local.properties`). It is signed with the Mac's debug key, so it takes no release key; Android accepts it only where the published app isn't installed, which has the same id, and the other way round. The debug app has an id, and so pairings, of its own. The Mac is awake and on the same Wi-Fi as the phone, whose **Wireless debugging** (in **Developer options**) is on. The app keeps its data. When Android refuses the update, the script fails and removes nothing.
 
 Pair the phone with adb once: tap **Pair device with pairing code** in **Wireless debugging**, and give the SDK's adb the address and the code it shows.
 

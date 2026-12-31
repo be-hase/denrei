@@ -453,7 +453,7 @@ cd android
 cd ..
 ```
 
-Over Wi-Fi, `android/scripts/install.sh` does the same for a phone that is paired with adb and has wireless debugging on ([On a phone over Wi-Fi](../../android/README.md#on-a-phone-over-wi-fi)).
+Over Wi-Fi, `android/scripts/install.sh` installs the Release build, on the production gateway and signed with the Mac's debug key, on a phone that is paired with adb and has wireless debugging on ([On a phone over Wi-Fi](../../android/README.md#on-a-phone-over-wi-fi)).
 
 ### Running the iOS app in the simulator
 
