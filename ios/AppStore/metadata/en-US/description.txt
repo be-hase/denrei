@@ -2,7 +2,8 @@ Denrei is a remote control for the coding agents Claude Code and Codex, running 
 
 From the app, start a session in one of your recent project directories on the Mac, or resume a past conversation there, one you began at the Mac included. You can then:
 
-• Get a notification when work waits for your approval or answer, is finished, or failed. You choose for each Mac.
+• Get a notification when work waits for your approval or answer, is finished, or failed. Turn off the ones about finished work if you like.
+• See the sessions of all your Macs in one list, by status or by project.
 • Follow along: the agent's replies, the tools it runs and the diffs it makes, as they happen. Open the HTML pages and images that a reply names.
 • Approve or deny tool calls, with Face ID first if you like. A request waits for your answer.
 • Send the next instruction: type it, dictate it and see the words as you say them (recognized on the iPhone), add photos, videos and screenshots, or share from other apps.

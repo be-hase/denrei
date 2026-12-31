@@ -1,8 +1,5 @@
-• Notifications: when work waits for your approval or answer, is finished, or failed. Choose for each Mac in Settings > Notifications.
-• Send videos with your instructions.
-• Open the HTML pages and images that a reply names.
-• An instruction you have written and not sent stays when the app quits.
-• Swipe down to close an image.
-• New colors, and a composer that stays one line until you tap it.
-
-Notifications and videos need the latest Denrei for Mac.
+• The sessions of all your Macs are in one list. Sessions, Macs and Settings are tabs at the bottom.
+• More sessions fit on the screen, and you can group them by status or by project.
+• The app connects to all your Macs by itself when you open it.
+• Notifications are chosen once for all your Macs, in Settings > Notifications. If you had chosen differently for each Mac, one that was on for any of them is now on for all.
+• Searching past conversations finds the words in any order.

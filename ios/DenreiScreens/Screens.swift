@@ -1173,7 +1173,9 @@ final class Screens: XCTestCase {
     }
 
     @MainActor private func openTab(_ app: XCUIApplication, _ ja: String, _ en: String) {
-        let tab = app.tabBars.buttons[japanese ? ja : en].firstMatch
+        // An iPad has its tabs at the top, in no tab bar that a test finds.
+        let among = UIDevice.current.userInterfaceIdiom == .pad ? app.buttons : app.tabBars.buttons
+        let tab = among[japanese ? ja : en].firstMatch
         XCTAssert(tab.waitForExistence(timeout: 20))
         tab.tap()
     }
