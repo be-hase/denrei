@@ -18,6 +18,8 @@ hmac = "0.12"
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 hpke = { version = "0.12", default-features = false, features = ["p256", "alloc"] }
 p256 = { version = "0.13", features = ["ecdsa", "ecdh", "pkcs8", "pem"] }
+# What a reply says without its Markdown.
+pulldown-cmark = { version = "0.13", default-features = false }
 rand_core = { version = "0.6", features = ["getrandom"] }
 sha2 = "0.10"
 anyhow = "1"

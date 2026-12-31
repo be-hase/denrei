@@ -25,6 +25,11 @@
     {"mac": {"t": "event", "s": "claude:a", "seq": 12, "at": 1765700012000, "kind": "message.assistant", "final": true, "markdown": "\n\n"}},
     {"mac": {"t": "event", "s": "claude:a", "seq": 13, "at": 1765700013000, "kind": "message.assistant", "final": true, "markdown": "one\r\ntwo\r\n"}},
     {"mac": {"t": "event", "s": "claude:a", "seq": 14, "at": 1765700014000, "kind": "message.assistant", "final": true, "markdown": "one two "}},
-    {"mac": {"t": "event", "s": "claude:a", "seq": 15, "at": 1765700015000, "kind": "message.assistant", "final": true, "markdown": "日本語の\n返信。"}}
+    {"mac": {"t": "event", "s": "claude:a", "seq": 15, "at": 1765700015000, "kind": "message.assistant", "final": true, "markdown": "日本語の\n返信。"}},
+    {"mac": {"t": "event", "s": "claude:a", "seq": 16, "at": 1765700016000, "kind": "message.assistant", "final": true, "markdown": "- one\n- `npm test`は**全部**通りました"}},
+    {"mac": {"t": "event", "s": "claude:a", "seq": 17, "at": 1765700017000, "kind": "message.assistant", "final": true, "markdown": "**「完了」**です。"}},
+    {"mac": {"t": "event", "s": "claude:a", "seq": 18, "at": 1765700018000, "kind": "message.assistant", "final": true, "markdown": "Run:\n\n```sh\nmake\n```"}},
+    {"mac": {"t": "event", "s": "claude:a", "seq": 19, "at": 1765700019000, "kind": "message.assistant", "final": true, "markdown": "| a | b |\n|---|---|\n| [c](https://example.com) | d |"}},
+    {"mac": {"t": "event", "s": "claude:a", "seq": 20, "at": 1765700020000, "kind": "message.assistant", "final": true, "markdown": "---"}}
   ]
 }

@@ -21,6 +21,7 @@ mod images;
 mod json;
 mod launches;
 mod layout;
+mod markdown;
 mod may;
 mod past;
 mod refusal;

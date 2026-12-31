@@ -15,13 +15,14 @@ use crate::event::{
 use crate::images::{Images, Uploaded};
 use crate::json::Read;
 use crate::launches::{CopyShown, Copying};
+use crate::markdown;
 use crate::may::{May, Section};
 use crate::new_id;
 use crate::rows::{Delivery, Failure, Files, Kind, NextStep, Row, Rows, Tool, ToolEnd};
 use crate::settings::Choice;
 use crate::side::Side;
 use crate::tasks::{self, Task, Tasks};
-use crate::text::{MacText, Text, has, known, same, say, tr};
+use crate::text::{LINE_ENDS, MacText, Text, has, known, same, say, tr};
 
 pub(crate) const CLAUDE_WORKTREES: &str = "/.claude/worktrees/";
 pub(crate) const CODEX_WORKTREES: &str = "/.codex/worktrees/";
@@ -1067,8 +1068,9 @@ impl Session {
                 markdown,
                 files,
             } => {
-                if let Some(line) = lines(&markdown).last() {
-                    self.last_line = Some(line.to_owned());
+                let line = markdown::last_line(&markdown);
+                if let Some(line) = line.or_else(|| lines(&markdown).last().map(str::to_owned)) {
+                    self.last_line = Some(line);
                 }
                 if live && last {
                     self.latest_reply = Some(Arc::new((id.clone(), markdown.clone())));
@@ -1518,10 +1520,7 @@ fn count(n: usize) -> i32 {
 
 /// The lines of `text` that say something.
 fn lines(text: &str) -> impl DoubleEndedIterator<Item = &str> {
-    const ENDS: [char; 7] = [
-        '\n', '\u{b}', '\u{c}', '\r', '\u{85}', '\u{2028}', '\u{2029}',
-    ];
-    text.split(ENDS).filter(|l| !l.trim().is_empty())
+    text.split(LINE_ENDS).filter(|l| !l.trim().is_empty())
 }
 
 pub(crate) fn file_name(path: &str) -> &str {

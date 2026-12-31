@@ -9,6 +9,7 @@ rust-version.workspace = true
 
 [dependencies]
 icu_normalizer.workspace = true
+pulldown-cmark.workspace = true
 serde = { workspace = true, features = ["rc"] }
 # Without `raw_value` and `arbitrary_precision`: with them, a tool's input that has a key of serde_json's
 # own reads as something else, or not at all.

@@ -100,6 +100,11 @@ base64ct 1.8.3 (Apache-2.0 OR MIT)
     Copyright (c) 2014 Steve "Sc00bz" Thomas (steve at tobtu dot com)
     Copyright (c) 2021-2025 The RustCrypto Project Developers
 
+bitflags 2.13.2 (MIT OR Apache-2.0)
+  LICENSE-APACHE: license text [9]
+  LICENSE-MIT: license text [10]
+    Copyright (c) 2014 The Rust Project Developers
+
 block-buffer 0.10.4 (MIT OR Apache-2.0)
   LICENSE-APACHE: license text [9]
   LICENSE-MIT: license text [10]
@@ -654,53 +659,57 @@ proc-macro2 1.0.107 (MIT OR Apache-2.0)
   LICENSE-APACHE: license text [1]
   LICENSE-MIT: license text [10]
 
+pulldown-cmark 0.13.6 (MIT)
+  LICENSE: license text [20]
+    Copyright 2015 Google Inc. All rights reserved.
+
 quote 1.0.47 (MIT OR Apache-2.0)
   LICENSE-APACHE: license text [1]
   LICENSE-MIT: license text [10]
 
 rand 0.10.5 (MIT OR Apache-2.0)
-  COPYRIGHT: license text [20]
-  LICENSE-APACHE: license text [21]
+  COPYRIGHT: license text [21]
+  LICENSE-APACHE: license text [22]
   LICENSE-MIT: license text [10]
     Copyright 2018 Developers of the Rand project
     Copyright (c) 2014 The Rust Project Developers
 
 rand 0.9.5 (MIT OR Apache-2.0)
-  COPYRIGHT: license text [22]
-  LICENSE-APACHE: license text [21]
+  COPYRIGHT: license text [23]
+  LICENSE-APACHE: license text [22]
   LICENSE-MIT: license text [10]
     Copyright 2018 Developers of the Rand project
     Copyright (c) 2014 The Rust Project Developers
 
 rand_chacha 0.9.0 (MIT OR Apache-2.0)
-  COPYRIGHT: license text [22]
-  LICENSE-APACHE: license text [21]
+  COPYRIGHT: license text [23]
+  LICENSE-APACHE: license text [22]
   LICENSE-MIT: license text [10]
     Copyright 2018 Developers of the Rand project
     Copyright (c) 2014 The Rust Project Developers
 
 rand_core 0.10.1 (MIT OR Apache-2.0)
-  COPYRIGHT: license text [23]
-  LICENSE-APACHE: license text [24]
+  COPYRIGHT: license text [24]
+  LICENSE-APACHE: license text [25]
   LICENSE-MIT: license text [10]
     Copyright (c) 2018-2026 The Rand Project Developers
 
 rand_core 0.6.4 (MIT OR Apache-2.0)
-  COPYRIGHT: license text [22]
-  LICENSE-APACHE: license text [24]
+  COPYRIGHT: license text [23]
+  LICENSE-APACHE: license text [25]
   LICENSE-MIT: license text [10]
     Copyright 2018 Developers of the Rand project
     Copyright (c) 2014 The Rust Project Developers
 
 rand_core 0.9.5 (MIT OR Apache-2.0)
-  COPYRIGHT: license text [22]
-  LICENSE-APACHE: license text [24]
+  COPYRIGHT: license text [23]
+  LICENSE-APACHE: license text [25]
   LICENSE-MIT: license text [10]
     Copyright 2018 Developers of the Rand project
     Copyright (c) 2014 The Rust Project Developers
 
 rcgen 0.14.12 (MIT OR Apache-2.0)
-  LICENSE: license text [25]
+  LICENSE: license text [26]
 
 rfc6979 0.4.0 (Apache-2.0 OR MIT)
   LICENSE-APACHE: license text [13]
@@ -907,16 +916,21 @@ tracing-core 0.1.37 (MIT)
     Copyright (c) 2014 Mathijs van de Nes
 
 typenum 1.20.1 (MIT OR Apache-2.0)
-  LICENSE: license text [26]
+  LICENSE: license text [27]
   LICENSE-APACHE: license text [13]
     Copyright 2014 Paho Lurie-Gregg
   LICENSE-MIT: license text [11]
     Copyright (c) 2014 Paho Lurie-Gregg
 
+unicase 2.10.0 (MIT OR Apache-2.0)
+  LICENSE-APACHE: license text [9]
+  LICENSE-MIT: license text [10]
+    Copyright (c) 2014-2026 Sean McArthur
+
 unicode-ident 1.0.27 ((MIT OR Apache-2.0) AND Unicode-3.0)
   LICENSE-APACHE: license text [1]
   LICENSE-MIT: license text [10]
-  LICENSE-UNICODE: license text [27]
+  LICENSE-UNICODE: license text [28]
 
 universal-hash 0.5.1 (MIT OR Apache-2.0)
   LICENSE-APACHE: license text [9]
@@ -934,14 +948,14 @@ url 2.5.9 (MIT OR Apache-2.0)
     Copyright (c) 2013-2025 The rust-url developers
 
 utf8_iter 1.1.0 (Apache-2.0 OR MIT)
-  COPYRIGHT: license text [28]
+  COPYRIGHT: license text [29]
   LICENSE-APACHE: license text [9]
-  LICENSE-MIT: license text [29]
+  LICENSE-MIT: license text [30]
 
 utf_types 1.0.0 (Apache-2.0 OR MIT)
-  COPYRIGHT: license text [30]
+  COPYRIGHT: license text [31]
   LICENSE-APACHE: license text [9]
-  LICENSE-MIT: license text [29]
+  LICENSE-MIT: license text [30]
 
 uuid 1.29.3 (Apache-2.0 OR MIT)
   LICENSE-APACHE: license text [9]
@@ -982,7 +996,7 @@ yoke-derive 0.8.4 (Unicode-3.0)
 zerocopy 0.8.66 (BSD-2-Clause OR Apache-2.0 OR MIT)
   LICENSE-APACHE: license text [13]
     Copyright 2023 The Fuchsia Authors
-  LICENSE-BSD: license text [31]
+  LICENSE-BSD: license text [32]
     Copyright 2019 The Fuchsia Authors.
   LICENSE-MIT: license text [10]
     Copyright 2023 The Fuchsia Authors
@@ -2349,6 +2363,29 @@ You may use this code under the terms of either license.
 
 [20]
 
+The MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+
+[21]
+
 Copyrights in the Rand project are retained by their contributors. No
 copyright assignment is required to contribute to the Rand project.
 
@@ -2363,7 +2400,7 @@ The Rand project includes code from the Rust project
 published under these same licenses.
 
 
-[21]
+[22]
 
                               Apache License
                         Version 2.0, January 2004
@@ -2543,7 +2580,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 END OF TERMS AND CONDITIONS
 
 
-[22]
+[23]
 
 Copyrights in the Rand project are retained by their contributors. No
 copyright assignment is required to contribute to the Rand project.
@@ -2559,7 +2596,7 @@ The Rand project includes code from the Rust project
 published under these same licenses.
 
 
-[23]
+[24]
 
 Copyrights in the Rand project are retained by their contributors. No
 copyright assignment is required to contribute to the Rand project.
@@ -2572,7 +2609,7 @@ licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
 <LICENSE-MIT> or <http://opensource.org/licenses/MIT>, at your option.
 
 
-[24]
+[25]
 
                               Apache License
                         Version 2.0, January 2004
@@ -2763,7 +2800,7 @@ APPENDIX: How to apply the Apache License to your work.
    identification within third-party archives.
 
 
-[25]
+[26]
 
 Copyright (c) 2019-2026 est31 <MTest31@outlook.com> and contributors
 
@@ -2979,12 +3016,12 @@ Apache License, version 2.0
    END OF TERMS AND CONDITIONS
 
 
-[26]
+[27]
 
 MIT OR Apache-2.0
 
 
-[27]
+[28]
 
 UNICODE LICENSE V3
 
@@ -3027,7 +3064,7 @@ dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 
 
-[28]
+[29]
 
 Copyright Mozilla Foundation
 
@@ -3073,7 +3110,7 @@ licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
 <LICENSE-MIT> or <http://opensource.org/licenses/MIT>, at your option.
 
 
-[29]
+[30]
 
 Copyright Mozilla Foundation
 
@@ -3102,7 +3139,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 
-[30]
+[31]
 
 Copyright Mozilla Foundation
 
@@ -3126,7 +3163,7 @@ Test code is dedicated to the Public Domain when so designated (see
 the individual files for PD/CC0-dedicated sections).
 
 
-[31]
+[32]
 
 Redistribution and use in source and binary forms, with or without
 modification, are permitted provided that the following conditions are

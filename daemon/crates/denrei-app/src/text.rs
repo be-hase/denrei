@@ -12,6 +12,11 @@ use serde_json::Value;
 
 use crate::json::{Object, Read};
 
+/// What ends a line.
+pub(crate) const LINE_ENDS: [char; 7] = [
+    '\n', '\u{b}', '\u{c}', '\r', '\u{85}', '\u{2028}', '\u{2029}',
+];
+
 // Texts that are written, shown or name a file are compared by these. Ids, codes and what else the
 // protocol has as a word of its own are compared as they are.
 
