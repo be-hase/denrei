@@ -252,6 +252,9 @@ struct ResumeTests {
         #expect(ids(" LOGIN ") == [["today"]])
         #expect(ids("cafe") == [["yesterday"]])
         #expect(ids("ログイン") == [["earlier"]])
+        #expect(ids("login fix") == [["today"]])
+        #expect(ids("ＬＯＧＩＮ") == [["today"]])
+        #expect(ids("untitled") == [["unknown"]])
         #expect(ids("nothing like it").isEmpty)
     }
 }

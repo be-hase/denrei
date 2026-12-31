@@ -33,11 +33,14 @@ struct PastConversation: Identifiable, Equatable, Decodable {
         mac = try o.some("mac")
         use = try o.some("says")
     }
+}
 
-    /// Whether its title has `query`, or there is none.
-    func matches(_ query: String) -> Bool {
-        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return query.isEmpty || title?.localizedStandardContains(query) == true
+extension [PastConversation] {
+    /// Those whose titles have every word of `query`: all, for none.
+    func found(by query: String) -> Self {
+        guard !isEmpty, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return self }
+        let found: [Bool]? = SessionCore.ask(CoreCall("search", ["query": query, "titles": map(\.name)]))
+        return zip(self, found ?? []).filter(\.1).map(\.0)
     }
 }
 
@@ -63,7 +66,7 @@ struct ConversationDay: Identifiable, Equatable {
     var id: Day
     var conversations: [PastConversation]
 
-    /// `conversations` whose titles have `query` (all of them, for none), by day.
+    /// `conversations` that `query` finds, by day.
     static func days(
         _ conversations: [PastConversation], matching query: String = "", now: Date = .now, calendar: Calendar = .current
     ) -> [ConversationDay] {
@@ -74,7 +77,7 @@ struct ConversationDay: Identifiable, Equatable {
             if updated >= calendar.startOfDay(for: now) { return .today }
             return yesterday.map { calendar.isDate(updated, inSameDayAs: $0) } == true ? .yesterday : .earlier
         }
-        let shown = conversations.filter { $0.matches(query) }
+        let shown = conversations.found(by: query)
         let byDay = Dictionary(grouping: shown, by: day)
         return [Day.today, .yesterday, .earlier].compactMap { day in
             byDay[day].map { ConversationDay(id: day, conversations: $0) }

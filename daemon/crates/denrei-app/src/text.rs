@@ -4,7 +4,8 @@
 use std::borrow::Cow;
 use std::fmt;
 
-use icu_normalizer::ComposingNormalizerBorrowed;
+use icu_normalizer::properties::CanonicalCombiningClassMapBorrowed;
+use icu_normalizer::{ComposingNormalizerBorrowed, DecomposingNormalizerBorrowed};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use serde_json::Value;
@@ -32,6 +33,51 @@ pub(crate) fn same(one: &str, other: &str) -> bool {
 /// `text` has `part` in it, and not only the letter of one with an accent.
 pub(crate) fn has(text: &str, part: &str) -> bool {
     composed(text).contains(&*composed(part))
+}
+
+/// `text` as a search reads it: upper and lower case are the same, and so are a letter with an
+/// accent and without, and a character in full and in half width. The marks of kana are part of
+/// their letter (`カ` isn't `ガ`).
+fn plain(text: &str) -> String {
+    let lower = text.to_lowercase();
+    if lower.is_ascii() {
+        return lower;
+    }
+    let classes = CanonicalCombiningClassMapBorrowed::new();
+    let letters: String = DecomposingNormalizerBorrowed::new_nfkd()
+        .normalize_iter(lower.chars())
+        // 8 is the class of the marks of kana, 9 of those that take a consonant's vowel, as in
+        // Hindi. Variation selectors have none.
+        .filter(|&c| {
+            matches!(classes.get_u8(c), 0 | 8 | 9)
+                && !matches!(c, '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}')
+        })
+        .collect();
+    // Some have capitals only in the forms taken apart (`Ⓐ` has none left, `㎒` does).
+    let letters = letters.to_lowercase().replace('ß', "ss").replace('ς', "σ");
+    composed(&letters).into_owned()
+}
+
+/// A search among titles.
+#[derive(Deserialize)]
+pub(crate) struct Search {
+    query: String,
+    titles: Vec<String>,
+}
+
+impl Search {
+    /// Whether each title has every word of the query, in any order. All do, for one without words.
+    pub fn found(&self) -> Vec<bool> {
+        let words: Vec<String> = self.query.split_whitespace().map(plain).collect();
+        let found = |title: &String| {
+            let title = plain(title);
+            // Nothing is left of an accent alone: no title has it.
+            words
+                .iter()
+                .all(|word| !word.is_empty() && title.contains(word))
+        };
+        self.titles.iter().map(found).collect()
+    }
 }
 
 /// A text to show.
@@ -788,5 +834,47 @@ mod tests {
         assert!(has("/open ガイド", "カ\u{3099}イ"));
         // Not a letter without its accent.
         assert!(!has("/open カ\u{3099}", "/open カ"));
+    }
+
+    #[test]
+    fn a_search_finds_titles_with_each_of_its_words() {
+        let found = |query: &str, title: &str| {
+            let titles = vec![title.to_owned()];
+            let query = query.to_owned();
+            Search { query, titles }.found() == [true]
+        };
+        for (query, title) in [
+            ("", "Anything"),
+            (" \u{3000}\n", "Anything"),
+            (" LOGIN ", "Fix the login"),
+            ("login fix", "Fix the login"),
+            ("ログイン\u{3000}修正", "修正：ログインの画面"),
+            ("api", "ＡＰＩの設計"),
+            ("ＡＰＩ", "The API"),
+            ("ガイド", "ｶﾞｲﾄﾞ"),
+            ("カ\u{3099}イ", "ガイド"),
+            ("cafe", "Café menu"),
+            ("CAFÉ", "cafe\u{301}"),
+            ("strasse", "Straße"),
+            ("ΟΔΟΣ", "οδος"),
+            ("istanbul", "İstanbul"),
+            ("1", "①"),
+            ("mhz", "㎒"),
+            ("葛", "葛\u{e0100}"),
+            ("한", "한국"),
+        ] {
+            assert!(found(query, title), "{query} in {title}");
+        }
+        for (query, title) in [
+            ("login page", "Fix the login"),
+            ("カイト", "ガイド"),
+            ("ハン", "パン"),
+            ("하", "한국"),
+            ("शक्ति", "शकति"),
+            ("\u{301}", "Café menu"),
+            ("logout", ""),
+        ] {
+            assert!(!found(query, title), "{query} in {title}");
+        }
     }
 }

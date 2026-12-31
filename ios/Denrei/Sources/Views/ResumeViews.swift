@@ -178,7 +178,7 @@ struct ConversationPicker: View {
 
     private func load(more: Bool) {
         let query = query
-        load(more) { $0.matches(query) }
+        load(more) { ![$0].found(by: query).isEmpty }
     }
 
     /// `leads`: it opens a session, rather than being picked.

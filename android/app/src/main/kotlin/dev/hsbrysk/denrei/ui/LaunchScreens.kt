@@ -83,6 +83,7 @@ import dev.hsbrysk.denrei.model.atMacLabel
 import dev.hsbrysk.denrei.model.byTitle
 import dev.hsbrysk.denrei.model.endMessage
 import dev.hsbrysk.denrei.model.fileName
+import dev.hsbrysk.denrei.model.found
 import dev.hsbrysk.denrei.model.main
 import dev.hsbrysk.denrei.model.userText
 import dev.hsbrysk.denrei.tr
@@ -205,7 +206,7 @@ fun NewSessionSheet(host: HostConnection, launched: (String) -> Unit, open: (Str
                 Group {
                     val picked = form.picked
                     if (form.showsHistory) {
-                        ValueRow(tr("Conversation"), picked?.let(::nameOf) ?: tr("New Conversation"), !form.locked) { form.showConversations(true) }
+                        ValueRow(tr("Conversation"), picked?.name ?: tr("New Conversation"), !form.locked) { form.showConversations(true) }
                     }
                     if (form.selected?.git == true && picked == null) {
                         SwitchRow(tr("Worktree"), form.worktree, !form.locked, form::chooseWorktree)
@@ -303,8 +304,6 @@ private fun Unanswered(host: HostConnection, form: LaunchForm) {
 
 // Past conversations
 
-fun nameOf(conversation: PastConversation) = conversation.title ?: tr("Untitled conversation")
-
 @Composable
 private fun ConversationPicker(
     past: PastList,
@@ -316,15 +315,16 @@ private fun ConversationPicker(
     pick: (PastConversation?) -> Unit,
     onDismiss: () -> Unit,
 ) = FullSheet(tr("Conversation"), onDismiss) { padding ->
-    val words = query.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
-    val matches = { c: PastConversation -> words.all { nameOf(c).contains(it, ignoreCase = true) } }
+    val searching = query.isNotBlank()
+    val found = remember(past.list, query) { past.list.found(query) }
+    val matches = { c: PastConversation -> listOf(c).found(query).isNotEmpty() }
     LazyColumn(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
         item("search") {
             OutlinedTextField(
                 query, search, Modifier.fillMaxWidth().padding(16.dp), placeholder = { Text(tr("Search conversations")) },
                 leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true,
             )
-            if (words.isEmpty()) {
+            if (!searching) {
                 Group {
                     PickRow(tr("New Conversation"), null, picked == null) {
                         pick(null)
@@ -334,7 +334,7 @@ private fun ConversationPicker(
                 Footnote(tr("A past conversation goes on from where it ended, in its own directory."))
             }
         }
-        for ((day, list) in past.list.filter(matches).groupBy { it.day() }.toSortedMap()) {
+        for ((day, list) in found.groupBy { it.day() }.toSortedMap()) {
             item(day.name) {
                 SectionTitle(
                     when (day) {
@@ -348,7 +348,7 @@ private fun ConversationPicker(
                 // One in use in a session of the list: that is where it goes on.
                 val shown = if (c.available) null else open(c)
                 val time = c.updated?.let { ago(now(60_000) - it) }
-                PickRow(nameOf(c), listOfNotNull(time, c.says).joinToString(" · "), picked?.id == c.id, enabled = c.available || shown != null) {
+                PickRow(c.name, listOfNotNull(time, c.says).joinToString(" · "), picked?.id == c.id, enabled = c.available || shown != null) {
                     onDismiss()
                     if (shown != null) shown() else pick(c)
                 }
@@ -365,10 +365,10 @@ private fun ConversationPicker(
                 past.more -> {
                     SmallButton(tr("Load More")) { load(true, matches) }
                     // The titles are searched here, not on the Mac.
-                    if (words.isNotEmpty()) Footnote(tr("Only the conversations loaded so far are searched."))
+                    if (searching) Footnote(tr("Only the conversations loaded so far are searched."))
                 }
-                past.list.none(matches) ->
-                    Footnote(if (words.isEmpty()) tr("No past conversations in this directory.") else tr("No conversation matches."))
+                found.isEmpty() ->
+                    Footnote(if (!searching) tr("No past conversations in this directory.") else tr("No conversation matches."))
             }
         }
     }

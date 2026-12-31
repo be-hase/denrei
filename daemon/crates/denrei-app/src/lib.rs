@@ -318,6 +318,8 @@ enum Question {
     Settings(Box<settings::Ask>),
     /// What a list says of a conversation something at the Mac has.
     AtMac(Object),
+    /// Which titles a search finds: true or false for each.
+    Search(text::Search),
     /// What ending several sessions does.
     EndsSay(ends::Chosen),
     /// What the user is told when something asked of a Mac didn't work.
@@ -337,6 +339,7 @@ pub fn ask(question: &[u8]) -> Result<Vec<u8>, Error> {
         Question::Text(detail) => serde_json::to_vec(&text::known(&detail)),
         Question::Settings(ask) => serde_json::to_vec(&settings::ask(*ask)?),
         Question::AtMac(mac) => serde_json::to_vec(&past::label(Some(&mac))),
+        Question::Search(search) => serde_json::to_vec(&search.found()),
         Question::EndsSay(chosen) => serde_json::to_vec(&ends::says(&chosen)),
         Question::Refusal(refusal) => serde_json::to_vec(&refusal.text()),
         Question::Outdated(error) => serde_json::to_vec(&refusal::outdated(&error)),

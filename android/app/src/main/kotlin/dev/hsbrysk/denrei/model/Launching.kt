@@ -9,8 +9,10 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.delay
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 // Launching and resuming sessions from this device (docs/spec/05-protocol.md#launching).
 
@@ -129,6 +131,9 @@ data class PastConversation(
     /** Where it is in use. */
     val says: String? get() = use.saidIfAny()
 
+    /** Its title as it is shown. */
+    val name: String get() = title ?: tr("Untitled conversation")
+
     enum class Day { TODAY, YESTERDAY, EARLIER }
 
     fun day(today: LocalDate = LocalDate.now(), zone: ZoneId = ZoneId.systemDefault()): Day {
@@ -147,6 +152,13 @@ data class PastConversation(
             o["says"],
         )
     }
+}
+
+/** Those whose titles have every word of [query]: all, for none. */
+fun List<PastConversation>.found(query: String): List<PastConversation> {
+    if (isEmpty() || query.isBlank()) return this
+    val found = SessionCore.ask("search", jsonOf("query" to query, "titles" to map { it.name })) as? JsonArray
+    return zip(found.orEmpty()).filter { (_, found) -> found == JsonPrimitive(true) }.map { it.first }
 }
 
 /** The past conversations of the directory picked in New Session. */
