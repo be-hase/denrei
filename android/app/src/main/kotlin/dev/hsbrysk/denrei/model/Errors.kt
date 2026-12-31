@@ -42,6 +42,9 @@ class ConnectionFailed(val error: JsonObject) : Trouble(error.toString()) {
     /** The connection was refused in cleartext, which anyone on the network could have sent: shown, never acted on. */
     val refused get() = code == "aborted"
 
+    /** Where on the way to a Mac it was, [throughHub] or not: `at` and `over` ([Route]), as far as it tells. */
+    fun broke(throughHub: Boolean) = SessionCore.ask("broke", jsonOf("error" to error, "hub" to throughHub)) as? JsonObject
+
     /** Why connecting to [mac] failed, through [hub] if it is reached through another Mac. */
     fun connecting(mac: String, hub: String?) = words(jsonOf("connect" to jsonOf("mac" to mac, "hub" to hub))).said()
 }

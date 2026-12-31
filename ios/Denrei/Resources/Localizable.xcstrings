@@ -2864,6 +2864,16 @@
         }
       }
     },
+    "Failed here" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ここで失敗しました"
+          }
+        }
+      }
+    },
     "Failed: %@" : {
       "localizations" : {
         "ja" : {
@@ -3680,6 +3690,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "コマンドを読み込んでいます…"
+          }
+        }
+      }
+    },
+    "Local Network" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ローカルネットワーク"
           }
         }
       }
@@ -6695,6 +6715,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "このデバイスは%1$@に接続しなくなり、%2$@にもこのデバイスを登録解除するよう伝えます。また使うには、もう一度ペアリングしてください。"
+          }
+        }
+      }
+    },
+    "This iPad" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このiPad"
+          }
+        }
+      }
+    },
+    "This iPhone" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このiPhone"
           }
         }
       }

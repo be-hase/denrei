@@ -108,6 +108,21 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
 
     /** ...and the last try that failed. */
     private var failedThrough: Hub? = null
+    private var failure: ConnectionFailed? = null
+
+    /** The way to the Mac: the one the channel goes, or the one the last try failed on. Null before either. */
+    val route: Route? get() = when (shown) {
+        State.Online -> Route(hub.takeIf { overInternet }, if (overInternet) "internet" else "local", true, null)
+        is State.Failed -> {
+            // Which side to update stands through later failures, as in the reason below the drawing.
+            // It has nothing to do with a hub that a later try went through.
+            val earlier = outdated?.takeIf { failure?.outdated != it }
+            val through = failedThrough?.name.takeIf { earlier == null }
+            val error = earlier?.let { ConnectionFailed(jsonOf("code" to "outdated", "side" to it)) } ?: failure
+            error?.broke(through != null)?.let { Route(through, it.str("over"), false, it.str("at")) }
+        }
+        else -> null
+    }
 
     private class Hub(val id: String?, name: String) {
         var name by mutableStateOf(name)
@@ -298,7 +313,10 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
         val error = o.obj("error")?.let(::ConnectionFailed)
         val hub = o.str("hub")?.let { Hub(o.str("hub_id"), it) }
         through = hub
-        if (o.str("state") == "failed") failedThrough = hub
+        if (o.str("state") == "failed") {
+            failedThrough = hub
+            failure = error
+        }
         progress = o.str("progress")
         overInternet = o.str("path") == "internet"
         state = when (o.str("state")) {
@@ -698,3 +716,18 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
         fun launchId(result: CommandResult): String? = result.data?.str("launch")
     }
 }
+
+/** The way from this device to a Mac, as it is drawn. */
+data class Route(
+    /** The Mac it goes through: over the internet to that one, and on over its local network. */
+    val hub: String?,
+    /** `internet` or `local`: what it goes over up to the first Mac. Null when a failure doesn't say. */
+    val over: String?,
+    /** The channel is there. */
+    val live: Boolean,
+    /**
+     * Where it failed, null when that isn't known either: `device`, `start` (right after it), `way` (up to the
+     * first Mac), `hub`, `onward` (from that one to the other) or `mac`.
+     */
+    val broke: String?,
+)

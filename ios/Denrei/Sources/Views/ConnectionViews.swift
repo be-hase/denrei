@@ -122,6 +122,8 @@ struct ConnectionCard: View {
     var named = false
     /// The sessions seen before are below it.
     var showsSessions = false
+    /// Draws where the last try failed: on the Mac's page.
+    var showsRoute = false
     @Environment(AppModel.self) private var model
 
     var body: some View {
@@ -139,6 +141,9 @@ struct ConnectionCard: View {
             }
             if host.shown == .connecting, let progress = host.progress {
                 ConnectionSteps(progress: progress, hub: host.triedHub)
+            }
+            if showsRoute, let route = host.route {
+                RouteView(route: route, mac: host.hostName).padding(.top, 6)
             }
             if let detail {
                 Text(detail).font(.subheadline).foregroundStyle(.secondary)

@@ -10,6 +10,8 @@ nonisolated struct ConnectionFailed: Error, Equatable, CustomStringConvertible {
     init(_ code: String) { error = .object(["code": .string(code)]) }
     init(_ code: String, why: String) { error = .object(["code": .string(code), "why": .string(why)]) }
 
+    init(outdated side: TooOld) { error = .object(["code": .string("outdated"), "side": .string(side.rawValue)]) }
+
     static let closed = Self("closed")
     static let notConnected = Self("not_connected")
     static let disconnected = Self("disconnected")
@@ -38,11 +40,36 @@ nonisolated struct ConnectionFailed: Error, Equatable, CustomStringConvertible {
 }
 
 /// Which side is too old for the other.
-enum TooOld: String, Decodable, Equatable {
+nonisolated enum TooOld: String, Decodable, Equatable {
     case app, mac
 }
 
+/// Where on the way to a Mac connecting failed, as far as the error tells.
+nonisolated struct Broke: Decodable, Equatable {
+    enum Place: String, Decodable {
+        case device
+        /// Right after the device.
+        case start
+        /// Between the device and the first Mac.
+        case way
+        /// The Mac that the other is reached through.
+        case hub
+        /// From that one to the other.
+        case onward
+        case mac
+    }
+    enum Network: String, Decodable { case local, internet }
+
+    let at: Place?
+    let over: Network?
+}
+
 extension ConnectionFailed {
+    /// Where on the way it was, `throughHub` or not.
+    @MainActor func broke(throughHub: Bool) -> Broke {
+        SessionCore.ask(CoreCall("broke", ["error": error, "hub": throughHub])) ?? Broke(at: nil, over: nil)
+    }
+
     /// The side that is too old for the other, when that is why.
     @MainActor var outdated: TooOld? {
         let side: TooOld?? = SessionCore.ask(CoreCall("outdated", with: error))

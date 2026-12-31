@@ -333,6 +333,22 @@
         }
       }
     },
+    "This iPhone" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This device"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデバイス"
+          }
+        }
+      }
+    },
     "Update Denrei on this iPhone." : {
       "localizations" : {
         "en" : {

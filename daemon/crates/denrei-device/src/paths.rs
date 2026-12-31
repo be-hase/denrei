@@ -194,13 +194,13 @@ pub(crate) fn later<'a, T>(begin: impl FnOnce() -> Boxed<'a, T> + Send + 'a) -> 
 
 /// Runs `local` at once, and `internet` once `after` has passed without a local candidate or
 /// once a candidate or the whole search failed. The first to succeed wins, and the other is
-/// dropped, which closes what it opened. True: the local one won.
+/// dropped, which closes what it opened. True: the local one won, or its failure is the one told.
 pub(crate) async fn race<'a, T: Send + 'a>(
     after: Duration,
     through_hub: bool,
     local: impl FnOnce(Search) -> Boxed<'a, T>,
     internet: Option<Later<'a, T>>,
-) -> Result<(T, bool), Fail> {
+) -> Result<(T, bool), (Fail, bool)> {
     let (signs, mut seen) = mpsc::unbounded_channel();
     let held = Arc::new(AtomicBool::new(false));
     let mut local = local(Search {
@@ -218,7 +218,7 @@ pub(crate) async fn race<'a, T: Send + 'a>(
         tokio::select! {
             r = &mut local, if local_failed.is_none() => match r {
                 Ok(t) => return Ok((t, true)),
-                Err(e) if e.settles() => return Err(e),
+                Err(e) if e.settles() => return Err((e, true)),
                 Err(e) => {
                     local_failed = Some(e);
                     start = true;
@@ -229,7 +229,7 @@ pub(crate) async fn race<'a, T: Send + 'a>(
                 held.store(false, Ordering::Relaxed);
                 match r {
                     Ok(t) => return Ok((t, false)),
-                    Err(e) if e.settles() => return Err(e),
+                    Err(e) if e.settles() => return Err((e, false)),
                     Err(e) => internet_failed = Some(e),
                 }
             }
@@ -252,22 +252,26 @@ pub(crate) async fn race<'a, T: Send + 'a>(
     }
 }
 
-/// The failure to report: the internet path's, unless the local one is more than not finding
+/// Whether the local path's failure says more than the internet path's.
+fn more(local: &Fail, internet: &Fail) -> bool {
+    match (local, internet) {
+        (Fail::NotFound | Fail::Timeout { .. }, _) => false,
+        // An address from another network: that the gateway can't be reached says more.
+        (Fail::Network { .. }, Fail::Relay { .. }) => false,
+        (_, i) => matches!(i, Fail::NoAnswer | Fail::Closed | Fail::Relay { .. }),
+    }
+}
+
+/// The failure to report, and whether it is the local path's: the internet path's, unless the local one is more than not finding
 /// the Mac. Through a hub, the hub's failure says why the Mac wasn't reached.
-fn telling(local: Option<Fail>, internet: Option<Fail>, through_hub: bool) -> Fail {
+fn telling(local: Option<Fail>, internet: Option<Fail>, through_hub: bool) -> (Fail, bool) {
     let Some(internet) = internet else {
-        return local.unwrap_or(Fail::NotFound);
+        return (local.unwrap_or(Fail::NotFound), true);
     };
     match local {
-        Some(l) if internet == Fail::HubUnlinked => l,
-        Some(l)
-            if !through_hub
-                && !matches!(l, Fail::NotFound | Fail::Timeout { .. })
-                && matches!(internet, Fail::NoAnswer | Fail::Closed) =>
-        {
-            l
-        }
-        _ => internet,
+        Some(l) if internet == Fail::HubUnlinked => (l, true),
+        Some(l) if !through_hub && more(&l, &internet) => (l, true),
+        _ => (internet, false),
     }
 }
 
@@ -324,6 +328,39 @@ mod tests {
         let start = Instant::now();
         assert_eq!(run(0, true).await, Ok(("internet", false)));
         assert_eq!(start.elapsed().as_secs(), 2);
+    }
+
+    #[test]
+    fn the_failure_told_is_the_one_that_says_more() {
+        let relay = || Fail::Relay { why: "off".into() };
+        let aborted = || Fail::Aborted { why: "no".into() };
+        // The gateway can't be reached, and nothing is on the network.
+        assert_eq!(
+            telling(Some(Fail::NotFound), Some(relay()), false),
+            (relay(), false)
+        );
+        assert_eq!(
+            telling(Some(aborted()), Some(relay()), false),
+            (aborted(), true)
+        );
+        // Nobody at the last address, on another network.
+        assert_eq!(
+            telling(Some(Fail::network("refused")), Some(relay()), false),
+            (relay(), false)
+        );
+        // Through a hub, the hub's; but not once the link to it is off, or without a way to it.
+        assert_eq!(
+            telling(Some(aborted()), Some(Fail::NoAnswer), true),
+            (Fail::NoAnswer, false)
+        );
+        assert_eq!(
+            telling(Some(Fail::NotFound), Some(Fail::HubUnlinked), true),
+            (Fail::NotFound, true)
+        );
+        assert_eq!(
+            telling(Some(Fail::NotFound), None, false),
+            (Fail::NotFound, true)
+        );
     }
 
     /// Races a local path to a service seen before the app stopped looking with an internet path

@@ -332,6 +332,11 @@ enum Question {
     Projects(Vec<String>),
     /// `app` or `mac`: which side is too old for the other, by the error of a connection.
     Outdated(Object),
+    /// Where on the way to the Mac, through another one or not, connecting failed with `error`.
+    Broke {
+        error: Object,
+        hub: bool,
+    },
     /// What to do about a launch that failed for `reason`, if this knows.
     Advice {
         agent: String,
@@ -351,6 +356,7 @@ pub fn ask(question: &[u8]) -> Result<Vec<u8>, Error> {
         Question::Recent(lists) => serde_json::to_vec(&form::recent(&lists)),
         Question::Projects(cwds) => serde_json::to_vec(&projects::projects(&cwds)),
         Question::Outdated(error) => serde_json::to_vec(&refusal::outdated(&error)),
+        Question::Broke { error, hub } => serde_json::to_vec(&refusal::broke(&error, hub)),
         Question::Advice { agent, reason } => serde_json::to_vec(&refusal::advice(&agent, &reason)),
     }
 }

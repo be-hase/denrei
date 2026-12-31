@@ -7,7 +7,8 @@ path and the words match; connects; breaks the connection while events of a sess
 forgets the Mac while the daemon is stopped, and tells it once it is back; is told of a
 revocation; and gives pairings up before, after and as the Mac confirms. With `--internet`, the
 gateway Worker runs locally too (as in internet-e2e.py), and the device pairs and connects over
-the internet path, and moves to the local network and back.
+the internet path, and moves to the local network and back. With `--unreachable`, which takes a
+minute, it is told apart that the Mac is away and that the gateway can't be reached.
 
     cargo build --manifest-path daemon/Cargo.toml --features dev-client
     cargo build --manifest-path daemon/Cargo.toml -p denrei-device --example device
@@ -16,6 +17,7 @@ the internet path, and moves to the local network and back.
     cargo build --manifest-path daemon/Cargo.toml --features e2e-unsignaled-classes --target-dir daemon/target/e2e
     cargo build --manifest-path daemon/Cargo.toml -p denrei-device --example device --features e2e-unsignaled-classes --target-dir daemon/target/e2e
     python3 scripts/device-e2e.py daemon/target/e2e/debug --internet
+    python3 scripts/device-e2e.py daemon/target/e2e/debug --unreachable
 
 Everything lives in a temporary directory; nothing touches your own denrei setup.
 """
@@ -39,6 +41,7 @@ from fake_agents import Feed, owned_gone, use_fakes
 parser = argparse.ArgumentParser(description="End-to-end check of the device core.")
 parser.add_argument("target", help="the directory with the denrei binary and examples/device")
 parser.add_argument("--internet", action="store_true", help="also over the internet path")
+parser.add_argument("--unreachable", action="store_true", help="only what the device says when the Mac or the gateway is away")
 ARGS = parser.parse_args()
 DENREI = os.path.abspath(os.path.join(ARGS.target, "denrei"))
 DEVICE = os.path.abspath(os.path.join(ARGS.target, "examples", "device"))
@@ -284,6 +287,28 @@ def internet(work, daemon, gateway, feed):
     device.quit()
 
 
+def unreachable(work, daemon, worker):
+    device = DeviceClient(DEVICE, os.path.join(work, "device"), "--gateway", worker.url, "--rtc-config", RTC_CONFIG)
+    host = pair(DENREI, daemon, device, "e2e-core")
+    daemon.stop()
+
+    def fails():
+        device.do("connect", host=host["id"])
+        # An attempt lasts a minute.
+        error = device.until("state", lambda d: d["state"] == "failed", seconds=90)["error"]
+        device.do("disconnect", host=host["id"], keep=False)
+        return error["code"]
+
+    code = fails()
+    assert code == "relay_offline", code
+    print("a Mac that is away is told by the gateway")
+    worker.close()
+    code = fails()
+    assert code == "relay", code
+    print("a gateway that can't be reached isn't taken for a Mac that doesn't answer")
+    device.quit()
+
+
 def main(work):
     work = os.path.realpath(work)
     project = os.path.join(work, "project")
@@ -292,18 +317,21 @@ def main(work):
     config += "dev_local_clients = true\n"
     worker = daemon = None
     try:
-        if ARGS.internet:
+        if ARGS.internet or ARGS.unreachable:
             from real_gateway import LocalWorker
             worker = LocalWorker()
             config = (f'[relay]\ngateway = "{worker.url}"\n\n'
                       '[transport]\nstun = []\ne2e_allow_unsignaled_classes = true\n\n' + config)
         daemon = Daemon(DENREI, work, config)
         feed = lambda: Feed(daemon, work, log, project)
-        if ARGS.internet:
+        if worker:
             with deadline(30, "the daemon's relay connection"):
                 while daemon.control({"type": "app", "cmd": "status"})["output"]["relay"]["state"] != "connected":
                     time.sleep(0.2)
-            internet(work, daemon, worker.url, feed)
+            if ARGS.unreachable:
+                unreachable(work, daemon, worker)
+            else:
+                internet(work, daemon, worker.url, feed)
         else:
             local(work, daemon, feed)
         print("device e2e: ok")

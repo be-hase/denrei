@@ -54,6 +54,24 @@ final class HostConnection: Identifiable {
     private var tried: Hub?
     /// Why the last try failed, and the hub it went through.
     @ObservationIgnored private var failure: (error: ConnectionFailed, hub: Hub?)?
+
+    /// The way to the Mac: the one the channel goes, or the one the last try failed on. Nil before either.
+    var route: Route? {
+        switch shown {
+        case .online:
+            return path.map { Route(hub: throughHub, over: $0 == .local ? .local : .internet, live: true, broke: nil) }
+        case .failed:
+            guard let failure else { return nil }
+            // Which side to update stands through later failures, as in the reason below the drawing.
+            // It has nothing to do with a hub that a later try went through.
+            let earlier = failure.error.outdated == outdated ? nil : outdated
+            let hub = earlier == nil ? failure.hub?.name : nil
+            let error = earlier.map { ConnectionFailed(outdated: $0) } ?? failure.error
+            let broke = error.broke(throughHub: hub != nil)
+            return Route(hub: hub, over: broke.over, live: false, broke: broke.at)
+        case .connecting, .offline: return nil
+        }
+    }
     /// How far an internet attempt has got, while `connecting` (it waits for the Mac).
     private(set) var progress: InternetProgress?
     /// What `progress` says. Through a hub, the hub is the one asked, and answers.
@@ -1034,10 +1052,14 @@ final class HostConnection: Identifiable {
 #if DEBUG
 extension HostConnection {
     /// Shows `messages` as if a Mac had sent them, with no connection (Demo.swift).
-    func demo(_ messages: [Data] = [], path: ChannelPath? = nil, failed: ConnectionFailed? = nil) {
+    func demo(_ messages: [Data] = [], path: ChannelPath? = nil, failed: ConnectionFailed? = nil, hub: String? = nil) {
         for message in messages { handle(message) }
         self.path = path
-        if let failed { state = .failed(explain(failed, tried)) }
+        if let failed {
+            tried = hub.map { Hub(id: $0, name: $0) }
+            failure = (failed, tried)
+            state = .failed(explain(failed, tried))
+        }
     }
 
     /// Shows a try under way for `seconds`, as far as `progress` (none: still looking for the
@@ -1052,6 +1074,7 @@ extension HostConnection {
     /// Shows a failed try because `side` is too old (Demo.swift).
     func demo(outdated side: TooOld) {
         outdated = side
+        failure = (ConnectionFailed(outdated: side), nil)
         state = .failed(update(side))
     }
 
@@ -1075,6 +1098,18 @@ extension HostConnection {
     }
 }
 #endif
+
+/// The way from this device to a Mac, as it is drawn.
+struct Route: Equatable {
+    /// The Mac it goes through: over the internet to that one, and on over its local network.
+    let hub: String?
+    /// What it goes over up to the first Mac; nil when a failure doesn't say.
+    let over: Broke.Network?
+    /// The channel is there.
+    let live: Bool
+    /// Where it failed; nil when that isn't known either.
+    let broke: Broke.Place?
+}
 
 /// The way a channel goes.
 enum ChannelPath: Equatable {

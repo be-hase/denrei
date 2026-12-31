@@ -135,6 +135,22 @@ struct HostConnectionTests {
         #expect(!connection.looksAround)
     }
 
+    @Test func theWayDrawnIsTheOneThatFailed() {
+        let (connection, _) = connection()
+        connection.start()
+        #expect(connection.route == nil, "not tried yet")
+        connection.link("failed", #""error":{"code":"hub_unreachable"},"hub":"Studio","hub_id":"h2""#)
+        let onward = Route(hub: "Studio", over: .internet, live: false, broke: .onward)
+        #expect(connection.route == onward)
+        connection.link("connecting")
+        #expect(connection.route == onward, "as the reason, while it is tried again")
+        connection.link("failed", #""error":{"code":"outdated","side":"mac"}"#)
+        connection.link("failed", #""error":{"code":"not_found"}"#)
+        #expect(connection.route?.broke == .mac, "the Mac's own word stays, as in the reason")
+        online(connection)
+        #expect(connection.route?.live == true && connection.route?.broke == nil)
+    }
+
     @Test func aMacThatIsOffStaysNotConnectedWhileItIsTriedAgain() {
         let (connection, device) = connection()
         #expect(connection.away)

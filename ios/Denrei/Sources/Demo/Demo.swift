@@ -14,6 +14,8 @@ enum Demo: String {
     case sections
     /// Many sessions, several in each project.
     case many
+    /// Macs that can't be connected to, each for another reason.
+    case failures
     /// The six words of a pairing.
     case pairing
     /// An instruction with an image in the composer.
@@ -92,6 +94,7 @@ enum Demo: String {
         Settings.shared.sessionsByProject = false
         switch demo {
         case .many: return many(model)
+        case .failures: return failures(model)
         case .empty: return
         case .connections: return connections(model)
         default: break
@@ -248,7 +251,7 @@ enum Demo: String {
                 return try? JSONDecoder().decode(
                     CommandResult.self, from: json(["t": "result", "ok": true, "data": ["launch": "k5c2q7copy"]]))
             }
-        case .sections, .many, .pairing, .voice, .connections, .empty:
+        case .sections, .many, .failures, .pairing, .voice, .connections, .empty:
             break
         }
     }
@@ -383,6 +386,19 @@ enum Demo: String {
         HostConnection(
             host: PairedHost(key: P256.Signing.PrivateKey().publicKey, name: name,
                              boxKey: P256.KeyAgreement.PrivateKey().publicKey, discoveryKey: nil))
+    }
+
+    /// A Mac for each place where connecting fails.
+    @MainActor private static func failures(_ model: AppModel) {
+        let all: [(mac: String, code: String, hub: String?)] = [
+            ("Mac mini", "relay", nil), ("Studio Mac", "relay_offline", nil), ("Office Mac", "no_direct_path", nil),
+            ("iMac", "not_found", nil), ("Lab Mac", "relay_offline", "Studio Mac"), ("Old iMac", "hub_unreachable", "Studio Mac"),
+        ]
+        model.demo(all.map {
+            let mac = host($0.mac)
+            mac.demo(failed: ConnectionFailed($0.code), hub: $0.hub)
+            return mac
+        })
     }
 
     /// The one reply of a session, `ago` ms before.

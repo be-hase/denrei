@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use denrei_proto::handshake::{Channel, MAX_RECORD_PLAINTEXT};
@@ -446,7 +447,8 @@ pub(crate) async fn tell(core: &Core, host: &PairedHost) -> Result<Told, Fail> {
     }
 }
 
-/// Opens a channel to the Mac, or resumes the kept one, on whichever path is first.
+/// Opens a channel to the Mac, or resumes the kept one, on whichever path is first. A failure
+/// says whether it is the local path's.
 async fn reach(
     core: &Arc<Core>,
     host: &PairedHost,
@@ -454,7 +456,7 @@ async fn reach(
     hub: Option<&PairedHost>,
     kept: &Kept,
     progress: OnProgress,
-) -> Result<Made, Fail> {
+) -> Result<Made, (Fail, bool)> {
     let tags = host.tags();
     let last = host.last_address.as_deref().and_then(|a| a.parse().ok());
     let can_browse = !tags.is_empty() || last.is_some();
@@ -476,7 +478,7 @@ async fn reach(
         _ => None,
     };
     if !can_browse && path.is_none() {
-        return Err(Fail::PairAgain);
+        return Err((Fail::PairAgain, true));
     }
     let through_hub = path.is_some() && hub.is_some();
     let after = if core.network.read().unwrap().no_local {
@@ -766,8 +768,18 @@ impl Link {
             host: Some(self.cursors.host),
             sessions: self.cursors.sessions.clone(),
         };
+        // A failure on the local network has nothing to do with the hub.
+        let local = AtomicBool::new(false);
         let trying = async {
-            match reach(&core, host, key, hub.as_ref(), &kept, progress).await? {
+            let made = reach(&core, host, key, hub.as_ref(), &kept, progress)
+                .await
+                .map_err(|(why, here)| {
+                    local.store(here, Ordering::Relaxed);
+                    why
+                })?;
+            let (Made::New(pipe, _) | Made::Resumed(pipe, _)) = &made;
+            local.store(pipe.path == Path::Local, Ordering::Relaxed);
+            match made {
                 Made::New(pipe, channel) => {
                     *kept.lock().await = None;
                     greet(&core, pipe, channel, resume, host.enrollment)
@@ -794,7 +806,12 @@ impl Link {
             tokio::select! {
                 r = &mut trying => return match r {
                     Ok((live, welcome)) => Tried::Online(Box::new((live, welcome))),
-                    Err(why) => Tried::Failed(why),
+                    Err(why) => {
+                        if local.load(Ordering::Relaxed) {
+                            self.hub = None;
+                        }
+                        Tried::Failed(why)
+                    }
                 },
                 Some(p) = told.recv() => {
                     self.state("connecting", was_kept, json!({"progress": p}));

@@ -168,7 +168,11 @@ fun MacScreen(host: HostConnection, screens: Screens) {
         screens::back, bottom = { Tabs(screens) },
     ) { padding ->
         Column(Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(top = 4.dp, bottom = 32.dp)) {
-            if (!host.online) ConnectionCard(host)
+            if (!host.online) {
+                ConnectionCard(host, showsRoute = true)
+            } else {
+                host.route?.let { route -> Group { RouteView(route, host.name, Modifier.padding(horizontal = 8.dp, vertical = 16.dp)) } }
+            }
             Group {
                 ListRow(
                     {

@@ -119,7 +119,9 @@ struct MacView: View {
     var body: some View {
         List {
             if host.state != .online {
-                Section { ConnectionCard(host: host) }
+                Section { ConnectionCard(host: host, showsRoute: true) }
+            } else if let route = host.route {
+                Section { RouteView(route: route, mac: host.hostName).padding(.vertical, 6) }
             }
             Section {
                 Button {

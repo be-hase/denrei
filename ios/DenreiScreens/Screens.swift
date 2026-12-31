@@ -1132,12 +1132,22 @@ final class Screens: XCTestCase {
         for (mac, name) in [
             ("MacBook Air", "22-mac-connecting"), ("iMac", "22b-mac-looking"),
             ("Office Mac", "22c-mac-failed"), ("Home Mac", "22d-mac-local-only"),
-            ("Old iMac", "22e-mac-outdated"), ("Lab Mac", "22f-mac-through-hub"),
+            ("Old iMac", "22e-mac-outdated"), ("Lab Mac", "22f-mac-through-hub"), ("Studio Mac", "22g-mac-connected"),
         ] {
             app = launch("connections")
             openPage(app, mac)
             sleep(1)
             try check(app, name)
+        }
+    }
+
+    /// Where connecting failed, on each Mac's page (the `failures` demo).
+    @MainActor func test23Failures() throws {
+        for (n, mac) in ["Mac mini", "Studio Mac", "Office Mac", "iMac", "Lab Mac", "Old iMac"].enumerated() {
+            let app = launch("failures")
+            openPage(app, mac)
+            sleep(1)
+            try check(app, "23-mac-failure-\(n + 1)")
         }
     }
 

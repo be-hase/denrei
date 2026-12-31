@@ -6,6 +6,7 @@ import dev.hsbrysk.denrei.model.HostConnection
 import dev.hsbrysk.denrei.model.LaunchCandidate
 import dev.hsbrysk.denrei.model.LaunchRequest
 import dev.hsbrysk.denrei.model.PromptAttempt
+import dev.hsbrysk.denrei.model.Route
 import dev.hsbrysk.denrei.model.Section
 import dev.hsbrysk.denrei.model.TimelineItem
 import dev.hsbrysk.denrei.model.number
@@ -312,6 +313,21 @@ class HostConnectionTest {
         event("a", """"kind":"prompt.state","command_id":"c9","state":"rejected","reason":{"code":"attachment_gone","text":"gone"}""")
         assertEquals("", session.draft)
         assertTrue(session.items.any { (it.kind as? TimelineItem.User)?.text == "look" })
+    }
+
+    @Test
+    fun `the way drawn is the one that failed`() {
+        fun state(state: String, more: String = "") = host.event("state", """{"state":"$state"$more}""")
+        state("failed", ""","error":{"code":"hub_unreachable"},"hub":"Studio","hub_id":"h2"""")
+        val onward = Route("Studio", "internet", false, "onward")
+        assertEquals(onward, host.route)
+        state("connecting")
+        assertEquals("as the reason, while it is tried again", onward, host.route)
+        state("failed", ""","error":{"code":"outdated","side":"mac"}""")
+        state("failed", ""","error":{"code":"not_found"}""")
+        assertEquals("the Mac's own word stays, as in the reason", "mac", host.route?.broke)
+        state("online", ""","path":"local"""")
+        assertEquals(Route(null, "local", true, null), host.route)
     }
 
     @Test

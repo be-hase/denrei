@@ -1,7 +1,7 @@
 //! What the user is told when something asked of a Mac didn't work: by what went wrong, its code,
 //! and what was asked.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::json::{Object, Read};
 use crate::text::{Hole, MacText, Text, say, tr};
@@ -314,6 +314,57 @@ fn outdated_by(abort: &str) -> Option<&'static str> {
     }
 }
 
+/// A place on the way to a Mac.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Place {
+    Device,
+    /// Right after the device.
+    Start,
+    /// Between the device and the first Mac.
+    Way,
+    /// The Mac that the other is reached through.
+    Hub,
+    /// From that one to the other.
+    Onward,
+    Mac,
+}
+
+/// Where a connection failed, as far as its error tells.
+#[derive(Debug, PartialEq, Serialize)]
+pub(crate) struct Broke {
+    at: Option<Place>,
+    /// `internet` or `local`: the network tried.
+    over: Option<&'static str>,
+}
+
+/// Where connecting failed, through a hub if `hub`.
+pub(crate) fn broke(o: &Object, hub: bool) -> Broke {
+    let first = if hub { Place::Hub } else { Place::Mac };
+    let (at, over) = match o.str("code").unwrap_or_default() {
+        // The gateway passes on what sets a connection up: the device didn't get that far.
+        "relay" => (Some(Place::Start), Some("internet")),
+        "relay_limited" => (None, Some("internet")),
+        "relay_offline" | "no_answer" | "mac_busy" | "hub_busy" | "hub_removed" => {
+            (Some(first), Some("internet"))
+        }
+        "no_direct_path" => (Some(Place::Way), Some("internet")),
+        "hub_unreachable" => (Some(Place::Onward), Some("internet")),
+        // Not that the Mac is off: it may be on another network.
+        "not_found" => (None, Some("local")),
+        _ => {
+            let at = match outdated(o) {
+                Some("app") => Some(Place::Device),
+                Some(_) => Some(Place::Mac),
+                None => matches!(o.str("code"), Some("aborted" | "unpaired" | "mac_refused"))
+                    .then_some(Place::Mac),
+            };
+            (at, hub.then_some("internet"))
+        }
+    };
+    Broke { at, over }
+}
+
 /// Why connecting to `mac` failed.
 fn connecting(o: &Object, mac: &str, hub: Option<&str>) -> Text {
     match outdated(o) {
@@ -548,6 +599,30 @@ mod tests {
 
     fn connection(error: Value, asked: Value) -> String {
         told(json!({"connection": error}), asked)
+    }
+
+    #[test]
+    fn a_failure_says_where_on_the_way_it_was() {
+        let at = |error: Value, hub: bool| {
+            let said = broke(error.as_object().unwrap(), hub);
+            (said.at, said.over)
+        };
+        let code = |code: &str| json!({ "code": code });
+        let net = Some("internet");
+        assert_eq!(at(code("relay"), true), (Some(Place::Start), net));
+        assert_eq!(at(code("relay_offline"), false), (Some(Place::Mac), net));
+        assert_eq!(at(code("relay_offline"), true), (Some(Place::Hub), net));
+        assert_eq!(at(code("no_direct_path"), true), (Some(Place::Way), net));
+        assert_eq!(
+            at(code("hub_unreachable"), true),
+            (Some(Place::Onward), net)
+        );
+        assert_eq!(at(code("aborted"), true), (Some(Place::Mac), net));
+        let old = json!({"code": "outdated", "side": "app"});
+        assert_eq!(at(old, false), (Some(Place::Device), None));
+        // What doesn't say where isn't given a place.
+        assert_eq!(at(code("not_found"), false), (None, Some("local")));
+        assert_eq!(at(code("timeout"), false), (None, None));
     }
 
     #[test]

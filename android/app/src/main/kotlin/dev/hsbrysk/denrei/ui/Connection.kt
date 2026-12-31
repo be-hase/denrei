@@ -131,7 +131,7 @@ fun StateDot(host: HostConnection) {
  * screen doesn't. [showsSessions]: those seen before are below it.
  */
 @Composable
-fun ConnectionCard(host: HostConnection, named: Boolean = false, showsSessions: Boolean = false) {
+fun ConnectionCard(host: HostConnection, named: Boolean = false, showsSessions: Boolean = false, showsRoute: Boolean = false) {
     val model = LocalShell.current.model
     val state = host.shown
     Group {
@@ -155,6 +155,8 @@ fun ConnectionCard(host: HostConnection, named: Boolean = false, showsSessions: 
             }
             val progress = host.progress
             if (state == State.Connecting && progress != null) Steps(progress, host.hub)
+            // Where the last try failed.
+            if (showsRoute) host.route?.let { RouteView(it, host.name) }
             val outdated = host.outdated
             val detail = when {
                 outdated != null && state != State.Offline -> host.update(outdated)

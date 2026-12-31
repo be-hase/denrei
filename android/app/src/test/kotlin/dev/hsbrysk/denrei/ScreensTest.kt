@@ -212,6 +212,21 @@ class ScreensTest {
                 tap(of)
             }
         }
+        for ((n, failed) in listOf("relay" to null, "relay_offline" to null, "no_direct_path" to null, "not_found" to null, "relay_offline" to "Desk", "hub_unreachable" to "Desk").withIndex()) {
+            visit("mac-failure-${n + 1}", null) {
+                val (code, hub) = failed
+                model.hosts[2].event("state", """{"state":"failed","error":{"code":"$code"}${hub?.let { ""","hub":"$it","hub_id":"h1"""" }.orEmpty()}}""")
+                tab("Macs")
+                toTheEnd()
+                tap("Mini")
+            }
+        }
+        visit("mac-through-hub", null) {
+            others()
+            model.hosts[1].event("state", """{"state":"online","path":"internet","pair":"relay","hub":"Desk","hub_id":"h1"}""")
+            tab("Macs")
+            tap("Studio")
+        }
         macs = ONE_MAC
         visit("mac", null) {
             tab("Macs")

@@ -176,6 +176,8 @@ pub(crate) struct Pending {
     pub offered: bool,
     /// An offer may have reached the Mac.
     pub reached: bool,
+    /// The gateway took an offer: what is missing is the Mac's answer.
+    pub taken: bool,
     /// Its answer was applied.
     pub answered: bool,
 }
@@ -288,6 +290,7 @@ impl Internet {
             open_by,
             offered: false,
             reached: false,
+            taken: false,
             answered: false,
         })
     }
@@ -336,7 +339,7 @@ impl Internet {
         let answer = loop {
             let now = Instant::now();
             if now + LAST_OFFER >= p.open_by {
-                return Err(if p.reached {
+                return Err(if p.taken {
                     Fail::NoAnswer
                 } else {
                     last.unwrap_or(Fail::NoAnswer)
@@ -344,7 +347,7 @@ impl Internet {
             }
             if let Some(until) = self.quiet_until(s.to.key) {
                 if until + LAST_OFFER >= p.open_by {
-                    return Err(if p.reached {
+                    return Err(if p.taken {
                         Fail::NoAnswer
                     } else {
                         limited(until)
@@ -383,6 +386,10 @@ impl Internet {
                     }
                 }
             };
+            p.taken |= matches!(
+                result,
+                Ok(_) | Err(RelayError::NoReply | RelayError::Replayed)
+            );
             let wait = match result {
                 Ok(reply) => {
                     retry = RETRY;

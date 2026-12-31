@@ -483,7 +483,8 @@ impl Pairing {
             },
             internet,
         )
-        .await?;
+        .await
+        .map_err(|(why, _)| why)?;
         if is_local {
             self.tickets.spend(link.ticket, Spent::Sent);
         }
