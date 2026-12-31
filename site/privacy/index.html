@@ -30,7 +30,7 @@
 
 <main id="main" class="wrap">
   <h1>Privacy Policy</h1>
-  <p class="updated">Last updated: 2026-12-30</p>
+  <p class="updated">Last updated: 2026-12-31</p>
 
   <p>This policy covers Denrei: the Denrei apps for iPhone and iPad, with their extensions, and for Android, Denrei for Mac, and the gateway that the official builds use. Denrei is published by the GitHub user <a href="https://github.com/be-hase">be-hase</a> (“we” below).</p>
 
@@ -61,13 +61,13 @@
   <p>Because those counters are kept for a while after the request that made them, the App Store privacy label of the Denrei app lists two data types: <strong>Device ID</strong> (the device's public key) and <strong>Other Data Types</strong> (your IPv4 address, or the /64 range of your IPv6 address). The address is counted under an HMAC (a keyed hash) of it, never under the address itself; neither is linked to you, nor used for tracking, and both are used only for the app's functionality, which includes preventing abuse.</p>
 
   <h2 id="devices">Data on your devices</h2>
-  <p>The conversation of a session (your instructions, the agents' replies, tool calls, commands, diffs and images) goes directly between your phone or tablet and your Mac, over an end-to-end encrypted channel.</p>
-  <p>Before text leaves the Mac, in the session's events, Denrei masks common secret formats, such as private keys and API tokens. Masking can miss secrets it doesn't recognize, and it doesn't apply to images, the list of recent project directories, the names and descriptions of commands, dictation vocabulary, or the files that a reply names.</p>
+  <p>The conversation of a session (your instructions, the agents' replies, tool calls, commands, diffs, images and videos) goes directly between your phone or tablet and your Mac, over an end-to-end encrypted channel.</p>
+  <p>Before text leaves the Mac, in the session's events, Denrei masks common secret formats, such as private keys and API tokens. Masking can miss secrets it doesn't recognize, and it doesn't apply to images, videos, the list of recent project directories, the names and descriptions of commands, dictation vocabulary, or the files that a reply names.</p>
 
   <h3>On your Mac</h3>
   <ul>
-    <li><strong>Sessions.</strong> For each session you start or resume from a device, Denrei for Mac keeps a record of what happened (prompts, replies, tool calls, approvals, side chats, and the end of what background tasks wrote) in a local database in your user account, and the images of the session as files beside the database. The record includes what was said in that conversation at the Mac, as far as your devices show it.</li>
-    <li><strong>Retention.</strong> It keeps the newest 5,000 events of each session, or those of the last 30 days if they are more; the number can be changed in Denrei's configuration file. A session that has ended is closed after 7 days, and an hourly cleanup deletes it, with its events and images, once it has been closed for another 7 days (both configurable). The cleanup also deletes images 30 days after they were stored, and images uploaded but never sent once they have been unused for about an hour.</li>
+    <li><strong>Sessions.</strong> For each session you start or resume from a device, Denrei for Mac keeps a record of what happened (prompts, replies, tool calls, approvals, side chats, and the end of what background tasks wrote) in a local database in your user account, and the images and videos of the session as files beside the database. The record includes what was said in that conversation at the Mac, as far as your devices show it.</li>
+    <li><strong>Retention.</strong> It keeps the newest 5,000 events of each session, or those of the last 30 days if they are more; the number can be changed in Denrei's configuration file. A session that has ended is closed after 7 days, and an hourly cleanup deletes it, with its events, images and videos, once it has been closed for another 7 days (both configurable). The cleanup also deletes images and videos 30 days after they were stored, and those uploaded but never sent once they have been unused for about an hour.</li>
     <li><strong>Keys and devices.</strong> The Mac's own keys are kept in your login keychain. The database holds the paired devices and a record of devices you removed, so they can't connect again.</li>
     <li><strong>Configuration and logs.</strong> A configuration file, and operational logs without session content.</li>
     <li><strong>Backups.</strong> The daemon asks Time Machine to leave its data folder out of backups. The configuration file, the logs and the login keychain may be backed up, following your backup settings.</li>
@@ -99,15 +99,15 @@
     <li><strong>Keys.</strong> The device's signing key is protected by the Secure Enclave where the device has one; its decryption key is kept in the Keychain. Both are kept only on this device, and a backup doesn't move them to another device.</li>
     <li><strong>Paired Macs.</strong> The Macs you paired, with what the app needs to find and reach them: their keys and addresses, and the grants that let the app reach them through the gateway.</li>
     <li><strong>The conversation</strong> is shown from memory and loaded again from the Mac when the app connects. A short list of sessions is kept for the widget and the share sheet.</li>
-    <li><strong>Files in the app's storage:</strong> text, links and images shared from other apps until they are sent or discarded, a request to start a session that the Mac hasn't answered yet, with its first instruction, text you wrote that the Mac doesn't have yet (until it does or you erase it; for a session the Mac no longer lists, until the app next connects to the Mac after 7 days without a change; removed too when you forget the Mac, and never in backups), and a cache of images (at most 200 MiB; an image not used for 7 days is removed).</li>
+    <li><strong>Files in the app's storage:</strong> text, links and images shared from other apps until they are sent or discarded, a request to start a session that the Mac hasn't answered yet, with its first instruction, text you wrote that the Mac doesn't have yet (until it does or you erase it; for a session the Mac no longer lists, until the app next connects to the Mac after 7 days without a change; removed too when you forget the Mac, and never in backups), and a cache of images and videos (at most 200 MiB; one not used for 7 days is removed).</li>
     <li><strong>Settings</strong>, and a debug log that holds no content, only events, ids, Mac names and network addresses. The debug log stays on the device unless you share it.</li>
   </ul>
   <h3>On your Android device</h3>
   <ul>
     <li><strong>Keys and paired Macs.</strong> The device's signing key is made in the Android Keystore and never leaves it. Its decryption keys and the list of paired Macs are stored encrypted with a key of the Keystore.</li>
-    <li>The conversation, what the widget shows, a request to start a session that waits for an answer, unsent text, the cache of images, settings and the debug log are handled as on the iPhone. None of it is in Android's backups.</li>
+    <li>The conversation, what the widget shows, a request to start a session that waits for an answer, unsent text, the cache of images and videos, settings and the debug log are handled as on the iPhone. None of it is in Android's backups.</li>
   </ul>
-  <p>Images you send are resized, and their location metadata removed, before they leave the device.</p>
+  <p>Before they leave the device, images you send are resized and videos compressed, and their location metadata is removed.</p>
 
   <h2 id="gateway">The gateway</h2>
   <p>The official builds use a gateway that we run on Cloudflare Workers. Over the internet, your device and your Mac connect to each other directly, but first they have to exchange their network addresses; the gateway relays that exchange. Denrei for Mac keeps a connection open to it, so that a device can reach the Mac at once. A Mac set to the local network only never connects to it.</p>
@@ -170,7 +170,7 @@
   </ul>
   <p>Android itself handles fingerprints and faces; the app only learns whether it succeeded.</p>
   <h3>On all of them</h3>
-  <p>Photos are picked with the system's photo picker, which needs no permission, and the app never saves to your photo library. You can decline any of these permissions; the features that need it then don't work. Without the camera you can pair by pasting the pairing link instead, and without local network access on an iPhone or iPad the app can reach your Mac only over the internet.</p>
+  <p>Photos and videos are picked with the system's photo picker, which needs no permission, and the app never saves to your photo library. You can decline any of these permissions; the features that need it then don't work. Without the camera you can pair by pasting the pairing link instead, and without local network access on an iPhone or iPad the app can reach your Mac only over the internet.</p>
   <h3>Mac</h3>
   <ul>
     <li><strong>Local network</strong>, and incoming connections if the firewall is on: so your devices can find and connect to the Mac on the same network.</li>
@@ -192,7 +192,7 @@
   </ul>
   <h3>Deleting data</h3>
   <ul>
-    <li><strong>On the Mac</strong>, records of closed sessions are deleted after the retention periods above. To delete everything, quit Denrei for Mac and delete its folders: <code>~/Library/Application Support/denrei</code> (the database and images), <code>~/.config/denrei</code> (the configuration) and <code>~/Library/Logs/denrei</code> (the logs), and the keychain items <code>denrei host_sign</code> and <code>denrei host_box</code> in your login keychain. If you installed it with Homebrew, <code>brew uninstall --cask --zap denrei</code> deletes the folders, and the app's preferences and caches, but not the keychain items. Copies in your own backups follow your backup settings.</li>
+    <li><strong>On the Mac</strong>, records of closed sessions are deleted after the retention periods above. To delete everything, quit Denrei for Mac and delete its folders: <code>~/Library/Application Support/denrei</code> (the database, images and videos), <code>~/.config/denrei</code> (the configuration) and <code>~/Library/Logs/denrei</code> (the logs), and the keychain items <code>denrei host_sign</code> and <code>denrei host_box</code> in your login keychain. If you installed it with Homebrew, <code>brew uninstall --cask --zap denrei</code> deletes the folders, and the app's preferences and caches, but not the keychain items. Copies in your own backups follow your backup settings.</li>
     <li><strong>On the iPhone</strong>, forget each Mac first, and wait until the app no longer says it is removing it (or remove the device on the Mac). Then delete the app, which deletes its files and settings. Whether its Keychain items are removed with it is up to iOS.</li>
     <li><strong>On an Android device</strong>, forget each Mac first in the same way, then delete the app.</li>
     <li><strong>At the gateway</strong>, the rate-limit counters, for the keys of devices and Macs, the addresses of notifications and IP addresses, expire on their own within about a minute. There is no account or other record to delete.</li>
