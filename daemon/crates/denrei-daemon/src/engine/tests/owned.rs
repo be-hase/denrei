@@ -2598,7 +2598,7 @@ fn a_delivered_instruction_stays_delivered_after_a_restart() {
 
 #[test]
 fn what_a_stop_of_the_daemon_ends_is_told() {
-    for orderly in [true, false] {
+    for (orderly, asks) in [(true, false), (false, false), (true, true), (false, true)] {
         let lab = Lab::new();
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("denrei.db");
@@ -2614,6 +2614,11 @@ fn what_a_stop_of_the_daemon_ends_is_told() {
                 {"id": "c1", "type": "schedule", "status": "running", "description": "check"},
             ]});
             e.owned_background(LSID, run, &list);
+            if asks {
+                // A background subagent waits for an approval, with no turn.
+                e.aside_turn(LSID);
+                assert_ne!(turn_of(&e, LSID), TurnState::Idle);
+            }
             if orderly {
                 e.stop_owned_driver();
             }
@@ -2626,8 +2631,13 @@ fn what_a_stop_of_the_daemon_ends_is_told() {
             .map(|ev| ev.body)
             .collect();
         let told = notices(&bodies, "background.stopped");
-        assert_eq!(told.len(), 1, "{orderly}");
+        assert_eq!(told.len(), 1, "{orderly} {asks}");
         assert!(told[0].ends_with(": npm run dev"));
+        assert!(
+            notices(&bodies, "turn.stopped").is_empty(),
+            "{orderly} {asks}"
+        );
+        assert_eq!(turn_of(&e, LSID), TurnState::Idle);
         // One that was killed can't say what was scheduled.
         let waits = notices(&bodies, "schedule.waits");
         assert_eq!(waits.len(), usize::from(orderly));

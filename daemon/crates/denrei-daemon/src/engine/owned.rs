@@ -3026,11 +3026,16 @@ impl Engine {
             return;
         }
         if s.rec.turn != TurnState::Idle {
-            // One being stopped was over for the user, and one that only stood for what a
-            // background subagent asks for was none.
-            let cut = s.rec.turn != TurnState::Stopping && !s.rec.aside;
+            // One being stopped was over for the user.
+            let cut = s.rec.turn != TurnState::Stopping;
+            let aside = s.rec.aside;
             self.close_approvals(&sid);
             self.set_turn(&sid, TurnState::Idle, None);
+            if aside {
+                // It only stood for what a background subagent asked for: no turn was cut,
+                // and that the subagent stopped is told by `background_cut`.
+                return;
+            }
             if cut {
                 self.note_turn_end(&sid, TurnEnd::Failed);
             }

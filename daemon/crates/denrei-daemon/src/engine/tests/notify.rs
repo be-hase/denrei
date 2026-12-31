@@ -428,6 +428,12 @@ fn a_restart_while_only_a_background_subagent_asks_tells_nothing() {
     let s = e.session(SID).unwrap();
     assert!(!s.aside && s.turn == TurnState::Idle);
     assert!(rx.try_recv().is_err());
+    // The conversation doesn't say so either.
+    assert!(
+        !e.events_page(SID, 0)
+            .iter()
+            .any(|ev| matches!(&ev.body, EventBody::Notice { code, .. } if code == "turn.stopped"))
+    );
 }
 
 #[test]
