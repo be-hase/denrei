@@ -184,11 +184,11 @@ final class HostConnection: Identifiable {
     }
 
     /// Sessions in display order: most recent first within each section, then by id, so
-    /// that sessions with the same time (none seen yet, say) keep their places.
+    /// that sessions with the same time (none seen yet, or running) keep their places.
     func sessions(in section: SessionSection) -> [SessionModel] {
         sessions.values
             .filter { $0.section == section }
-            .sorted { ($0.lastActivity, $1.id) > ($1.lastActivity, $0.id) }
+            .sorted { ($0.placedAt, $1.id) > ($1.placedAt, $0.id) }
     }
 
     var needsAttention: Int {

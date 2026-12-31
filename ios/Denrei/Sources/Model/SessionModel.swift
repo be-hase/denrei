@@ -41,6 +41,10 @@ final class SessionModel: Identifiable {
     private(set) var summary: SessionSummary
     private(set) var section = SessionSection.idle
 
+    /// When it was last active, for its place in a list. One that runs is active now: by the time
+    /// of what it did last, several that run would change places with everything they do.
+    var placedAt: Date { section == .running ? .distantFuture : lastActivity }
+
     /// What a launched session runs with, chosen or not; nothing while its conversation is open at
     /// the Mac, which has settings of its own.
     private(set) var runs = LaunchSettings()
@@ -549,12 +553,9 @@ struct SessionProject: Decodable {
     }
 
     /// `sessions` by project: the project with the latest activity first, and in each the latest
-    /// session. One that runs is active now, so that several that do keep their places.
+    /// session.
     @MainActor static func grouped(_ sessions: [SessionModel]) -> [(project: SessionProject, sessions: [SessionModel])] {
-        let all = sessions
-            .map { (session: $0, at: $0.section == .running ? Date.distantFuture : $0.lastActivity) }
-            .sorted { ($0.at, $1.session.id, $1.session.host.id) > ($1.at, $0.session.id, $0.session.host.id) }
-            .map(\.session)
+        let all = sessions.sorted { ($0.placedAt, $1.id, $1.host.id) > ($1.placedAt, $0.id, $0.host.id) }
         var found: [(project: SessionProject, sessions: [SessionModel])] = []
         for (session, project) in zip(all, of(all)) {
             if let i = found.firstIndex(where: { $0.project.key == project.key }) {

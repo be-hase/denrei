@@ -662,7 +662,7 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
         private const val RESULT_TIMEOUT = 30_000L
 
         /** By id too, so that those of the same time keep their places. */
-        val RECENT_FIRST = compareByDescending<SessionModel> { it.lastActivity }.thenBy { it.id }
+        val RECENT_FIRST = compareByDescending<SessionModel> { it.placedAt }.thenBy { it.id }
 
         /** The most a channel message holds. */
         const val MAX_MESSAGE = 256 * 1024

@@ -57,7 +57,7 @@ struct SessionsView: View {
     /// their places.
     private func sessions(in section: SessionSection) -> [SessionModel] {
         hosts.count == 1 ? hosts[0].sessions(in: section) : hosts.flatMap { $0.sessions(in: section) }
-            .sorted { ($0.lastActivity, $1.id, $1.host.id) > ($1.lastActivity, $0.id, $0.host.id) }
+            .sorted { ($0.placedAt, $1.id, $1.host.id) > ($1.placedAt, $0.id, $0.host.id) }
     }
 
     private var projects: [(project: SessionProject, sessions: [SessionModel])] {

@@ -150,6 +150,8 @@ class AppModelTest {
         desk.has("f", "/Users/me/src/notes", 9000, "awaiting_approval")
         val said = model.projects().map { (project, sessions) -> project.name + ": " + sessions.joinToString(" ") { it.id } }
         assertEquals(listOf("src/api: d", "work/api: e", "notes: f b", "shop: c a"), said)
+        assertEquals(listOf("d", "e"), model.sessions(Section.RUNNING).map { it.id })
+        assertEquals(listOf("c", "b", "a"), model.sessions(Section.IDLE).map { it.id })
         model.onlyHost = "h2"
         assertEquals(listOf("shop"), model.projects().map { it.first.name })
     }

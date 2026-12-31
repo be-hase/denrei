@@ -62,6 +62,8 @@ struct SessionListTests {
         let said = SessionProject.grouped(sessions).map { $0.project.name + ": " + $0.sessions.map(\.id).joined(separator: " ") }
         #expect(said == ["src/api: d", "work/api: e", "notes: f b", "shop: c a"])
         #expect(SessionProject.grouped([]).isEmpty)
+        // Whichever did something last, those that run are as placed as each other.
+        #expect(sessions[3].placedAt == sessions[4].placedAt && sessions[1].placedAt > sessions[0].placedAt)
     }
 
     @Test func oneStartedFromTheAppIsEndedThenResumed() throws {

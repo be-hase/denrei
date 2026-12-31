@@ -182,6 +182,12 @@ class SessionModel(summary: SessionSummary, val host: HostConnection) {
     var lastActivity by mutableStateOf(0L)
         private set
 
+    /**
+     * When it was last active, for its place in a list. One that runs is active now: by the time of
+     * what it did last, several that run would change places with everything they do.
+     */
+    val placedAt: Long get() = if (section == Section.RUNNING) Long.MAX_VALUE else lastActivity
+
     /** The latest assistant line, for the session list. */
     var lastLine by mutableStateOf<String?>(null)
         private set

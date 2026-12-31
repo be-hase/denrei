@@ -148,12 +148,11 @@ class AppModel(
 
     /**
      * Those that haven't ended, by project: the project with the latest activity first, and in
-     * each the latest session. One that runs is active now, so that several that do keep their
-     * places.
+     * each the latest session.
      */
     fun projects(): List<Pair<Project, List<SessionModel>>> {
         val all = Section.entries.filter { it != Section.ENDED }.flatMap(::sessions)
-            .sortedWith(compareByDescending<SessionModel> { if (it.section == Section.RUNNING) Long.MAX_VALUE else it.lastActivity }.thenBy { it.id })
+            .sortedWith(HostConnection.RECENT_FIRST)
         return Project.of(all).zip(all).groupBy({ it.first.key }).values.map { rows -> rows.first().first to rows.map { it.second } }
     }
 
