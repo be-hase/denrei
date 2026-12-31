@@ -13,8 +13,11 @@ const MASKED: &str = "[REDACTED]";
 /// rule that isn't is shown as it was sent, and must not be granted.
 pub(crate) fn read(json: Option<&str>) -> (Vec<Text>, bool) {
     let json = json.unwrap_or("null").trim();
+    if json == "null" {
+        return (Vec::new(), true);
+    }
     if !json.starts_with('[') {
-        return (Vec::new(), json == "null");
+        return (vec![Text::Plain(compact(json))], false);
     }
     let mut known = true;
     let mut lines = Vec::new();

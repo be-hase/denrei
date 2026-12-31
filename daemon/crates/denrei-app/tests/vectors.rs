@@ -215,7 +215,7 @@ fn what_waits_and_what_was_lost() {
     );
     expect(
         &App::new().told("approval_diff_unavailable")["set"]["approval"],
-        json!({"n": 3, "tool": "Write", "options": ["allow", "allow_session", "deny"], "displayable": true,
+        json!({"n": 3, "tool": "Write", "options": ["allow", "deny"], "displayable": true,
             "diff_partial": true, "diff_detail": {"code": "diff_unavailable"}, "wait_until": 1_765_700_300_000_i64}),
     );
 }

@@ -884,16 +884,6 @@
         }
       }
     },
-    "Allow for this session adds no rule here: it allows this request only." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "「このセッションで許可」で追加されるルールはありません。このリクエストだけが許可されます。"
-          }
-        }
-      }
-    },
     "Allow for this session also applies, until the session ends: %@" : {
       "localizations" : {
         "ja" : {

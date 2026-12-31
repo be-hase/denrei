@@ -269,8 +269,6 @@ struct SessionRulesText: View {
         Group {
             if partial {
                 Text("Allow for this session would also add rules that masking changed, so they can't be shown in full here: \(lines.joined(separator: "; ")). Only this request can be allowed.")
-            } else if lines.isEmpty {
-                Text("Allow for this session adds no rule here: it allows this request only.")
             } else if !known {
                 Text("Allow for this session would also change rules that can't be shown in full here: \(lines.joined(separator: "; ")). Only this request can be allowed.")
             } else {

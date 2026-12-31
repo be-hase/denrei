@@ -268,6 +268,7 @@ pub(crate) struct Approval {
     pub diff_detail: Option<Object>,
     pub command: Option<String>,
     pub cwd: Option<String>,
+    /// The decisions to offer: of those the Mac takes, not `allow_session` when it adds no rule.
     pub options: Vec<String>,
     pub wait_until: i64,
     pub displayable: bool,
@@ -475,6 +476,8 @@ fn body(o: &Object, sent: &AsSent, json: &str) -> Option<Body> {
             let (session_rules, session_rules_known) = rules::read(sent.session_rules);
             let session_rules_partial = o.on("session_rules_partial");
             let exact = reads_back(json);
+            // Without a rule to add, Allow for this session is Allow under a name that says more.
+            let adds = !session_rules.is_empty() || !session_rules_known || session_rules_partial;
             Body::ApprovalRequested(Arc::new(Approval {
                 n: o.long("n")?,
                 tool: o.text("tool"),
@@ -493,6 +496,7 @@ fn body(o: &Object, sent: &AsSent, json: &str) -> Option<Body> {
                     let options = o.list("options").iter();
                     options
                         .filter_map(|d| d.as_str().map(str::to_owned))
+                        .filter(|d| adds || d != "allow_session")
                         .collect()
                 },
                 wait_until: o.long("wait_until").unwrap_or(0),

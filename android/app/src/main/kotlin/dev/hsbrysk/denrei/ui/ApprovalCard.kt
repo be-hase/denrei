@@ -239,7 +239,6 @@ private fun rulesText(approval: ApprovalRequest): String {
     return when {
         approval.sessionRulesPartial ->
             tr("Allow for this session would also add rules that masking changed, so they can't be shown in full here: %@. Only this request can be allowed.", said)
-        approval.sessionRules.isEmpty() -> tr("Allow for this session adds no rule here: it allows this request only.")
         !approval.sessionRulesKnown ->
             tr("Allow for this session would also change rules that can't be shown in full here: %@. Only this request can be allowed.", said)
         else -> tr("Allow for this session also applies, until the session ends: %@", said)

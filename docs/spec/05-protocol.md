@@ -377,7 +377,7 @@ An approval request asks a device to allow or deny one tool call. Its fields:
 | `diff?` | The diff of a file edit |
 | `diff_partial?` | True when `diff` stands for a diff not shown, so what the tool changes is not all shown. That is the case when the diff is too large to show or isn't available: an edit (`Write` and `NotebookEdit` included) of a file the daemon didn't read, one whose diff it couldn't compute, one that changes a line holding masked text, or a Codex patch that masking changes |
 | `diff_detail?` | With `diff_partial` for a diff too large or not available: what the diff says instead, as a [text code](#text-codes) (`diff_too_large`, `diff_unread` or `diff_unavailable`) |
-| `session_rules?` | Claude only: the permission rules an `allow_session` decision adds for the session, from the agent's suggestions with `destination: session`, masked like `input`. Absent when there are none; `allow_session` then allows once |
+| `session_rules?` | Claude only: the permission rules an `allow_session` decision adds for the session, from the agent's suggestions with `destination: session`, masked like `input`. Absent when there are none; `allow_session` then allows once, and the apps don't offer it |
 | `session_rules_partial?` | True when masking changed `session_rules`, so what `allow_session` adds is not all shown |
 | `options` | The decisions a device may send: `allow`, `allow_session` (Claude only), `deny` |
 | `wait_until` | When the daemon stops waiting for a device: the request is then denied, or, in a turn a terminal started on a Codex thread, left to the terminal |
