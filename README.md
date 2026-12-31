@@ -17,7 +17,7 @@ From the native Denrei iPhone app, you start a Claude Code or Codex session in o
 
 - Follow the conversation: the agent's replies, the tools it runs, and the diffs it makes
 - Open the HTML pages and images on the Mac that a reply names
-- Send the next instruction by typing, by voice (the words show as you say them), or with images and screenshots
+- Send the next instruction by typing, by voice (the words show as you say them), or with images, screenshots or a video
 - Approve or deny tool calls
 - Ask about the conversation in a side chat, without adding to it
 - See the commands and subagents that run in the background, and stop them
