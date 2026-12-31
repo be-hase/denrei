@@ -112,6 +112,9 @@ struct MacView: View {
     @State private var recent: [RecentDirectory] = []
     @State private var endingSeveral = false
     @State private var forgetting = false
+    @State private var renaming = false
+    /// The name being written for the Mac, kept when the lock closes Rename.
+    @State private var name: String?
 
     var body: some View {
         List {
@@ -155,6 +158,7 @@ struct MacView: View {
             }
             Section {
                 if let version = host.version { LabeledContent("Denrei Version", value: version) }
+                Button("Rename") { renaming = true }.foregroundStyle(Color.primary)
                 if !host.ends.isEmpty {
                     Button("End Sessions…") { endingSeveral = true }.foregroundStyle(Color.primary)
                 }
@@ -169,6 +173,16 @@ struct MacView: View {
         .navigationTitle(host.hostName)
         .navigationSubtitle(ConnectionSubtitle.text([host]))
         .sheet(isPresented: $endingSeveral) { EndSessionsView(host: host) }
+        .alert("Rename", isPresented: $renaming) {
+            TextField(host.host.name, text: Binding(get: { name ?? host.hostName }, set: { name = $0 }))
+            Button("Cancel", role: .cancel) { name = nil }
+            Button("Rename") {
+                if let name { host.rename(name) }
+                name = nil
+            }
+        } message: {
+            Text("The name changes in this app only. Leave it empty to go back to the Mac's own name.")
+        }
         .task(id: host.state == .online) {
             // What was listed stays while they are asked for again.
             guard host.state == .online, let now = try? await RecentDirectory.of(host) else { return }
@@ -178,6 +192,7 @@ struct MacView: View {
             guard locked else { return }
             endingSeveral = false
             forgetting = false
+            renaming = false
         }
     }
 }

@@ -8,8 +8,12 @@ public struct PairedHost: Codable, Sendable {
     public let id: KeyID
     /// The host's signing key, pinned at pairing.
     public let key: P256.Signing.PublicKey
-    /// A display name, which the user may change.
+    /// The Mac's own name, as it said it last.
     public var name: String
+    /// What the user calls it on this device, instead of its own name.
+    public var alias: String?
+    /// The name the user sees.
+    public var shownName: String { alias ?? name }
     /// The key sealed commands are encrypted to.
     public let boxKey: P256.KeyAgreement.PublicKey
     /// The 32-byte secret behind the host's Bonjour tags. The host replaces it when another
@@ -113,7 +117,7 @@ public struct PairedHost: Codable, Sendable {
     static let maxAddresses = 8
 
     private enum CodingKeys: String, CodingKey {
-        case id, key, name
+        case id, key, name, alias
         case boxKey = "box_key"
         case discoveryKey = "discovery_key"
         case discoveryEpoch = "discovery_epoch"
@@ -135,6 +139,7 @@ public struct PairedHost: Codable, Sendable {
         id = try KeyID(text: c.decode(String.self, forKey: .id))
         key = try .init(sec1: Base64URL.decode(c.decode(String.self, forKey: .key)))
         name = try c.decode(String.self, forKey: .name)
+        alias = try c.decodeIfPresent(String.self, forKey: .alias)
         boxKey = try .init(sec1: Base64URL.decode(c.decode(String.self, forKey: .boxKey)))
         discoveryKey = try c.decodeIfPresent(String.self, forKey: .discoveryKey).map { try Base64URL.decode($0) }
         // A key stored before epochs were kept reads as epoch 0: any key from the host wins.
@@ -167,6 +172,7 @@ public struct PairedHost: Codable, Sendable {
         try c.encode(id.text, forKey: .id)
         try c.encode(Base64URL.encode(key.sec1), forKey: .key)
         try c.encode(name, forKey: .name)
+        try c.encodeIfPresent(alias, forKey: .alias)
         try c.encode(Base64URL.encode(boxKey.x963Representation), forKey: .boxKey)
         try c.encodeIfPresent(discoveryKey.map { Base64URL.encode($0) }, forKey: .discoveryKey)
         if discoveryKey != nil { try c.encode(discoveryEpoch, forKey: .discoveryEpoch) }

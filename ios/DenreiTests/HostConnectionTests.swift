@@ -262,6 +262,39 @@ struct HostConnectionTests {
         // What the user chooses is stored with it.
         #expect(device.call("hub_link", ["host": host.id.text, "on": true]) == .bool(true))
         host.hubLinkOff = false
+        #expect(device.call("rename", ["host": host.id.text, "name": " Work Mac "]) == .bool(true))
+        host.alias = "Work Mac"
         #expect(list.all.map(\.inJSON) == [host.inJSON] && store.load().map(\.inJSON) == [host.inJSON])
+        #expect(list.all.first?.shownName == "Work Mac")
+        #expect(device.call("rename", ["host": host.id.text, "name": ""]) == .bool(true))
+        #expect(store.load().first?.shownName == host.name)
+    }
+
+    /// The user's name for a Mac is asked of the core, and shows where the Mac's own did.
+    @Test func aMacIsShownByTheNameTheUserGaveIt() throws {
+        let device = FakeDevice()
+        var host = FakeHosts().connection.host
+        let connection = HostConnection(host: host, device: device)
+        connection.start()
+        connection.heard(link: 1, "state", Data(#"{"state":"failed","kept":false,"error":{"code":"timeout","step":"mac"}}"#.utf8))
+        let before = why(connection)
+        #expect(connection.rename("Work Mac"))
+        #expect(device.told("rename") == [["host": .string(connection.id), "name": .string("Work Mac")]])
+        host.alias = "Work Mac"
+        connection.stored(host)
+        #expect(connection.hostName == "Work Mac")
+        // Why the last try failed names it too, if it named the Mac at all.
+        #expect(why(connection) == before.replacing(host.name, with: "Work Mac"))
+        // So does the hub it was tried through.
+        connection.heard(link: 1, "state", Data(#"{"state":"failed","kept":false,"hub":"Mini","hub_id":"m1","error":{"code":"timeout","step":"mac"}}"#.utf8))
+        // Not another Mac of the same name.
+        connection.renamed("m2", to: "Other")
+        #expect(connection.triedHub == "Mini")
+        connection.renamed("m1", to: "Hub")
+        #expect(connection.triedHub == "Hub")
+        connection.heard(link: 1, "state", Data(#"{"state":"failed","kept":false,"error":{"code":"timeout","step":"mac"}}"#.utf8))
+        host.alias = nil
+        connection.stored(host)
+        #expect(connection.hostName == host.name && why(connection) == before)
     }
 }

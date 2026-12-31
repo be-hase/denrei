@@ -20,15 +20,20 @@ import androidx.fragment.app.FragmentActivity
 import dev.hsbrysk.denrei.core.HostStore
 import dev.hsbrysk.denrei.model.AppModel
 import dev.hsbrysk.denrei.model.Attention
+import dev.hsbrysk.denrei.model.Core
 import dev.hsbrysk.denrei.model.ImageCache
 import dev.hsbrysk.denrei.model.Notifications
 import dev.hsbrysk.denrei.model.Preferences
 import dev.hsbrysk.denrei.model.Tab
+import dev.hsbrysk.denrei.model.jsonOf
 import dev.hsbrysk.denrei.ui.DenreiTheme
 import dev.hsbrysk.denrei.ui.LocalShell
 import dev.hsbrysk.denrei.ui.Navigation
 import dev.hsbrysk.denrei.ui.Shell
 import java.io.File
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -64,9 +69,19 @@ class TabsTest {
         val safe = SafeInMemory().also { it.files["hosts"] = """{"hosts":[{"id":"h1","name":"Desk"},{"id":"h2","name":"Studio"}]}""".toByteArray() }
         val preferences = Preferences(kept)
         val images = ImageCache(File(System.getProperty("java.io.tmpdir"), "denrei-tabs"))
+        // Stores what a Mac is called, as the core does.
+        val core = object : Core {
+            override fun call(what: String, vararg fields: Pair<String, Any?>): JsonElement {
+                if (what != "rename") return JsonNull
+                val (host, name) = fields.toMap().let { it["host"] as String to it["name"] as String }
+                val own = model.hosts.first { it.id == host }.ownName
+                model.stored(if (name.isEmpty()) jsonOf("id" to host, "name" to own) else jsonOf("id" to host, "name" to own, "alias" to name))
+                return JsonPrimitive(true)
+            }
+        }
         model = AppModel(
-            silentCore, HostStore(safe), kept, images, preferences, Attention(kept), "Test",
-            Notifications(silentCore, kept, preferences, FakeNotifySystem()),
+            core, HostStore(safe), kept, images, preferences, Attention(kept), "Test",
+            Notifications(core, kept, preferences, FakeNotifySystem()),
         )
         controller = Robolectric.buildActivity(FragmentActivity::class.java).setup()
         val activity = controller.get()
@@ -167,6 +182,31 @@ class TabsTest {
         compose.onNode(hasSetTextAction() and hasText("Search directories")).assertExists()
         tap("Close")
         assertNull(model.hosts[1].form)
+    }
+
+    @Test
+    fun aMacShowsTheNameTheUserGaveIt() {
+        connect()
+        tab("Macs")
+        tap("Studio")
+        assertTrue(shows("Rename"))
+        // Not through Rename: a field in a dialog never settles in Robolectric.
+        fun name(text: String) {
+            model.rename(model.hosts[1], text)
+            compose.waitForIdle()
+        }
+        // The other is reached through it.
+        model.hosts[0].event("state", """{"state":"online","hub":"Studio","hub_id":"h2"}""")
+        name("Work Mac")
+        assertEquals("Work Mac", model.hosts[0].hub)
+        assertTrue(shows("Work Mac") && !shows("Studio"))
+        // A stranger's Mac may take either name.
+        assertEquals(listOf("h2", "h2"), listOf("work mac", "Studio").map { model.namesake("h3", it)?.id })
+        // The Mac says its own name again as it connects.
+        mac.another("Studio").forEach(model.hosts[1]::says)
+        assertEquals(listOf("Desk", "Work Mac"), model.hosts.map { it.name })
+        name("")
+        assertTrue(shows("Studio") && !shows("Work Mac"))
     }
 
     @Test

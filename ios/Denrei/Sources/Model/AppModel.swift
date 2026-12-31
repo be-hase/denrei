@@ -222,7 +222,14 @@ final class AppModel: DeviceEvents {
 
     func stored(_ host: String) {
         guard let record = list?.host(host) else { return }
-        self.host(host)?.stored(record)
+        if let connection = self.host(host) {
+            let before = connection.hostName
+            connection.stored(record)
+            if connection.hostName != before {
+                for other in hosts where other !== connection { other.renamed(host, to: connection.hostName) }
+                shareSessions()
+            }
+        }
         // A Mac's name or enrollment, or what makes one a hub, may be new.
         notifications.changed()
     }
@@ -366,10 +373,11 @@ final class AppModel: DeviceEvents {
         namesake(id: paired.id.text, name: paired.name)
     }
 
-    /// Another paired Mac than `id` whose name reads the same as `name`.
+    /// Another paired Mac than `id` whose name, its own or the user's for it, reads the same as
+    /// `name`.
     func namesake(id: String, name: String) -> HostConnection? {
         let name = Self.comparable(name)
-        return hosts.first { $0.id != id && Self.comparable($0.hostName) == name }
+        return hosts.first { $0.id != id && [$0.hostName, $0.host.name].contains { Self.comparable($0) == name } }
     }
 
     private static func comparable(_ name: String) -> String {
@@ -458,11 +466,11 @@ final class AppModel: DeviceEvents {
         stopTelling(id)
         lookAround()
         Log.shared.add("unpairing: stopped telling the Mac \(id.prefix(6))")
-        notice = String(localized: "\(record.host.name) wasn't told. To remove this device there too, choose Paired Devices… in the Denrei menu on the Mac, and revoke it.")
+        notice = String(localized: "\(record.host.shownName) wasn't told. To remove this device there too, choose Paired Devices… in the Denrei menu on the Mac, and revoke it.")
     }
 
     private func unpairingsChanged() {
-        let pending = unpairings.all.map { PendingUnpairing(id: $0.id, name: $0.host.name) }
+        let pending = unpairings.all.map { PendingUnpairing(id: $0.id, name: $0.host.shownName) }
         if pending != unpairing { unpairing = pending }
     }
 

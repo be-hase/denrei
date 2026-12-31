@@ -548,8 +548,8 @@ pub(crate) struct Link {
     rx: mpsc::UnboundedReceiver<Cmd>,
     kept: Kept,
     cursors: Cursors,
-    /// The hub's name, while the try or the channel goes through one.
-    hub: Option<String>,
+    /// The hub's id and name, while the try or the channel goes through one.
+    hub: Option<(String, String)>,
     /// The enrollment the link connects under.
     held: Option<i64>,
     telling: Telling,
@@ -581,7 +581,13 @@ impl Link {
 
     /// `kept`: commands whose result hasn't come may still get it.
     fn state(&self, state: &str, kept: bool, more: Value) {
-        let mut v = json!({"state": state, "kept": kept, "hub": self.hub});
+        // By the name it has now; one forgotten meanwhile by the last.
+        let hub = self.hub.as_ref().map(|(id, name)| {
+            let now = self.core.host(id).map(|h| h.shown_name().to_owned());
+            now.unwrap_or_else(|| name.clone())
+        });
+        let hub_id = self.hub.as_ref().map(|(id, _)| id);
+        let mut v = json!({"state": state, "kept": kept, "hub": hub, "hub_id": hub_id});
         if let (Value::Object(v), Value::Object(more)) = (&mut v, more) {
             v.extend(more);
         }
@@ -746,7 +752,9 @@ impl Link {
             let hosts = self.core.hosts.read().unwrap();
             host.find_hub(&hosts).cloned()
         });
-        self.hub = hub.as_ref().map(|h| h.name.clone());
+        self.hub = hub
+            .as_ref()
+            .map(|h| (h.id.clone(), h.shown_name().to_owned()));
         let was_kept = self.kept.lock().await.is_some();
         self.state("connecting", was_kept, json!({}));
         let (tell, mut told) = mpsc::unbounded_channel::<Progress>();

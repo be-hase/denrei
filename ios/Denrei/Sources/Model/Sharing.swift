@@ -16,11 +16,12 @@ extension AppModel {
             hosts: hosts.map { connection in
                 // Not reached on this run yet: what was last shared of it stays.
                 if connection.sessions.isEmpty, connection.state != .online,
-                   let kept = before?.hosts.first(where: { $0.id == connection.id }) {
+                   var kept = before?.hosts.first(where: { $0.id == connection.id }) {
+                    kept.name = connection.hostName
                     return kept
                 }
                 return SharedSessions.Host(
-                    id: connection.id, name: connection.host.name,
+                    id: connection.id, name: connection.hostName,
                     sessions: connection.sessions.values
                         .filter { $0.summary.status != .closed }
                         .sorted { $0.lastActivity > $1.lastActivity }

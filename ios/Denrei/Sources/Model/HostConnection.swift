@@ -44,12 +44,16 @@ final class HostConnection: Identifiable {
     private(set) var connectingSince: Date?
     /// The path of the channel while online.
     private(set) var path: ChannelPath? {
-        didSet { if case .internet? = path {} else { throughHub = nil } }
+        didSet { if case .internet? = path {} else { through = nil } }
     }
     /// The hub's name while the channel runs through one (docs/spec/04-transport.md#through-a-hub).
-    private(set) var throughHub: String?
+    var throughHub: String? { through?.name }
+    private var through: Hub?
     /// The hub of the try under way, which its progress and failure name.
-    private(set) var triedHub: String?
+    var triedHub: String? { tried?.name }
+    private var tried: Hub?
+    /// Why the last try failed, and the hub it went through.
+    @ObservationIgnored private var failure: (error: ConnectionFailed, hub: Hub?)?
     /// How far an internet attempt has got, while `connecting` (it waits for the Mac).
     private(set) var progress: InternetProgress?
     /// What `progress` says. Through a hub, the hub is the one asked, and answers.
@@ -82,7 +86,8 @@ final class HostConnection: Identifiable {
     @ObservationIgnored var resume: ResumeForm?
     /// What End Sessions lists.
     private(set) var ends: [EndItem] = []
-    private(set) var hostName: String
+    /// Its name as the user sees it: theirs for it, or its own.
+    var hostName: String { host.shownName }
     /// Sending what the share extension left (`sendShared`).
     var sharing = false
     /// One that won't go: the user is told (host session, text).
@@ -179,7 +184,6 @@ final class HostConnection: Identifiable {
         self.device = device
         self.earlierLinks = earlierLinks
         self.drafts = drafts
-        hostName = host.name
         launching.restore()
     }
 
@@ -207,6 +211,13 @@ final class HostConnection: Identifiable {
     var takesNewSession: Bool { state == .online || hasLaunchToTell }
 
     // MARK: Lifecycle
+
+    /// A Mac this one is reached through.
+    private struct Hub {
+        let id: String
+        var name: String
+    }
+
     /// How the link to the Mac is, as the core says it (`daemon/crates/denrei-device/src/link.rs`).
     private struct LinkState: Decodable {
         enum Kind: String, Decodable { case connecting, online, failed, offline }
@@ -216,8 +227,8 @@ final class HostConnection: Identifiable {
         let kept: Bool
         /// It failed too often in a row to be tried again unasked.
         let gaveUp: Bool
-        /// The name of the hub the try, or the channel, goes through.
-        let hub: String?
+        /// The hub the try, or the channel, goes through.
+        let hub: Hub?
         let progress: InternetProgress?
         let error: ConnectionFailed?
         let path: ChannelPath?
@@ -227,7 +238,7 @@ final class HostConnection: Identifiable {
             kind = try o("state")
             kept = try o.on("kept")
             gaveUp = try o.on("gave_up")
-            hub = try o.some("hub")
+            hub = try (o.some("hub") as String?).map { try Hub(id: o.some("hub_id") ?? "", name: $0) }
             progress = try o.some("progress")
             error = try (o.some("error") as JSONValue?).map(ConnectionFailed.init)
             path = switch try o.some("path") as String? {
@@ -412,7 +423,7 @@ final class HostConnection: Identifiable {
         case .connecting:
             arriving = nil
             gaveUp = false
-            triedHub = now.hub
+            tried = now.hub
             path = nil
             progress = now.progress
             state = .connecting
@@ -431,11 +442,12 @@ final class HostConnection: Identifiable {
                 // replaces the Mac's own word.
                 outdated = error.outdated
             }
-            triedHub = now.hub
+            tried = now.hub
             path = nil
             progress = nil
             if !now.kept { failPending(error) }
-            state = .failed(explain(error))
+            failure = (error, now.hub)
+            state = .failed(explain(error, now.hub))
             missed = state
             if error.code == "pair_again" {
                 // Nothing to look for: the core stopped trying.
@@ -460,7 +472,7 @@ final class HostConnection: Identifiable {
 
     private func show(_ now: LinkState) {
         path = now.path
-        if case .internet? = now.path { throughHub = now.hub }
+        if case .internet? = now.path { through = now.hub }
     }
 
     /// A channel that was kept goes on.
@@ -484,13 +496,15 @@ final class HostConnection: Identifiable {
     func update(_ side: TooOld) -> String {
         switch side {
         case .app: String(localized: "Update Denrei on this iPhone.")
-        case .mac: String(localized: "Update Denrei for Mac on \(host.name).")
+        case .mac: String(localized: "Update Denrei for Mac on \(hostName).")
         }
     }
 
     /// Why connecting failed, for the host list. A refusal arrives before the host is
     /// authenticated, so it is shown, never acted on: the device keeps trying.
-    private func explain(_ error: ConnectionFailed) -> String { error.words(for: .connect(mac: host.name, hub: triedHub)).text }
+    private func explain(_ error: ConnectionFailed, _ hub: Hub?) -> String {
+        error.words(for: .connect(mac: hostName, hub: hub?.name)).text
+    }
 
     /// What of a message says who it is for: the rest of a session's is the core's to read.
     private struct Envelope: Decodable {
@@ -564,7 +578,6 @@ final class HostConnection: Identifiable {
         refused = false
         outdated = nil
         outdatedByMac = false
-        hostName = w.host.name
         version = w.host.version.isEmpty ? nil : w.host.version
         videoBytes = w.host.videoBytes
         arrive()
@@ -669,8 +682,36 @@ final class HostConnection: Identifiable {
 
     /// The core stored new details of the Mac.
     func stored(_ host: PairedHost) {
+        let before = hostName
         self.host = host
-        hostName = host.name
+        if hostName != before { explainAgain() }
+    }
+
+    /// The Mac `id` is called `name` now: it may be the hub this one is reached through.
+    func renamed(_ id: String, to name: String) {
+        if through?.id == id { through?.name = name }
+        if tried?.id == id { tried?.name = name }
+        guard failure?.hub?.id == id else { return }
+        failure?.hub?.name = name
+        explainAgain()
+    }
+
+    /// Why the last try failed, with the names as they are now.
+    private func explainAgain() {
+        guard let failure else { return }
+        let now = State.failed(explain(failure.error, failure.hub))
+        if case .failed = state { state = now }
+        if case .failed? = missed { missed = now }
+    }
+
+    /// The user's name for the Mac, on this device only; an empty one brings its own back. False
+    /// if it can't be stored.
+    @discardableResult
+    func rename(_ name: String) -> Bool {
+        #if DEBUG
+        if device == nil { host.alias = name.isEmpty ? nil : name }
+        #endif
+        return keep("rename", ["name": name])
     }
 
     /// Turns reaching this Mac through a hub on or off (the row's **Reach Through**). The
@@ -996,7 +1037,7 @@ extension HostConnection {
     func demo(_ messages: [Data] = [], path: ChannelPath? = nil, failed: ConnectionFailed? = nil) {
         for message in messages { handle(message) }
         self.path = path
-        if let failed { state = .failed(explain(failed)) }
+        if let failed { state = .failed(explain(failed, tried)) }
     }
 
     /// Shows a try under way for `seconds`, as far as `progress` (none: still looking for the
@@ -1005,7 +1046,7 @@ extension HostConnection {
         state = .connecting
         connectingSince = .now - seconds
         self.progress = progress
-        triedHub = hub
+        tried = hub.map { Hub(id: $0, name: $0) }
     }
 
     /// Shows a failed try because `side` is too old (Demo.swift).
@@ -1017,7 +1058,7 @@ extension HostConnection {
     /// Shows the channel running through `hub` (Demo.swift).
     func demo(throughHub hub: String) {
         path = .internet("relay")
-        throughHub = hub
+        through = Hub(id: hub, name: hub)
     }
 
     /// The channel is gone, and with it the answers still to come (tests).

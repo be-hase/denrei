@@ -284,6 +284,12 @@ struct PairingStorageTests {
             #expect(model.namesake(of: named(name))?.id == mine.id.text, "\(name)")
         }
         #expect(model.namesake(of: named("Studio Mac 2")) == nil)
+        // The user's name for it counts too, and its own still does.
+        model.hosts[0].rename("Work Mac")
+        var renamed = mine
+        renamed.alias = "Work Mac"
+        model.hosts[0].stored(renamed)
+        #expect(["work mac", "Studio Mac"].allSatisfy { model.namesake(of: named($0))?.hostName == "Work Mac" })
         var again = mine
         again.name = "Studio Mac"
         #expect(model.namesake(of: again) == nil)

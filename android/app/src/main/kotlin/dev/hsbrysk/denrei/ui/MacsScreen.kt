@@ -153,6 +153,7 @@ fun MacScreen(host: HostConnection, screens: Screens) {
     var recent by remember { mutableStateOf<List<RecentDirectory>>(emptyList()) }
     var ending by remember { mutableStateOf(false) }
     var forgetting by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf(false) }
     LaunchedEffect(host.online) {
         // What was listed stays while they are asked for again.
         if (host.online) host.recentDirectories()?.let { recent = it }
@@ -203,6 +204,8 @@ fun MacScreen(host: HostConnection, screens: Screens) {
                     ListRow(null, trailing = { Value(it) }) { Text(tr("Denrei Version")) }
                     Line()
                 }
+                ListRow({ renaming = true }) { Text(tr("Rename")) }
+                Line()
                 if (host.ends.isNotEmpty()) {
                     ListRow({ ending = true }) { Text(tr("End Sessions…")) }
                     Line()
@@ -212,6 +215,12 @@ fun MacScreen(host: HostConnection, screens: Screens) {
         }
     }
     if (ending) EndSessionsSheet(host) { ending = false }
+    if (renaming) {
+        AskName(
+            remember { host.nameToEdit() }, host::keepName, { renaming = false }, { model.rename(host, it) },
+            tr("The name changes in this app only. Leave it empty to go back to the Mac's own name."),
+        )
+    }
     if (forgetting) {
         Confirm(
             tr("Forget %@?", host.name),

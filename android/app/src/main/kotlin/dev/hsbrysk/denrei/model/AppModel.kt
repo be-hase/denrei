@@ -190,6 +190,11 @@ class AppModel(
     /** The Mac [host] is reached through, or would be if the user hadn't turned that off. */
     fun hub(host: HostConnection): HostConnection? = host(hubs[host.id])
 
+    /** The user's name for a Mac, on this device only; an empty one brings its own back. */
+    fun rename(host: HostConnection, name: String) {
+        core.call("rename", "host" to host.id, "name" to name)
+    }
+
     fun setHubLink(host: HostConnection, on: Boolean) {
         core.call("hub_link", "host" to host.id, "on" to on)
     }
@@ -198,7 +203,11 @@ class AppModel(
 
     override fun stored(record: JsonObject) {
         // One said before the Mac was paired again is about the earlier pairing.
-        host(record.str("id"))?.takeIf { it.record.long("enrollment") == record.long("enrollment") }?.stored(record)
+        host(record.str("id"))?.takeIf { it.record.long("enrollment") == record.long("enrollment") }?.let { host ->
+            val before = host.name
+            host.stored(record)
+            if (host.name != before) (hosts - host).forEach { it.renamed(host.id, host.name) }
+        }
         findHubs()
         notifications.changed()
     }
@@ -271,11 +280,12 @@ class AppModel(
     }
 
     /**
-     * Another paired Mac than [id] whose name reads the same. The name is the Mac's to choose, so
-     * a stranger's may take one already in the list: pairing warns before adding it.
+     * Another paired Mac than [id] whose name, its own or the user's for it, reads the same. The name
+     * is the Mac's to choose, so a stranger's may take one already in the list: pairing warns before
+     * adding it.
      */
     fun namesake(id: String?, name: String): HostConnection? =
-        hosts.find { it.id != id && comparable(it.name) == comparable(name) }
+        hosts.find { host -> host.id != id && listOf(host.name, host.ownName).any { comparable(it) == comparable(name) } }
 
     /** The Mac a link is for; null when it can't be read. */
     fun hostOf(link: String): String? = (core.call("check_link", "link" to link.trim()) as? JsonObject)?.str("host")

@@ -697,6 +697,7 @@ impl Pairing {
             enrollment: host.enrollment,
             local_only: false,
             hub: false,
+            alias: None,
             hub_link_off: false,
             notify: None,
             hub_notify: false,

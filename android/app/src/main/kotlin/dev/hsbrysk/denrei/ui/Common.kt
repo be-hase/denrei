@@ -138,10 +138,15 @@ fun Told(title: String?, message: String, onDismiss: () -> Unit) = AlertDialog(
 
 /** Asks for a session's name. What is written when the lock takes it away is there the next time. */
 @Composable
-fun AskName(session: SessionModel, onDismiss: () -> Unit, onDone: (String) -> Unit) {
+fun AskName(session: SessionModel, onDismiss: () -> Unit, onDone: (String) -> Unit) =
+    AskName(remember { session.nameToEdit() }, session::keepName, onDismiss, onDone)
+
+/** Asks for a name, [now] at first. [keep] gets what is written when the lock takes it away, [about] says what goes with it. */
+@Composable
+fun AskName(now: String, keep: (String) -> Unit, onDismiss: () -> Unit, onDone: (String) -> Unit, about: String? = null) {
     val lock = LocalShell.current.lock
-    var text by remember { session.nameToEdit().let { mutableStateOf(TextFieldValue(it, TextRange(0, it.length))) } }
-    DisposableEffect(session) { onDispose { if (lock.locked) session.keepName(text.text) } }
+    var text by remember { mutableStateOf(TextFieldValue(now, TextRange(0, now.length))) }
+    DisposableEffect(Unit) { onDispose { if (lock.locked) keep(text.text) } }
     val focus = remember { FocusRequester() }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -149,6 +154,7 @@ fun AskName(session: SessionModel, onDismiss: () -> Unit, onDone: (String) -> Un
         text = {
             OutlinedTextField(
                 text, { text = it }, Modifier.fillMaxWidth().focusRequester(focus), label = { Text(tr("Label")) }, singleLine = true,
+                supportingText = about?.let { { Text(it) } },
             )
         },
         confirmButton = {

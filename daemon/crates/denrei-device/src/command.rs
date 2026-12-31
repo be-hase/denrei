@@ -45,6 +45,11 @@ enum Command {
     Add {
         record: PairedHost,
     },
+    /// Answers whether it was stored. An empty name brings the Mac's own back.
+    Rename {
+        host: String,
+        name: String,
+    },
     /// Answers whether it was stored.
     HubLink {
         host: String,
@@ -120,6 +125,7 @@ impl Device {
             Command::LastLink => return Ok(self.last_link().into()),
             Command::Hosts => return serde_json::to_value(self.hosts()),
             Command::Add { record } => return serde_json::to_value(self.add(record)),
+            Command::Rename { host, name } => return Ok(self.rename(&host, &name).into()),
             Command::HubLink { host, on } => return Ok(self.set_hub_link(&host, on).into()),
             Command::Notify { host, on, told } => {
                 return Ok(self.set_notify(&host, on, told).into());

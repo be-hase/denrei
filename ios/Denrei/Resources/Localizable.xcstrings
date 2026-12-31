@@ -6397,6 +6397,16 @@
         }
       }
     },
+    "The name changes in this app only. Leave it empty to go back to the Mac's own name." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "名前が変わるのはこのアプリの中だけです。空欄にすると、元の名前に戻ります。"
+          }
+        }
+      }
+    },
     "The new mode applies once the conversation goes on here." : {
       "localizations" : {
         "ja" : {

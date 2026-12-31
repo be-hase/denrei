@@ -27,7 +27,7 @@ final class FakeDevice: DeviceCalls {
         case "add":
             guard let record = fields["record"], let host = PairedHost(record), hosts?.keep(host) == true else { return nil }
             return record
-        case "hub_link", "notify": return .bool(true)
+        case "rename", "hub_link", "notify": return .bool(true)
         case "last_link": return .integer(0)
         case "check_link": return .object(["host": .string("the Mac of the link")])
         case "pair":

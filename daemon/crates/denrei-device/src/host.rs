@@ -13,13 +13,19 @@ use serde::{Deserialize, Serialize};
 use crate::now_secs;
 
 const MAX_ADDRESSES: usize = 8;
+/// The most characters of a name the user gives a Mac: as many as of a session's.
+const MAX_ALIAS: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PairedHost {
     pub id: String,
     /// The Mac's signing key, pinned at pairing.
     pub key: String,
+    /// The Mac's own name, as it said it last.
     pub name: String,
+    /// What the user calls it on this device, instead of its own name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
     pub box_key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discovery_key: Option<String>,
@@ -87,6 +93,20 @@ pub(crate) struct Details {
 }
 
 impl PairedHost {
+    /// The name the user sees.
+    pub fn shown_name(&self) -> &str {
+        self.alias.as_deref().unwrap_or(&self.name)
+    }
+
+    /// Takes the user's name for the Mac; an empty one, or the Mac's own, takes it away. True
+    /// if it changed.
+    pub(crate) fn rename(&mut self, name: &str) -> bool {
+        let name: String = name.trim().chars().take(MAX_ALIAS).collect();
+        let name = name.trim_end();
+        let alias = (!name.is_empty() && name != self.name).then(|| name.to_owned());
+        std::mem::replace(&mut self.alias, alias.clone()) != alias
+    }
+
     /// Whether the record can be used: its id is its key's.
     pub fn is_valid(&self) -> bool {
         self.verifying_key()
@@ -200,6 +220,7 @@ impl PairedHost {
             new.addresses.clone_from(&self.addresses);
         }
         // The user's own choices outlast a new pairing.
+        new.alias.clone_from(&self.alias);
         new.hub_link_off = self.hub_link_off;
         new.notify_on.clone_from(&self.notify_on);
         new
@@ -278,6 +299,7 @@ mod tests {
             id: id.into(),
             key: String::new(),
             name: id.into(),
+            alias: None,
             box_key: String::new(),
             discovery_key: None,
             discovery_epoch: 0,
@@ -293,6 +315,22 @@ mod tests {
             notify_on: None,
             notify_told: Vec::new(),
         }
+    }
+
+    #[test]
+    fn the_users_name_for_a_mac_stands_until_it_is_taken_away() {
+        let mut mac = host("mac-1", &[]);
+        assert!(mac.rename("  Work Mac \n"));
+        assert!(!mac.rename("Work Mac"));
+        assert_eq!((mac.shown_name(), mac.name.as_str()), ("Work Mac", "mac-1"));
+        // Paired again, and named otherwise by its own user.
+        let mut mac = mac.paired_again(host("mac-2", &[]));
+        assert_eq!((mac.shown_name(), mac.name.as_str()), ("Work Mac", "mac-2"));
+        assert!(mac.rename(&"n".repeat(80)));
+        assert_eq!(mac.shown_name().chars().count(), MAX_ALIAS);
+        assert!(mac.rename(" "));
+        assert!(!mac.rename("mac-2"));
+        assert_eq!((mac.shown_name(), mac.alias.clone()), ("mac-2", None));
     }
 
     #[test]

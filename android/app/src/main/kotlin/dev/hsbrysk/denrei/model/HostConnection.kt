@@ -47,8 +47,22 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
     /** The most bytes of a video the Mac takes with an instruction; null: it takes none. */
     var videoBytes by mutableStateOf<Int?>(null)
         private set
-    var name by mutableStateOf(record.str("name").orEmpty())
+    /** The Mac's own name. */
+    var ownName by mutableStateOf(record.str("name").orEmpty())
         private set
+
+    /** Its name as the user sees it: theirs for it, or its own. */
+    val name get() = record.str("alias") ?: ownName
+
+    /** The name being written for it when the lock took Rename away. */
+    private var nameWritten: String? = null
+
+    /** Rename opens with this: its name, or what the lock took away. */
+    fun nameToEdit(): String = (nameWritten ?: name).also { nameWritten = null }
+
+    fun keepName(name: String) {
+        nameWritten = name
+    }
 
     /** The Mac uses no internet path. */
     val localOnly get() = record.isOn("local_only")
@@ -89,8 +103,15 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
         private set
 
     /** The hub the channel, or the try under way, goes through. */
-    var hub by mutableStateOf<String?>(null)
-        private set
+    val hub get() = through?.name
+    private var through by mutableStateOf<Hub?>(null)
+
+    /** ...and the last try that failed. */
+    private var failedThrough: Hub? = null
+
+    private class Hub(val id: String?, name: String) {
+        var name by mutableStateOf(name)
+    }
     /** How far a try over the internet has got: `offered`, `no_answer_yet` or `answered`. */
     var progress by mutableStateOf<String?>(null)
         private set
@@ -237,7 +258,12 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
     /** The core stored new details of the Mac. */
     fun stored(record: JsonObject) {
         this.record = record
-        name = record.str("name") ?: name
+        ownName = record.str("name") ?: ownName
+    }
+
+    /** The Mac [id] is called [name] now: it may be the hub this one is reached through. */
+    fun renamed(id: String, name: String) {
+        listOfNotNull(through, failedThrough).filter { it.id == id }.forEach { it.name = name }
     }
 
     fun event(kind: String, json: String) {
@@ -270,13 +296,15 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
     private fun changed(o: JsonObject) {
         val was = state
         val error = o.obj("error")?.let(::ConnectionFailed)
-        hub = o.str("hub")
+        val hub = o.str("hub")?.let { Hub(o.str("hub_id"), it) }
+        through = hub
+        if (o.str("state") == "failed") failedThrough = hub
         progress = o.str("progress")
         overInternet = o.str("path") == "internet"
         state = when (o.str("state")) {
             "online" -> State.Online
             "connecting" -> State.Connecting
-            "failed" -> State.Failed { error?.connecting(name, hub).orEmpty() }
+            "failed" -> State.Failed { error?.connecting(name, hub?.name).orEmpty() }
             else -> State.Offline
         }
         gaveUp = o.isOn("gave_up")
@@ -323,7 +351,7 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
         outdated = null
         outdatedByMac = false
         replaying = true
-        name = w.name
+        ownName = w.name
         videoBytes = w.videoBytes
         version = w.version
         take(sessionCore.said(json))

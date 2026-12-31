@@ -316,7 +316,7 @@ final class Notifications {
             let on = on.inOrder
             for host in model.hosts.map(\.host) {
                 guard let enrollment = host.enrollment else { continue }
-                hosts[host.id.text] = .init(key: host.key.sec1, name: host.name, enrollment: enrollment, on: on)
+                hosts[host.id.text] = .init(key: host.key.sec1, name: host.shownName, enrollment: enrollment, on: on)
             }
             let new = NotifyKeys(device: try model.deviceKeys().id, key: key, locked: Settings.shared.appLock, hosts: hosts)
             guard new != keys else { return }

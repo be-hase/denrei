@@ -25,7 +25,7 @@ class HostStore(private val safe: Safe, private val now: () -> Long = System::cu
     /** A Mac this device unpaired itself from. [at]: since when. */
     data class Untold(val record: JsonObject, val at: Long) {
         val id get() = record.str("id")!!
-        val name get() = record.str("name").orEmpty()
+        val name get() = record.str("alias") ?: record.str("name").orEmpty()
     }
 
     private data class Lists(val hosts: List<JsonObject>, val untold: List<Untold>)

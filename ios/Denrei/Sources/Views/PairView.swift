@@ -161,10 +161,9 @@ struct PairView: View {
             }
         case .compare(let pairing):
             PairingWords(words: pairing.words, mac: pairing.hostName)
-            // As the list has it now: a paired Mac may be renamed meanwhile.
-            if let namesake = model.namesake(id: pairing.host, name: pairing.hostName)?.hostName {
+            if model.namesake(id: pairing.host, name: pairing.hostName) != nil {
                 Section {
-                    Label("A Mac named \(namesake) is already paired. Unless you have just started pairing on another Mac of that name, tap Cancel.",
+                    Label("A Mac named \(pairing.hostName) is already paired. Unless you have just started pairing on another Mac of that name, tap Cancel.",
                           systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(Color.badText)
                 }
@@ -282,7 +281,8 @@ struct PairView: View {
             startPendingLink()
             return false
         }
-        step = .done(host.name)
+        // Paired again, it keeps the user's name for it.
+        step = .done(model.host(host.id.text)?.hostName ?? host.name)
         return true
     }
 

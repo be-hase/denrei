@@ -317,6 +317,12 @@ impl Device {
         Some(host)
     }
 
+    /// What the user calls a Mac on this device; an empty name brings its own back. False if it
+    /// can't be stored.
+    pub fn rename(&self, host: &str, name: &str) -> bool {
+        self.core.update(host, |h| h.rename(name))
+    }
+
     /// Reaching a local-only Mac through a hub, on or off. False if it can't be stored.
     pub fn set_hub_link(&self, host: &str, on: bool) -> bool {
         self.core

@@ -161,11 +161,11 @@ private fun Progress(pairing: Pairing, close: () -> Unit, again: () -> Unit) {
         Pairing.Step.Connecting -> Waiting(tr("Connecting to the Mac…"))
         is Pairing.Step.Compare -> {
             Words(step)
-            model.namesake(pairing.host, step.mac)?.let { other ->
+            if (model.namesake(pairing.host, step.mac) != null) {
                 Group {
                     Labeled(
                         Icons.Default.Warning,
-                        tr("A Mac named %@ is already paired. Unless you have just started pairing on another Mac of that name, tap Cancel.", other.name),
+                        tr("A Mac named %@ is already paired. Unless you have just started pairing on another Mac of that name, tap Cancel.", step.mac),
                         Modifier.padding(16.dp), signals.bad,
                     )
                 }
@@ -178,7 +178,7 @@ private fun Progress(pairing: Pairing, close: () -> Unit, again: () -> Unit) {
             TextButton(close, Modifier.fillMaxWidth().padding(horizontal = 16.dp)) { Text(tr("Cancel")) }
         }
         is Pairing.Step.Done -> {
-            Labeled(Icons.Default.CheckCircle, tr("Paired with %@", step.mac), Modifier.padding(16.dp), signals.good)
+            Labeled(Icons.Default.CheckCircle, tr("Paired with %@", model.host(pairing.host)?.name ?: step.mac), Modifier.padding(16.dp), signals.good)
             BigButton(tr("Done"), onClick = close)
         }
         is Pairing.Step.Failed -> {

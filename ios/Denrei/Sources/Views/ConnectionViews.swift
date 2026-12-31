@@ -46,7 +46,7 @@ struct HubLinkToggle: View {
     var body: some View {
         if let hub = model.hub(for: host, ignoringSwitch: true) {
             Toggle(
-                "Reach Through \(hub.name)",
+                "Reach Through \(hub.shownName)",
                 isOn: Binding(get: { !host.host.hubLinkOff }, set: { host.setHubLink(on: $0) }))
         }
     }

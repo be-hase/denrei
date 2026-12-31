@@ -1131,6 +1131,31 @@ final class Screens: XCTestCase {
         }
     }
 
+    /// A Mac named otherwise on its page: Rename, and the Macs and the sessions with the name.
+    @MainActor func test21RenameMac() throws {
+        let app = launch("many"), rename = japanese ? "名前を変更" : "Rename", new = japanese ? "会社のMac" : "Work Mac"
+        openPage(app, "Mac mini")
+        let row = app.buttons[rename].firstMatch
+        for _ in 0..<8 where !reachable(row, app) { app.swipeUp(velocity: .slow) }
+        sleep(1)
+        try check(app, "21-mac-page-end")
+        row.tap()
+        let alert = app.alerts.firstMatch
+        XCTAssert(alert.waitForExistence(timeout: 5))
+        sleep(1)
+        try check(app, "21b-mac-rename")
+        let field = alert.textFields.firstMatch
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 12) + new)
+        alert.buttons[rename].tap()
+        XCTAssert(app.navigationBars[new].waitForExistence(timeout: 5))
+        app.navigationBars[new].buttons.firstMatch.tap()
+        sleep(1)
+        try check(app, "21c-macs-renamed")
+        openTab(app, "セッション", "Sessions")
+        sleep(1)
+        try check(app, "21d-sessions-renamed")
+    }
+
     @MainActor func test24NoMac() throws {
         let app = launch("empty")
         XCTAssert(app.navigationBars.firstMatch.waitForExistence(timeout: 20))
