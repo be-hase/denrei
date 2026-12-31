@@ -191,11 +191,6 @@ class LaunchForm internal constructor(private val host: HostConnection, private 
 
     fun pick(candidate: LaunchCandidate) = tell("directory", candidate.path)
 
-    /** One picked before the form was opened, with its agent. */
-    fun place(recent: RecentDirectory) {
-        if (!locked) tell("place", recent.json)
-    }
-
     fun pick(conversation: PastConversation?) = tell("conversation", conversation?.id)
 
     fun chooseWorktree(on: Boolean) = tell("worktree", on)

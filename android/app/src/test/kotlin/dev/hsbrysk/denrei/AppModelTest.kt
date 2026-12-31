@@ -7,11 +7,12 @@ import dev.hsbrysk.denrei.model.Attention
 import dev.hsbrysk.denrei.model.Core
 import dev.hsbrysk.denrei.model.HostConnection
 import dev.hsbrysk.denrei.model.ImageCache
-import dev.hsbrysk.denrei.model.LaunchCandidate
+import dev.hsbrysk.denrei.model.MacUsage
 import dev.hsbrysk.denrei.model.Preferences
 import dev.hsbrysk.denrei.model.Section
 import dev.hsbrysk.denrei.model.Tab
-import dev.hsbrysk.denrei.model.obj
+import dev.hsbrysk.denrei.model.UsageHistory
+import dev.hsbrysk.denrei.model.followUsage
 import dev.hsbrysk.denrei.model.parseObject
 import dev.hsbrysk.denrei.model.str
 import java.io.File
@@ -29,7 +30,7 @@ import org.junit.Test
 class AppModelTest {
     private val calls = mutableListOf<Pair<String, Any?>>()
 
-    /** What a Mac answers to a command for an agent. */
+    /** What a Mac answers to a command. */
     private var answers: (String?) -> String? = { null }
     private val core = object : Core {
         override fun call(what: String, vararg fields: Pair<String, Any?>): JsonElement {
@@ -37,8 +38,7 @@ class AppModelTest {
             calls += what to sent["host"]
             if (what == "send") {
                 val command = parseObject(sent["json"].toString())!!
-                val agent = command.str("agent") ?: command.obj("op")?.str("agent")
-                answers(agent)?.let { said ->
+                answers(command.str("op"))?.let { said ->
                     model.host(sent["host"].toString())!!.says("""{"t":"result","id":"${command.str("id")}",$said}""")
                 }
             }
@@ -217,16 +217,32 @@ class AppModelTest {
     }
 
     @Test
-    fun `the directories used last are of either agent, and New Session begins in one`() {
+    fun `a Mac that doesn't know how much of it is in use is asked once`() {
         desk.has()
-        answers = { agent ->
-            val own = if (agent == Agent.CODEX) """{"name":"notes","path":"/src/notes","git":false,"last_used":9}""" else """{"name":"shop","path":"/src/shop","git":true,"last_used":5}"""
-            """"ok":true,"data":{"candidates":[$own]}"""
+        val asked = mutableListOf<String?>()
+        answers = { op ->
+            asked += op
+            """"ok":false,"code":"unsupported""""
         }
-        val recent = runBlocking { desk.recentDirectories() }.orEmpty()
-        assertEquals(listOf(Agent.CODEX to "notes", Agent.CLAUDE to "shop"), recent.map { it.agent to it.directory.name })
-        val form = desk.newSession(preferences)
-        form.place(recent[0])
-        assertEquals(Agent.CODEX to LaunchCandidate("notes", "/src/notes", 9, false), form.agent to form.selected)
+        runBlocking { desk.followUsage() }
+        assertEquals(listOf<String?>("host.usage"), asked)
+        assertNull(desk.usage.latest)
+    }
+
+    @Test
+    fun `the graphs go two minutes back, and start over after a gap`() {
+        fun said(memory: Int, cpu: String = """"cpu":0.24,""") = MacUsage.of(parseObject("""{$cpu"memory":{"used":$memory,"total":100}}"""))!!
+        var usage = UsageHistory().and(said(50, ""), 0)
+        assertEquals(null to 500L, usage.latest?.cpu to usage.latest?.again)
+        assertEquals(0 to 1, usage.cpu.size to usage.memory.size)
+        for (n in 1..70) usage = usage.and(said(50 + n % 3), n * 2000L)
+        assertEquals(Triple(24, 51, null), usage.latest?.let { Triple(it.cpu, it.memory, it.disk) })
+        // One is at the edge of the two minutes.
+        assertEquals(List(61) { 20_000L + it * 2000 }, usage.memory.map { it.at })
+        assertEquals(usage.memory.map { it.at }, usage.cpu.map { it.at })
+        usage = usage.and(said(80, ""), 200_000)
+        assertEquals(listOf(80) to 0, usage.memory.map { it.percent } to usage.cpu.size)
+        assertEquals(usage, usage.still(210_000))
+        assertEquals(UsageHistory(), usage.still(211_000))
     }
 }

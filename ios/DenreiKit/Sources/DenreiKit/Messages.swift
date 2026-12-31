@@ -345,6 +345,8 @@ public struct Command: Encodable, Sendable {
         case fileGet(session: String, seq: Int64, path: String, asset: String? = nil, offset: Int = 0)
         /// Words for speech recognition, for a session or a launch candidate's path.
         case vocabGet(VocabSource)
+        /// How much of the Mac's CPU, memory and disk is in use.
+        case hostUsage
         /// The slash commands a session offers: A daemon too old for it
         /// answers `unsupported`.
         case commandsList(session: String)
@@ -416,7 +418,7 @@ public struct Command: Encodable, Sendable {
             switch self {
             case .launchCandidates, .launchModels, .launchDefaults, .launchStart, .launchHistory, .launchSettings, .sessionEnd, .sessionClose,
                  .sessionRelease, .sessionTakeOver, .sessionUnarchive, .attachBegin, .attachChunk,
-                 .attachEnd, .attachDiscard, .attachGet, .fileGet, .vocabGet, .commandsList, .sessionCommand,
+                 .attachEnd, .attachDiscard, .attachGet, .fileGet, .vocabGet, .hostUsage, .commandsList, .sessionCommand,
                  .promptCancel, .sideAsk, .sideCancel, .sideClear, .notifySet,
                  .tasksList, .taskOutput, .taskLog, .taskStop, .scheduleCancel:
                 true
@@ -431,7 +433,7 @@ public struct Command: Encodable, Sendable {
     public static let channelOnlyOps: Set<String> = [
         "launch.candidates", "launch.models", "launch.defaults", "launch.start", "launch.settings", "session.end",
         "attach.begin", "attach.chunk", "attach.end",
-        "attach.discard", "attach.get", "file.get", "vocab.get", "commands.list", "session.command", "session.close", "launch.history",
+        "attach.discard", "attach.get", "file.get", "vocab.get", "host.usage", "commands.list", "session.command", "session.close", "launch.history",
         "session.release", "session.take_over", "session.unarchive", "prompt.cancel", "side.ask", "side.cancel",
         "side.clear", "notify.set",
         "tasks.list", "task.output", "task.stop", "schedule.cancel",
@@ -567,6 +569,8 @@ public struct Command: Encodable, Sendable {
             try c.put(path, "path")
             if let asset { try c.put(asset, "asset") }
             if offset > 0 { try c.put(offset, "offset") }
+        case .hostUsage:
+            try c.put("host.usage", "op")
         case .vocabGet(let source):
             try c.put("vocab.get", "op")
             switch source {

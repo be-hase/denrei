@@ -970,12 +970,12 @@ fn notify_vectors() -> Value {
 fn message_vectors() -> Value {
     use denrei_proto::{
         Agent, AgentModel, AppInfo, AtMac, BackgroundTask, ClientMessage, Command, CommandOp,
-        CommandResult, CommandsList, Conversation, Event, EventBody, FileRef, Fit, Hello, HostInfo,
-        LaunchHistory, LaunchInfo, LaunchModels, LaunchRef, LaunchSettings, LaunchState, LogItem,
-        MIN_REVISION, NoticeLevel, NotifyHub, Origin, PromptCommand, PromptState, REVISION,
-        Refused, Resume, ServerMessage, SessionStatus, SessionSummary, SidePartial, SideState,
-        SlashCommand, Subagent, Surface, TakeOver, TaskInfo, TaskLog, TaskOutput, TasksList, Text,
-        TurnState, Want, Welcome,
+        CommandResult, CommandsList, Conversation, DiskUsage, Event, EventBody, FileRef, Fit,
+        Hello, HostInfo, LaunchHistory, LaunchInfo, LaunchModels, LaunchRef, LaunchSettings,
+        LaunchState, LogItem, MIN_REVISION, MemoryUsage, NoticeLevel, NotifyHub, Origin,
+        PromptCommand, PromptState, REVISION, Refused, Resume, ServerMessage, SessionStatus,
+        SessionSummary, SidePartial, SideState, SlashCommand, Subagent, Surface, TakeOver,
+        TaskInfo, TaskLog, TaskOutput, TasksList, Text, TurnState, Usage, Want, Welcome,
     };
     let cmd = |op: CommandOp| {
         serde_json::to_value(ClientMessage::Cmd(Command {
@@ -1502,6 +1502,25 @@ fn message_vectors() -> Value {
                 attachments: vec![],
                 command: None,
             },
+        }))
+        .unwrap(),
+        // The Mac's use (docs/spec/05-protocol.md#hostusage).
+        "host_usage": cmd(CommandOp::HostUsage {}),
+        "host_usage_result": serde_json::to_value(ServerMessage::Result(CommandResult {
+            id: Some("11".into()),
+            data: serde_json::to_value(Usage {
+                cpu: Some(0.24),
+                memory: MemoryUsage {
+                    used: 11_703_000_000,
+                    total: 17_179_869_184,
+                },
+                disk: Some(DiskUsage {
+                    free: 95_000_000_000,
+                    total: 494_384_795_648,
+                }),
+            })
+            .ok(),
+            ..CommandResult::ok("0193b2c4-0000-7000-8000-000000000006", None)
         }))
         .unwrap(),
         // Background tasks (docs/spec/05-protocol.md#background-tasks).

@@ -168,6 +168,9 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
     var ends by mutableStateOf<List<EndItem>>(emptyList())
         private set
 
+    /** How much of the Mac is in use, asked for while its page is open. */
+    var usage by mutableStateOf(UsageHistory())
+
     /** New Session, while it is open, or was when the lock closed it. */
     var form: LaunchForm? = null
         internal set
@@ -566,19 +569,6 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
         } catch (e: Trouble) {
             if ((e as? CommandFailed)?.code == "unsupported") session.commandsUnsupported() else session.commandsFailed(e.words())
         }
-    }
-
-    /** The directories its agents were used in last, whichever it was; null when the Mac says none. */
-    suspend fun recentDirectories(): List<RecentDirectory>? {
-        val lists = Agent.all.mapNotNull { agent ->
-            try {
-                jsonOf("agent" to agent, "data" to send(Op.launchCandidates(agent, null, null)).data)
-            } catch (_: Trouble) {
-                null
-            }
-        }
-        if (lists.isEmpty()) return null
-        return (SessionCore.ask("recent", JsonArray(lists)) as? JsonArray).orEmpty().mapNotNull { (it as? JsonObject)?.let(RecentDirectory::of) }
     }
 
     // Launches

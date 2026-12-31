@@ -31,6 +31,7 @@ pub mod store;
 pub mod task_log;
 pub mod tasks;
 pub mod transcript;
+pub mod usage;
 pub mod util;
 pub mod video;
 pub mod vocab;

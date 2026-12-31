@@ -228,6 +228,18 @@ ALLOWLIST = {
         "copyright": ["Copyright (c) 2015 The rust-jni-sys Developers"],
         "source": "the LICENSE-MIT of its repository (jni-rs/jni-sys)",
     },
+    ("objc2-core-foundation", "0.3.2"): {
+        "declared": "Zlib OR Apache-2.0 OR MIT",
+        "license": "MIT",
+        "copyright": ["Copyright 2026 Mads Marquart"],
+        "source": "the LICENSE-MIT.txt of its repository (madsmtm/objc2)",
+    },
+    ("objc2-io-kit", "0.3.2"): {
+        "declared": "Zlib OR Apache-2.0 OR MIT",
+        "license": "MIT",
+        "copyright": ["Copyright 2026 Mads Marquart"],
+        "source": "the LICENSE-MIT.txt of its repository (madsmtm/objc2)",
+    },
 }
 
 # The crates of the Rust toolchain's standard library (its rlibs for a target). The Rust project's

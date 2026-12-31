@@ -4,6 +4,7 @@ import dev.hsbrysk.denrei.model.HostConnection
 import dev.hsbrysk.denrei.model.obj
 import dev.hsbrysk.denrei.model.parseObject
 import dev.hsbrysk.denrei.model.str
+import kotlin.math.sin
 
 /** A Mac with something of everything, for the pictures of [ScreensTest]. [now] is when they are taken. */
 class MadeUpMac(private val now: Long) {
@@ -43,6 +44,17 @@ class MadeUpMac(private val now: Long) {
     private fun event(session: String, seq: Int, minutes: Int, kind: String, fields: String) =
         """{"t":"event","s":"$session","seq":$seq,"at":${ago(minutes)},"kind":"$kind",$fields}"""
 
+    /** Little of its disk is free, and it has much to do. */
+    var full = false
+
+    /** How much of it is in use at [at]. */
+    fun usage(at: Long): String {
+        val t = at / 1000.0
+        val cpu = (if (full) 0.72 else 0.27) + sin(t / 9) * 0.12 + sin(t / 3.1) * 0.07 + sin(t / 23) * 0.08
+        val memory = ((if (full) 14.6 else 10.9) * (1L shl 30) * (1 + sin(t / 31) * 0.03)).toLong()
+        return """{"cpu":$cpu,"memory":{"used":$memory,"total":17179869184},"disk":{"free":${if (full) 9_000_000_000 else 95_000_000_000},"total":494384795648}}"""
+    }
+
     /** What it answers to a command, or null: then none comes. */
     fun answer(json: String): String? {
         val command = parseObject(json) ?: return null
@@ -55,6 +67,7 @@ class MadeUpMac(private val now: Long) {
             "commands.list" -> """{"commands":[{"name":"review-pr","description":"Review a pull request","kind":"custom","source":"project","hint":"[number]","run":"agent"},{"name":"compact","description":"Clear the history but keep a summary","kind":"builtin","run":"daemon"},{"name":"deploy","description":"Deploy to staging","kind":"custom","source":"user","run":"none","why":"user_only"}],"fresh_at":$now}"""
             "tasks.list" -> """{"tasks":[{"id":"b1","kind":"shell","state":"running","title":"Start the server","command":"npm run dev","started_at":${ago(12)},"can_stop":true},{"id":"a1","kind":"subagent","state":"running","title":"Look for unused styles","agent_type":"Explore","started_at":${ago(3)},"can_stop":true,"calls":7,"tool":"Grep"},{"id":"m1","kind":"schedule","state":"scheduled","title":"Check the deploy","next_at":${now + 1_800_000},"recurring":true,"cancel":"together"},{"id":"b0","kind":"shell","state":"failed","title":"Run the tests","command":"npm test","started_at":${ago(50)},"ended_at":${ago(48)},"exit":1}]}"""
             "task.output" -> """{"text":"ready on http://localhost:3000\ncompiled in 812 ms","state":"running","truncated":true}"""
+            "host.usage" -> usage(System.currentTimeMillis())
             "task.log" -> """{"items":[],"state":"running"}"""
             else -> return null
         }

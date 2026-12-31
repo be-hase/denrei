@@ -4,11 +4,12 @@
 A daemon and `device`, a terminal client on that crate, on one machine. Pairs over the local
 path and the words match; connects; breaks the connection while events of a session (a fake
 `claude`, fake_agents.py) stream, and the channel goes on with no event lost or repeated;
-forgets the Mac while the daemon is stopped, and tells it once it is back; is told of a
-revocation; and gives pairings up before, after and as the Mac confirms. With `--internet`, the
-gateway Worker runs locally too (as in internet-e2e.py), and the device pairs and connects over
-the internet path, and moves to the local network and back. With `--unreachable`, which takes a
-minute, it is told apart that the Mac is away and that the gateway can't be reached.
+is told how much of the Mac is in use; forgets the Mac while the daemon is stopped, and tells
+it once it is back; is told of a revocation; and gives pairings up before, after and as the Mac
+confirms. With `--internet`, the gateway Worker runs locally too (as in internet-e2e.py), and
+the device pairs and connects over the internet path, and moves to the local network and back.
+With `--unreachable`, which takes a minute, it is told apart that the Mac is away and that the
+gateway can't be reached.
 
     cargo build --manifest-path daemon/Cargo.toml --features dev-client
     cargo build --manifest-path daemon/Cargo.toml -p denrei-device --example device
@@ -162,6 +163,21 @@ def local(work, daemon, feed):
     result = device.until("msg", lambda m: m["t"] == "result")
     assert result["id"] == "1" and not result["ok"], result
     print("the kept channel went on after a pause, and a command got its result")
+
+    # How much of the Mac is in use: that of the CPU is counted from the first question on.
+    def usage(n):
+        device.do("send", host=host["id"], id=f"u{n}",
+                  json=json.dumps({"t": "cmd", "id": f"u{n}", "command_id": f"e2e-usage-{n}", "sent_at": int(time.time() * 1000),
+                                   "op": "host.usage"}))
+        result = device.until("msg", lambda m: m["t"] == "result")
+        assert result["id"] == f"u{n}" and result["ok"], result
+        return result["data"]
+    first = usage(1)
+    time.sleep(0.5)
+    second = usage(2)
+    assert "cpu" not in first and 0 <= second["cpu"] <= 1, (first, second)
+    assert 0 < second["memory"]["used"] <= second["memory"]["total"] and 0 < second["disk"]["free"] <= second["disk"]["total"], second
+    print("the Mac told how much of it is in use")
 
     # What was sent right before the app leaves arrives, though nothing waits for its result.
     device.do("send", host=host["id"], id="2",

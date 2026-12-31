@@ -38,7 +38,6 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import dev.hsbrysk.denrei.model.AppModel
 import dev.hsbrysk.denrei.model.HostConnection
-import dev.hsbrysk.denrei.model.RecentDirectory
 import dev.hsbrysk.denrei.model.Tab
 import dev.hsbrysk.denrei.tr
 
@@ -49,7 +48,7 @@ class Screens(
     /** Opens the sheet that pairs a Mac. */
     val pair: () -> Unit,
     /** Opens New Session on a Mac, with a directory picked if one is given. */
-    val newSession: (HostConnection, RecentDirectory?) -> Unit,
+    val newSession: (HostConnection) -> Unit,
 ) {
     fun back() {
         // Twice in a row, it would leave an empty screen.
@@ -103,9 +102,8 @@ fun Navigation(locked: Boolean, lockScreen: @Composable () -> Unit) {
     /** The Mac New Session is open for. */
     var starting by rememberSaveable { mutableStateOf<String?>(null) }
     val screens = remember(nav, model) {
-        Screens(nav, model, { pairing = true }) { host, recent ->
-            val form = host.newSession(shell.preferences)
-            recent?.let(form::place)
+        Screens(nav, model, { pairing = true }) { host ->
+            host.newSession(shell.preferences)
             starting = host.id
         }
     }
@@ -120,7 +118,7 @@ fun Navigation(locked: Boolean, lockScreen: @Composable () -> Unit) {
     val changes = model.hosts.firstOrNull { it.launching.changeRequest }
     LaunchedEffect(changes) {
         changes?.launching?.changeSeen()
-        changes?.let { screens.newSession(it, null) }
+        changes?.let { screens.newSession(it) }
     }
     if (pairing) PairSheet(written) { pairing = false }
     model.host(starting)?.let { host ->

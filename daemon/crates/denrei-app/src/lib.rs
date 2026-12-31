@@ -34,6 +34,7 @@ mod settings;
 mod side;
 mod tasks;
 mod text;
+mod usage;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -326,8 +327,8 @@ enum Question {
     EndsSay(ends::Chosen),
     /// What the user is told when something asked of a Mac didn't work.
     Refusal(refusal::Refusal),
-    /// The directories agents were used in last on a Mac, of those it lists for each.
-    Recent(Vec<form::UsedIn>),
+    /// What a Mac's page shows of the Mac's use, by its answer.
+    Usage(usage::Usage),
     /// The project of each working directory of a list of sessions.
     Projects(Vec<String>),
     /// `app` or `mac`: which side is too old for the other, by the error of a connection.
@@ -353,7 +354,7 @@ pub fn ask(question: &[u8]) -> Result<Vec<u8>, Error> {
         Question::Search(search) => serde_json::to_vec(&search.found()),
         Question::EndsSay(chosen) => serde_json::to_vec(&ends::says(&chosen)),
         Question::Refusal(refusal) => serde_json::to_vec(&refusal.text()),
-        Question::Recent(lists) => serde_json::to_vec(&form::recent(&lists)),
+        Question::Usage(usage) => serde_json::to_vec(&usage::shown(&usage)),
         Question::Projects(cwds) => serde_json::to_vec(&projects::projects(&cwds)),
         Question::Outdated(error) => serde_json::to_vec(&refusal::outdated(&error)),
         Question::Broke { error, hub } => serde_json::to_vec(&refusal::broke(&error, hub)),

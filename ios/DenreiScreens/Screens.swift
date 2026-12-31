@@ -1117,7 +1117,7 @@ final class Screens: XCTestCase {
     /// The Macs in each state of their connection (the `connections` demo): their cards, the one
     /// list, and each Mac's page.
     @MainActor func test20Connections() throws {
-        var app = launch("connections")
+        let app = launch("connections")
         XCTAssert(chip(app, "Studio Mac").waitForExistence(timeout: 20))
         sleep(1)
         try check(app, "20-sessions-states")
@@ -1129,12 +1129,17 @@ final class Screens: XCTestCase {
             sleep(1)
             try check(app, "20c-macs-states-\(n)")
         }
+    }
+
+    /// Each Mac's page, by how it is connected.
+    @MainActor func test22MacPages() throws {
         for (mac, name) in [
+            ("Studio Mac", "22g-mac-connected"), ("Mac mini", "22h-mac-disk-low"),
             ("MacBook Air", "22-mac-connecting"), ("iMac", "22b-mac-looking"),
             ("Office Mac", "22c-mac-failed"), ("Home Mac", "22d-mac-local-only"),
-            ("Old iMac", "22e-mac-outdated"), ("Lab Mac", "22f-mac-through-hub"), ("Studio Mac", "22g-mac-connected"),
+            ("Old iMac", "22e-mac-outdated"), ("Lab Mac", "22f-mac-through-hub"),
         ] {
-            app = launch("connections")
+            let app = launch("connections")
             openPage(app, mac)
             sleep(1)
             try check(app, name)

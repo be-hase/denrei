@@ -3852,6 +3852,7 @@ impl Engine {
             | CommandOp::AttachGet { .. }
             | CommandOp::FileGet { .. }
             | CommandOp::VocabGet { .. }
+            | CommandOp::HostUsage { .. }
             | CommandOp::NotifySet { .. } => CommandResult::err(
                 id,
                 "not_allowed",

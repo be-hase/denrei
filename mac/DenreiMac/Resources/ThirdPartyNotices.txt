@@ -772,6 +772,14 @@ num-traits 0.2.19 (MIT OR Apache-2.0)
   LICENSE-MIT: license text [10]
     Copyright (c) 2014 The Rust Project Developers
 
+objc2-core-foundation 0.3.2 (Zlib OR Apache-2.0 OR MIT)
+  no license file in the package; the standard MIT text, copyright from the LICENSE-MIT.txt of its repository (madsmtm/objc2): license text [10]
+    Copyright 2026 Mads Marquart
+
+objc2-io-kit 0.3.2 (Zlib OR Apache-2.0 OR MIT)
+  no license file in the package; the standard MIT text, copyright from the LICENSE-MIT.txt of its repository (madsmtm/objc2): license text [10]
+    Copyright 2026 Mads Marquart
+
 once_cell 1.21.4 (MIT OR Apache-2.0)
   LICENSE-APACHE: license text [11]
   LICENSE-MIT: license text [10]
@@ -1197,6 +1205,10 @@ syn 3.0.10 (MIT OR Apache-2.0)
 synstructure 0.14.0 (MIT)
   LICENSE: license text [10]
     Copyright 2016 Nika Layzell
+
+sysinfo 0.40.5 (MIT)
+  LICENSE: license text [13]
+    Copyright (c) 2015 Guillaume Gomez
 
 thiserror 2.0.21 (MIT OR Apache-2.0)
   LICENSE-APACHE: license text [1]

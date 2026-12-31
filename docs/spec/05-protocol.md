@@ -439,7 +439,7 @@ A command asks the daemon to act or to answer. Each one gets exactly one [result
 **De-duplication.** A repeated `command_id` returns the stored result without running the command again. Results are stored for 7 days.
 
 - A `command_id` belongs to the device (or local client) that first sent it. The same id from another sender is refused with `bad_request`, without running the command and without the first sender's result.
-- `launch.models`, `launch.defaults`, `commands.list`, `tasks.list`, `task.output`, `task.log`, `task.stop`, `attach.chunk`, `attach.end`, `attach.discard`, `attach.get`, `file.get`, `vocab.get` and `notify.set` aren't stored when sent over a channel, and a repeat runs again (in a sealed message they are refused, and the refusal is stored as any result). They change nothing that a second run would change twice, and their results carry or follow data.
+- `launch.models`, `launch.defaults`, `commands.list`, `tasks.list`, `task.output`, `task.log`, `task.stop`, `attach.chunk`, `attach.end`, `attach.discard`, `attach.get`, `file.get`, `vocab.get`, `host.usage` and `notify.set` aren't stored when sent over a channel, and a repeat runs again (in a sealed message they are refused, and the refusal is stored as any result). They change nothing that a second run would change twice, and their results carry or follow data.
 
 | Command | Fields | Notes |
 | --- | --- | --- |
@@ -477,6 +477,7 @@ A command asks the daemon to act or to answer. Each one gets exactly one [result
 | `attach.get` | `attachment_id`, `offset?` | Up to 131,072 bytes of an attachment from `offset` (default 0) |
 | `file.get` | `s`, `seq`, `path`, `asset?`, `offset?` | Up to 131,072 bytes of a file that a reply names, or of one its page needs, from `offset` (default 0) ([Files a reply names](#files-a-reply-names)) |
 | `vocab.get` | `s` or `path` | Words for speech recognition ([Vocabulary](#vocabulary)) |
+| `host.usage` | | How much of the Mac's CPU, memory and disk is in use ([host.usage](#hostusage)) |
 | `notify.set` | `on`, `address?`, `key?`, `hubs?` | Which notifications this device wants, and where they go ([notify.set](#notifyset)) |
 
 #### session.close
@@ -1389,6 +1390,20 @@ Files aren't masked ([06-security](06-security.md#masking)), and the daemon keep
 3. file and directory names from `git ls-files` (names, and file names without their extension), shallow paths first.
 
 Git runs in the session's `cwd` (or `path`) off the engine lock. Each command has a 3-second limit and at most 8 MiB of output read, with `core.fsmonitor` off and no optional locks. A directory that isn't a Git work tree gives only identifiers. `partial` is true when a limit cut the list short. Terms aren't masked: they are the user's own names, like candidate paths.
+
+### host.usage
+
+How much of the Mac is in use, for the Mac's page in the apps ([07-ios-app](07-ios-app.md#macs)). The result's `data`, with sizes in bytes:
+
+```json
+{"cpu": 0.24, "memory": {"used": 11703000000, "total": 17179869184}, "disk": {"free": 95000000000, "total": 494384795648}}
+```
+
+- `cpu`: the share of the CPU, all cores together, that was in use since the last `host.usage` of any device: 0 to 1. The first question after 10 s without one has no `cpu`, as there is nothing to count from; a second one half a second later has it. Questions less than 0.2 s apart get the same.
+- `memory`: `used` is Activity Monitor's Memory Used: that of apps, wired and compressed.
+- `disk`: the volume macOS is on. The free space is shared by the volumes of an APFS container, so it is that for the user's files too. Absent when it can't be read.
+
+The daemon measures only when it is asked, and keeps nothing: a device that shows how the use changes asks every 2 s and keeps the answers itself. The figures come from the `sysinfo` crate, but for the disk's (`statfs`). `unavailable` when they can't be read. Channel only. An older daemon answers `unsupported`.
 
 ### Sealed one-shot messages
 

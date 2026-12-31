@@ -429,6 +429,30 @@
         "history": 200
       }
     },
+    "host_usage": {
+      "command_id": "0193b2c4-0000-7000-8000-000000000001",
+      "id": "7",
+      "op": "host.usage",
+      "sent_at": 1765700000123,
+      "t": "cmd"
+    },
+    "host_usage_result": {
+      "command_id": "0193b2c4-0000-7000-8000-000000000006",
+      "data": {
+        "cpu": 0.24,
+        "disk": {
+          "free": 95000000000,
+          "total": 494384795648
+        },
+        "memory": {
+          "total": 17179869184,
+          "used": 11703000000
+        }
+      },
+      "id": "11",
+      "ok": true,
+      "t": "result"
+    },
     "launch_defaults": {
       "agent": "claude",
       "command_id": "0193b2c4-0000-7000-8000-000000000001",

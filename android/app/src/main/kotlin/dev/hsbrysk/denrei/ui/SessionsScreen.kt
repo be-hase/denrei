@@ -172,7 +172,7 @@ fun SessionsScreen(screens: Screens) {
         null,
         actions = { if (model.hosts.isNotEmpty()) GroupBy() },
         below = { if (model.hosts.size > 1) Filter() },
-        floating = { if (model.hosts.isNotEmpty()) NewSessionButton(model.hostForNewSession) { screens.newSession(it, null) } },
+        floating = { if (model.hosts.isNotEmpty()) NewSessionButton(model.hostForNewSession) { screens.newSession(it) } },
         bottom = { Tabs(screens) },
     ) { padding ->
         // The last row can be scrolled clear of the button.

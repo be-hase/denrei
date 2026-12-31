@@ -12,7 +12,7 @@ A Mac that is asleep or off costs something each time it is tried: over the inte
 
 ## Decision
 
-- **Three tabs: Sessions, Macs and Settings.** Sessions lists those of every Mac, by what they need, and each row says its Mac. A Mac can be picked above the list to see only its sessions. What is about a Mac itself is on its page in the Macs tab: its connection, its notifications, its recent directories, and removing it.
+- **Three tabs: Sessions, Macs and Settings.** Sessions lists those of every Mac, by what they need, and each row says its Mac. A Mac can be picked above the list to see only its sessions. What is about a Mac itself is on its page in the Macs tab: its connection, its notifications, how much of it is in use (since 2027-01-01, in place of its recent directories), and removing it.
 - **The app connects to every paired Mac** while it is in the foreground. Connect and Close Connection are gone.
 - **It stops after three failed tries in a row**, and shows **Try Again**. It tries anew when the user asks, when the app comes to the foreground, when the network changes, and when something is to be sent to that Mac.
 

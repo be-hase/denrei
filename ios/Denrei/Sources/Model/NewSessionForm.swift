@@ -158,11 +158,6 @@ final class NewSessionForm: Identifiable {
 
     func search(_ text: String) { if text != query { does("search", text) } }
     func pick(_ candidate: LaunchCandidate) { does("directory", candidate.path) }
-    /// One picked before the form was opened, with its agent.
-    func place(_ recent: RecentDirectory) {
-        guard !locked else { return }
-        does("place", CoreFields(["agent": recent.agent.rawValue, "directory": recent.inJSON]))
-    }
     /// Nil: a new one.
     func pick(conversation: PastConversation?) { does("conversation", conversation?.id) }
     /// Changing the unanswered request in the form.
@@ -427,28 +422,5 @@ extension HostConnection {
         form = new
         new.open()
         return new
-    }
-}
-
-/// A directory an agent was used in last on a Mac (`Question::Recent` in the core).
-struct RecentDirectory: Identifiable, Decodable, CoreJSON {
-    let agent: Agent
-    let directory: LaunchCandidate
-
-    var id: String { directory.path }
-
-    var inJSON: JSONValue {
-        CoreFields(["name": directory.name, "path": directory.path, "last_used": directory.lastUsed, "git": directory.git]).inJSON
-    }
-
-    /// Those of `host`, of whichever agent. Throws when the Mac says none.
-    @MainActor
-    static func of(_ host: HostConnection) async throws -> [RecentDirectory] {
-        var lists: [CoreFields] = []
-        for agent in [Agent.claude, .codex] {
-            let result = try await host.send(.launchCandidates(agent: agent))
-            lists.append(["agent": agent.rawValue, "data": resultData(result.data)])
-        }
-        return SessionCore.ask(CoreCall("recent", with: lists)) ?? []
     }
 }

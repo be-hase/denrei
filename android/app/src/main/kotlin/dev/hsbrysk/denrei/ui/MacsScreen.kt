@@ -23,7 +23,6 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.HourglassTop
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -45,9 +44,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import dev.hsbrysk.denrei.core.HostStore
 import dev.hsbrysk.denrei.model.HostConnection
-import dev.hsbrysk.denrei.model.RecentDirectory
 import dev.hsbrysk.denrei.model.Section
-import dev.hsbrysk.denrei.model.Tab
+import dev.hsbrysk.denrei.model.followUsage
 import dev.hsbrysk.denrei.tr
 
 /** The paired Macs, each on a card (docs/spec/07-ios-app.md#macs). */
@@ -146,18 +144,14 @@ private fun Counts(host: HostConnection) {
     }
 }
 
-/** One Mac: its connection, where its agents worked last, its notifications, and leaving it. */
+/** One Mac: its connection, how much of it is in use, its notifications, and leaving it. */
 @Composable
 fun MacScreen(host: HostConnection, screens: Screens) {
     val model = LocalShell.current.model
-    var recent by remember { mutableStateOf<List<RecentDirectory>>(emptyList()) }
     var ending by remember { mutableStateOf(false) }
     var forgetting by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
-    LaunchedEffect(host.online) {
-        // What was listed stays while they are asked for again.
-        if (host.online) host.recentDirectories()?.let { recent = it }
-    }
+    LaunchedEffect(host.online) { if (host.online) host.followUsage() }
     Screen(
         {
             Column {
@@ -173,29 +167,7 @@ fun MacScreen(host: HostConnection, screens: Screens) {
             } else {
                 host.route?.let { route -> Group { RouteView(route, host.name, Modifier.padding(horizontal = 8.dp, vertical = 16.dp)) } }
             }
-            Group {
-                ListRow(
-                    {
-                        // The list of a single Mac is of that one anyway.
-                        model.onlyHost = host.id.takeIf { model.hosts.size > 1 }
-                        screens.tab(Tab.SESSIONS)
-                    },
-                    trailing = { Value("${host.sessions.values.count { it.section != Section.ENDED }}") },
-                ) { Text(tr("Sessions")) }
-            }
-            if (host.online && recent.isNotEmpty()) {
-                SectionTitle(tr("Recent Directories"))
-                Group {
-                    recent.forEachIndexed { i, one ->
-                        if (i > 0) Line()
-                        ListRow(
-                            { screens.newSession(host, one) },
-                            leading = { Icon(Icons.Outlined.Folder, null, tint = MaterialTheme.colorScheme.primary) },
-                            trailing = { if (one.directory.lastUsed > 0) Ago(one.directory.lastUsed) },
-                        ) { Text(one.directory.name, maxLines = 1, overflow = Ellipsis) }
-                    }
-                }
-            }
+            if (host.online) UsageGroup(host.usage)
             if (model.notifications.available) MacNotifications(host)
             Spacer(Modifier.size(16.dp))
             // Reached through a hub, or it would be if the user hadn't turned that off.

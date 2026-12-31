@@ -288,12 +288,8 @@ final class AppModel: DeviceEvents {
         return able.first(where: \.hasLaunchToTell) ?? used
     }
 
-    /// Opens New Session, with a directory of the Mac's picked if there is one.
-    func startSession(on host: HostConnection, in recent: RecentDirectory? = nil) {
-        let form = host.newSession()
-        if let recent { form.place(recent) }
-        newSession = form
-    }
+    /// Opens New Session.
+    func startSession(on host: HostConnection) { newSession = host.newSession() }
 
     // MARK: Pairing
 

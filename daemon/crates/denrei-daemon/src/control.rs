@@ -2044,6 +2044,7 @@ fn is_offlock_command(op: &denrei_proto::CommandOp) -> bool {
             | denrei_proto::CommandOp::AttachGet { .. }
             | denrei_proto::CommandOp::FileGet { .. }
             | denrei_proto::CommandOp::VocabGet { .. }
+            | denrei_proto::CommandOp::HostUsage { .. }
             | denrei_proto::CommandOp::NotifySet { .. }
     ) || crate::tasks::is_command(op)
 }
@@ -2140,6 +2141,19 @@ async fn offlock_command(
                     err("unavailable", "the agent's defaults couldn't be read")
                 }
             }
+        }
+        CommandOp::HostUsage {} => {
+            let usage = tokio::task::spawn_blocking(crate::usage::now).await;
+            let Some(usage) = usage.ok().flatten() else {
+                return denrei_proto::CommandResult::err(
+                    id,
+                    "unavailable",
+                    Text::plain("the Mac's use couldn't be read"),
+                );
+            };
+            let mut r = denrei_proto::CommandResult::ok(id, None);
+            r.data = serde_json::to_value(usage).ok();
+            r
         }
         CommandOp::SessionUnarchive { s } => {
             let (thread, locations, bins) = {

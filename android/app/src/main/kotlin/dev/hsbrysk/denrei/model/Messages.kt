@@ -187,6 +187,9 @@ class Op internal constructor(val name: String, internal val fields: JsonObjectB
             if (offset > 0) put("offset", offset)
         }
 
+        /** How much of the Mac's CPU, memory and disk is in use. */
+        fun hostUsage() = Op("host.usage") {}
+
         /** Words for speech recognition, for a session or a candidate's path. */
         fun vocabGet(session: String? = null, path: String? = null) = Op("vocab.get") {
             some("s", session)
@@ -334,20 +337,6 @@ data class LaunchCandidate(val name: String, val path: String, val lastUsed: Lon
         fun of(o: JsonObject): LaunchCandidate? {
             val path = o.str("path") ?: return null
             return LaunchCandidate(o.str("name") ?: fileName(path), path, o.long("last_used") ?: 0, o.isOn("git"))
-        }
-    }
-}
-
-/** A directory an agent was used in last on a Mac (`Question::Recent` in the core). */
-data class RecentDirectory(val agent: String, val directory: LaunchCandidate) {
-    val json get() = jsonOf(
-        "agent" to agent,
-        "directory" to jsonOf("name" to directory.name, "path" to directory.path, "last_used" to directory.lastUsed, "git" to directory.git),
-    )
-
-    companion object {
-        fun of(o: JsonObject): RecentDirectory? {
-            return RecentDirectory(o.str("agent") ?: return null, o.obj("directory")?.let(LaunchCandidate::of) ?: return null)
         }
     }
 }

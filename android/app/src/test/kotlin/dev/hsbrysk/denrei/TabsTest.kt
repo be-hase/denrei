@@ -169,14 +169,12 @@ class TabsTest {
     }
 
     @Test
-    fun aMacsPageLeadsToItsSessions() {
+    fun aMacsPageAsksHowMuchOfItIsInUse() {
+        asks = true
         connect()
         tab("Macs")
         tap("Studio")
-        compose.onNode(hasText("Sessions") and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button)).performClick()
-        compose.waitForIdle()
-        assertEquals(Tab.SESSIONS to "h2", model.tab to model.onlyHost)
-        assertTrue(shows("Shorten the page titles") && !shows("Add a coupon field"))
+        assertTrue(shows("Memory") && shows("95 GB free"))
     }
 
     @Test

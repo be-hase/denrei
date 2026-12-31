@@ -15,10 +15,12 @@ pub mod sealed;
 pub mod signed;
 pub mod tasks;
 pub mod text;
+pub mod usage;
 
 pub use revision::{Fit, MIN_REVISION, REVISION, Revisions};
 pub use tasks::{LogItem, TaskInfo, TaskLog, TaskOutput, TasksList};
 pub use text::Text;
+pub use usage::{DiskUsage, MemoryUsage, Usage};
 
 use std::collections::BTreeMap;
 
@@ -1461,6 +1463,9 @@ pub enum CommandOp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<String>,
     },
+    /// How much of the Mac's CPU, memory and disk is in use.
+    #[serde(rename = "host.usage")]
+    HostUsage {},
     /// Which notifications the device wants from this Mac, and where they go. It replaces what
     /// the device said before (docs/spec/05-protocol.md#notifyset).
     #[serde(rename = "notify.set")]
@@ -1527,6 +1532,7 @@ impl CommandOp {
         "task.stop",
         "schedule.cancel",
         "vocab.get",
+        "host.usage",
         "notify.set",
     ];
 

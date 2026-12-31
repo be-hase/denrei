@@ -353,6 +353,8 @@ enum Demo: String {
         studio.demo([welcome("Studio Mac", few, ["hub": true, "addrs": ["192.168.1.10:7300"]])], path: .local)
         let mini = host("Mac mini")
         mini.demo([welcome("Mac mini", [])], path: .internet("host/srflx"))
+        used(studio)
+        used(mini, full: true)
         let lab = host("Lab Mac")
         lab.demo([welcome("Lab Mac", few, ["internet": false, "addrs": ["192.168.1.30:7300"]])])
         lab.demo(throughHub: "Studio Mac")
@@ -1010,6 +1012,31 @@ enum Demo: String {
 
     // MARK: Answers
 
+    /// What a Mac says of its use at `at`: `full`, of one with little of its disk free.
+    private static func usage(at: Date, full: Bool = false) -> [String: Any] {
+        let t = at.timeIntervalSince1970
+        let busy = sin(t / 9) * 0.12 + sin(t / 3.1) * 0.07 + sin(t / 23) * 0.08
+        return ["cpu": max(0.02, (full ? 0.72 : 0.27) + busy),
+                "memory": ["used": Int64((full ? 14.6 : 10.9) * 1_073_741_824 * (1 + sin(t / 31) * 0.03)), "total": Int64(17_179_869_184)],
+                "disk": ["free": full ? Int64(9_000_000_000) : 95_000_000_000, "total": Int64(494_384_795_648)]]
+    }
+
+    /// Shows the page of `mac` as after two minutes on it, whenever it is opened.
+    @MainActor
+    private static func used(_ mac: HostConnection, full: Bool = false) {
+        mac.demoAnswer = { [weak mac] op in
+            guard case .hostUsage = op else { return answer(op) }
+            let opened = mac?.usage.memory.isEmpty == true
+            for ago in stride(from: 124.0, to: 0, by: -2) where opened {
+                let at = Date.now.addingTimeInterval(-ago)
+                guard let said = try? JSONDecoder().decode(JSONValue.self, from: json(usage(at: at, full: full))),
+                      let shown: MacUsage = SessionCore.ask(CoreCall("usage", with: said)) else { continue }
+                mac?.usage.take(shown, at: at)
+            }
+            return try? JSONDecoder().decode(CommandResult.self, from: json(["t": "result", "ok": true, "data": usage(at: .now, full: full)]))
+        }
+    }
+
     /// What the Mac answers to the commands the screens send by themselves.
     @MainActor
     private static func answer(_ op: Command.Op) -> CommandResult? {
@@ -1019,6 +1046,7 @@ enum Demo: String {
                 ["name": $0.0, "path": "/Users/me/src/\($0.0)", "git": $0.1, "last_used": now - Int64($0.2 * 3_600_000)] as [String: Any]
             }]
         }
+        if case .hostUsage = op { data = usage(at: .now) }
         if case .launchModels(.claude) = op {
             data = ["models": [("claude-opus-5-5", "Opus 5.5"), ("claude-fable-5-2", "Fable 5.2"),
                                ("claude-sonnet-5-5", "Sonnet 5.5"), ("claude-haiku-5-5", "Haiku 5.5")].map {

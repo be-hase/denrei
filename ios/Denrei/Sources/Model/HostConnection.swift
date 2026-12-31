@@ -156,6 +156,8 @@ final class HostConnection: Identifiable {
     var away: Bool { shown != .online && shown != .connecting }
     /// Denrei for Mac's version, once it said so in this run of the app.
     private(set) var version: String?
+    /// How much of the Mac is in use, asked for while its page is open.
+    var usage = UsageHistory()
     /// The stops the core hasn't said to be over: until then, what it says is of before them.
     private var stopping = 0
     /// The last `stop` while it still sends the outbox: the core hasn't been told yet.

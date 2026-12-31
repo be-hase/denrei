@@ -92,6 +92,8 @@ import Testing
         #expect(Command.Op.taskStop(session: "claude:x").channelOnly && Command.Op.scheduleCancel(session: "s", task: "t").channelOnly)
         #expect(Command.channelOnlyOps.isSuperset(of: ["tasks.list", "task.output", "task.stop", "schedule.cancel"]))
         #expect(Command.Op.sessionClose(session: "s").channelOnly)
+        #expect(Command.Op.hostUsage.channelOnly && Command.channelOnlyOps.contains("host.usage"))
+        #expect(try json(Command(.hostUsage, id: "1", commandID: "c", sentAt: at))["op"] as? String == "host.usage")
         #expect(!Command.Op.promptSend(session: "claude:x", text: "/a", command: PromptCommand(name: "a")).channelOnly)
     }
 

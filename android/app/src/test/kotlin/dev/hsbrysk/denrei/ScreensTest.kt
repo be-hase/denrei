@@ -29,9 +29,11 @@ import dev.hsbrysk.denrei.model.AppModel
 import dev.hsbrysk.denrei.model.Attention
 import dev.hsbrysk.denrei.model.Core
 import dev.hsbrysk.denrei.model.ImageCache
+import dev.hsbrysk.denrei.model.MacUsage
 import dev.hsbrysk.denrei.model.Notifications
 import dev.hsbrysk.denrei.model.Preferences
 import dev.hsbrysk.denrei.model.ServerMessage
+import dev.hsbrysk.denrei.model.UsageHistory
 import dev.hsbrysk.denrei.model.obj
 import dev.hsbrysk.denrei.model.parseObject
 import dev.hsbrysk.denrei.model.str
@@ -228,10 +230,20 @@ class ScreensTest {
             tap("Studio")
         }
         macs = ONE_MAC
-        visit("mac", null) {
-            tab("Macs")
-            tap("Desk")
+        for ((name, full) in listOf("mac" to false, "mac-disk-low" to true)) {
+            visit(name, null) {
+                mac.full = full
+                tab("Macs")
+                tap("Desk")
+                // As after two minutes on its page.
+                val now = System.currentTimeMillis()
+                model.hosts[0].usage = (0..62).fold(UsageHistory()) { usage, n ->
+                    val at = now - (62 - n) * 2_000
+                    usage.and(MacUsage.of(parseObject(mac.usage(at)))!!, at)
+                }
+            }
         }
+        mac.full = false
         for ((name, allowed) in listOf("settings-push-failed" to true, "settings-denied" to false)) {
             visit(name, null) {
                 system.shows = allowed

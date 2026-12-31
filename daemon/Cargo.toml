@@ -30,6 +30,8 @@ humantime = "2"
 # Decoding and downscaling images (attachments, the agents' images): pure Rust, a few formats.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 libc = "0.2"
+# How much of the CPU and the memory is in use.
+sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 percent-encoding = "2"
 regex = "1"
 # The relay's WebSocket to the gateway (docs/spec/04-transport.md#relay).

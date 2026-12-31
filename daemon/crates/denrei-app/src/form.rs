@@ -40,38 +40,8 @@ impl Candidate {
     }
 }
 
-/// The directories one agent was used in, as the Mac's `launch.candidates` lists them.
-#[derive(Deserialize)]
-pub(crate) struct UsedIn {
-    agent: String,
-    #[serde(default)]
-    data: Object,
-}
-
 /// How many directories New Session has in the form itself: the others are in a list of their own.
 const FEW: usize = 3;
-
-/// How many directories a Mac's page has.
-const RECENT: usize = 5;
-
-/// The directories agents were used in last, whichever it was, each once, with the agent.
-pub(crate) fn recent(lists: &[UsedIn]) -> Vec<Value> {
-    let mut all: Vec<(&str, Candidate)> = Vec::new();
-    for list in lists {
-        let of = list.data.objects("candidates").filter_map(Candidate::of);
-        all.extend(of.map(|c| (list.agent.as_str(), c)));
-    }
-    all.sort_by_key(|(_, c)| std::cmp::Reverse(c.last_used));
-    let mut kept: Vec<(&str, Candidate)> = Vec::new();
-    for (agent, candidate) in all {
-        if kept.len() < RECENT && !kept.iter().any(|(_, k)| same(&k.path, &candidate.path)) {
-            kept.push((agent, candidate));
-        }
-    }
-    kept.into_iter()
-        .map(|(agent, candidate)| json!({"agent": agent, "directory": candidate}))
-        .collect()
-}
 
 /// What the Mac does about a terminal there that has the conversation open.
 #[derive(Default, Deserialize)]
@@ -211,11 +181,6 @@ enum FormDo {
     Agent(String),
     Search(String),
     Directory(String),
-    /// One picked elsewhere, with its agent: it needn't be listed yet.
-    Place {
-        agent: String,
-        directory: Object,
-    },
     Conversation(Option<String>),
     Worktree(bool),
     Write(String),
@@ -761,12 +726,6 @@ impl Host {
                     form.select(Some(candidate));
                 }
             }
-            FormDo::Place { agent, directory } => {
-                if let Some(candidate) = Candidate::of(&directory) {
-                    form.move_to(agent);
-                    form.select(Some(candidate));
-                }
-            }
             FormDo::Conversation(id) => {
                 form.picked = id.and_then(|id| form.past.get(&id).cloned());
                 form.again = None;
@@ -1201,34 +1160,6 @@ mod tests {
     }
 
     #[test]
-    fn a_directory_picked_elsewhere_is_picked_before_its_list_is_here() {
-        let mut host = Host::default();
-        let does = |host: &mut Host, what: Value| {
-            let call = json!({"form": {"n": 1, "do": what}, "now": 1});
-            host.call(&call.to_string()).unwrap();
-        };
-        let shop = json!({"path": "/src/shop", "git": true, "last_used": 3});
-        does(
-            &mut host,
-            json!({"open": {"agent": "claude", "remembered": {}}}),
-        );
-        does(
-            &mut host,
-            json!({"place": {"agent": "codex", "directory": shop}}),
-        );
-        let form = host.form.as_ref().unwrap();
-        assert_eq!(form.agent, "codex");
-        assert_eq!(form.apart().map(|c| &*c.path), Some("/src/shop"));
-        let asked = form.generation;
-        does(
-            &mut host,
-            json!({"listed": {"asked": asked, "data": {"candidates": [shop]}}}),
-        );
-        let form = host.form.as_ref().unwrap();
-        assert!(form.apart().is_none() && form.selected.is_some());
-    }
-
-    #[test]
     fn the_form_has_the_latest_directories_and_the_one_picked() {
         let mut host = Host::default();
         let does = |host: &mut Host, what: Value| {
@@ -1286,40 +1217,6 @@ mod tests {
         assert!(host.form.as_ref().unwrap().query.is_empty());
         assert_eq!(few(&host), is("", false));
         assert!(host.form.as_ref().unwrap().latest.is_none());
-    }
-
-    #[test]
-    fn recent_directories_are_those_of_every_agent_once() {
-        let used = |path: &str, at: i64| json!({"path": path, "git": true, "last_used": at});
-        let list =
-            |agent: &str, all: Vec<Value>| json!({"agent": agent, "data": {"candidates": all}});
-        let lists = json!([
-            list(
-                "claude",
-                vec![used("/a", 9), used("/b", 5), used("/c", 4), used("/d", 3)]
-            ),
-            list("codex", vec![used("/b", 8), used("/e", 7), used("/f", 1)]),
-        ]);
-        let recent = recent(&serde_json::from_value::<Vec<UsedIn>>(lists).unwrap());
-        let shown: Vec<_> = recent
-            .iter()
-            .map(|r| {
-                (
-                    r["agent"].as_str().unwrap(),
-                    r["directory"]["path"].as_str().unwrap(),
-                )
-            })
-            .collect();
-        assert_eq!(
-            shown,
-            [
-                ("claude", "/a"),
-                ("codex", "/b"),
-                ("codex", "/e"),
-                ("claude", "/c"),
-                ("claude", "/d")
-            ]
-        );
     }
 
     #[test]

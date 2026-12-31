@@ -104,12 +104,11 @@ private struct MacCard: View {
     }
 }
 
-/// One Mac: its connection, where its agents worked last, its notifications, and leaving it.
+/// One Mac: its connection, how much of it is in use, its notifications, and leaving it.
 struct MacView: View {
     let host: HostConnection
     @Environment(AppModel.self) private var model
     @Environment(AppLock.self) private var lock
-    @State private var recent: [RecentDirectory] = []
     @State private var endingSeveral = false
     @State private var forgetting = false
     @State private var renaming = false
@@ -123,37 +122,7 @@ struct MacView: View {
             } else if let route = host.route {
                 Section { RouteView(route: route, mac: host.hostName).padding(.vertical, 6) }
             }
-            Section {
-                Button {
-                    // The list of a single Mac is of that one anyway.
-                    model.onlyHost = model.hosts.count > 1 ? host.id : nil
-                    model.tab = .sessions
-                } label: {
-                    LabeledContent {
-                        Text(verbatim: "\(host.sessions.values.count { $0.section != .ended })")
-                    } label: {
-                        Text("Sessions").foregroundStyle(Color.primary)
-                    }
-                }
-            }
-            if host.state == .online, !recent.isEmpty {
-                Section("Recent Directories") {
-                    ForEach(recent) { one in
-                        Button { model.startSession(on: host, in: one) } label: {
-                            HStack {
-                                Label {
-                                    Text(one.directory.name).foregroundStyle(Color.primary)
-                                } icon: {
-                                    Image(systemName: "folder")
-                                }
-                                Spacer()
-                                ElapsedText(since: Date(milliseconds: one.directory.lastUsed))
-                                    .font(.footnote).foregroundStyle(Color.secondary)
-                            }
-                        }
-                    }
-                }
-            }
+            if host.state == .online { UsageSection(usage: host.usage) }
             if model.notifications.available { MacNotificationsSection(host: host) }
             if model.hub(for: host, ignoringSwitch: true) != nil {
                 Section { HubLinkToggle(host: host) }
@@ -185,10 +154,8 @@ struct MacView: View {
         } message: {
             Text("The name changes in this app only. Leave it empty to go back to the Mac's own name.")
         }
-        .task(id: host.state == .online) {
-            // What was listed stays while they are asked for again.
-            guard host.state == .online, let now = try? await RecentDirectory.of(host) else { return }
-            recent = now
+        .task(id: host.state == .online && !lock.locked) {
+            if host.state == .online, !lock.locked { await host.followUsage() }
         }
         .onChange(of: lock.locked) { _, locked in
             guard locked else { return }
