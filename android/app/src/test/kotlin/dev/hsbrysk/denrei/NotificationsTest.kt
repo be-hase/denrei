@@ -41,6 +41,11 @@ class FakeNotifySystem(override var shows: Boolean = true, override var asks: Bo
 }
 
 class NotificationsTest {
+    init {
+        // Before the Macs below are made.
+        onMain()
+    }
+
     private val kept = KeptInMemory()
     private val preferences = Preferences(kept)
     private val system = FakeNotifySystem()
@@ -77,7 +82,7 @@ class NotificationsTest {
         assertEquals(Permission.NOT_ASKED, notifications.permission)
         assertFalse("all are off", notifications.toAsk)
         assertEquals(null, told["shows"])
-        hosts = listOf(mac())
+        notifications.set("answer", true)
         assertTrue(notifications.toAsk)
         assertTrue("nothing goes to Google before", system.registers.isEmpty())
         notifications.asked()
@@ -150,15 +155,34 @@ class NotificationsTest {
 
     @Test
     fun `a change is told to the core, and waits until the Mac took it`() {
-        assertEquals(listOf("answer", "done"), notifications.on(hosts[0]))
+        assertEquals(listOf("answer", "done"), notifications.on)
         assertTrue(notifications.waits(hosts[0]))
-        notifications.set("answer", false, hosts[0])
-        assertEquals(listOf("done"), calls.last().second["on"])
+        notifications.set("answer", false)
+        assertEquals(listOf("done"), calls.last { it.first == "notify" }.second["on"])
         val took = mac(""","notify_on":["done"],"notify_told":["done"]""")
         assertFalse(notifications.waits(took))
         notifications.unsure("h1", true)
         assertTrue(notifications.waits(took))
         assertFalse("an old Mac", notifications.waits(mac(""","notify":false""")))
+    }
+
+    @Test
+    fun `one choice is for every Mac`() {
+        hosts = listOf(mac(""","notify_on":["answer"]"""), mac(""","notify_on":[]""", "h2"))
+        // As they were chosen for each: on for any is on.
+        assertEquals(listOf("answer"), notifications.on)
+        assertEquals(listOf("h2"), calls.filter { it.first == "notify" }.map { it.second["host"] })
+        // One paired later has what was chosen.
+        calls.clear()
+        hosts = hosts + mac(id = "h3")
+        notifications.changed()
+        assertEquals(listOf("answer"), notifications.on)
+        assertEquals(listOf("answer"), calls.last { it.first == "notify" }.second["on"])
+        calls.clear()
+        notifications.set("answer", false)
+        assertEquals(emptyList<String>(), notifications.on)
+        // The second one has none on already.
+        assertEquals(listOf("h1", "h3"), calls.filter { it.first == "notify" }.map { it.second["host"] })
     }
 
     private fun arrives(event: String = "e1", t: Int = 100, reason: String = "\"approval\"", quiet: Boolean = false, replaces: String = "r1") {

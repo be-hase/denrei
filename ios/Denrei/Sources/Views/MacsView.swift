@@ -149,7 +149,7 @@ struct MacView: View {
                     }
                 }
             }
-            if model.notifications.available { NotificationsSections(host: host) }
+            if model.notifications.available { MacNotificationsSection(host: host) }
             if model.hub(for: host, ignoringSwitch: true) != nil {
                 Section { HubLinkToggle(host: host) }
             }

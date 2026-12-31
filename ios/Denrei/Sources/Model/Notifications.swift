@@ -57,6 +57,9 @@ final class Notifications {
 
     /// The app's state, which holds the Macs.
     @ObservationIgnored weak var model: AppModel?
+    /// What the user chose, for all Macs.
+    private var chosen: Set<NotifyGroup>?
+    @ObservationIgnored private let settings: Settings
     @ObservationIgnored private let build: NotifyBuild?
     @ObservationIgnored private let system: any NotifySystem
     @ObservationIgnored private let load: () throws -> NotifyKeys?
@@ -90,8 +93,10 @@ final class Notifications {
     init(
         build: NotifyBuild? = .current, system: any NotifySystem = PhoneNotifications(),
         load: @escaping () throws -> NotifyKeys? = NotifyKeys.load, store: @escaping (NotifyKeys) throws -> Void = { try $0.save() },
-        patience: Duration = .seconds(10)
+        patience: Duration = .seconds(10), settings: Settings = .shared
     ) {
+        self.settings = settings
+        chosen = settings.notifyOn
         self.build = build
         self.system = system
         self.load = load
@@ -101,11 +106,32 @@ final class Notifications {
 
     // MARK: What the user wants
 
+    /// The groups that are on, for every Mac: all, until the user turns one off. Where they were
+    /// chosen for each Mac, one that is on for any.
+    var on: Set<NotifyGroup> {
+        if let chosen { return chosen }
+        guard let hosts = model?.hosts, !hosts.isEmpty else { return Set(NotifyGroup.allCases) }
+        return hosts.reduce(into: []) { $0.formUnion($1.host.notifyOn) }
+    }
+
+    /// Each Mac has what is on, one just paired too.
+    private func share() {
+        guard let hosts = model?.hosts, !hosts.isEmpty else { return }
+        let on = on
+        if chosen == nil { choose(on) }
+        for host in hosts { host.setNotify(on: on) }
+    }
+
+    private func choose(_ on: Set<NotifyGroup>) {
+        chosen = on
+        settings.notifyOn = on
+    }
+
     /// Whether to show the system's question: a Mac is there that can notify this device, the user
     /// didn't turn its notifications off, and wasn't asked yet.
     var toAsk: Bool {
         available && permission == .notAsked
-            && model?.hosts.contains { $0.host.notifies == true && !$0.host.notifyOn.isEmpty } == true
+            && !on.isEmpty && model?.hosts.contains { $0.host.notifies == true } == true
     }
 
     /// Shows the system's question, if it is time to.
@@ -116,32 +142,31 @@ final class Notifications {
         changed()
     }
 
-    /// Turns a group on or off for a Mac. One turned on asks the system's question if nothing did
+    /// Turns a group on or off, for every Mac. One turned on asks the system's question if nothing did
     /// before; when the user doesn't allow notifications, it stays off.
-    func set(_ group: NotifyGroup, on: Bool, for host: HostConnection) async {
+    func set(_ group: NotifyGroup, on: Bool) async {
         guard available else { return }
         if on {
             await look()
-            if permission == .notAsked { permission = await system.ask() ? .allowed : .denied }
-            guard permission == .allowed else { return }
+            // Without a Mac that can notify, the question waits for one (`toAsk`).
+            if permission == .notAsked, model?.hosts.contains(where: { $0.host.notifies == true }) == true {
+                permission = await system.ask() ? .allowed : .denied
+            }
+            guard permission != .denied else { return }
         }
-        var groups = host.host.notifyOn
-        if on { groups.insert(group) } else { groups.remove(group) }
-        guard host.setNotify(on: groups) else { return }
-        if on { register() }
+        choose(on ? self.on.union([group]) : self.on.subtracting([group]))
+        if on, permission == .allowed { register() }
         changed()
     }
 
     /// The Mac doesn't know yet what the user wants of it now.
     func waits(for host: HostConnection) -> Bool {
         guard available, permission != nil, host.host.notifies != false else { return false }
-        return unsure.contains(host.id) || Set(wanted(of: host)) != host.host.notifyTold
+        return unsure.contains(host.id) || Set(wanted) != host.host.notifyTold
     }
 
-    /// What `host` is to tell: nothing while the system shows nothing.
-    private func wanted(of host: HostConnection) -> [NotifyGroup] {
-        permission == .allowed ? host.host.notifyOn.inOrder : []
-    }
+    /// What a Mac is to tell: nothing while the system shows nothing.
+    private var wanted: [NotifyGroup] { permission == .allowed ? on.inOrder : [] }
 
     // MARK: Telling the Macs
 
@@ -158,7 +183,7 @@ final class Notifications {
 
     /// At every start, as the token may have changed, and for the first Mac.
     private func registerIfWanted() {
-        guard permission == .allowed, token == nil, model?.hosts.contains(where: { !$0.host.notifyOn.isEmpty }) == true
+        guard permission == .allowed, token == nil, !on.isEmpty, model?.hosts.isEmpty == false
         else { return }
         register()
     }
@@ -195,6 +220,7 @@ final class Notifications {
     /// The Macs, what the user wants of them, the lock or the token changed: the extension and
     /// the Macs get what is new to them.
     func changed() {
+        if available { share() }
         // Also in a build without notifications: the extension may still get some.
         keep()
         guard available, let model else { return }
@@ -214,7 +240,7 @@ final class Notifications {
 
     private func plan(for host: HostConnection) -> Plan? {
         guard host.caughtUp, host.host.notifies == true, permission != nil, let model else { return nil }
-        let on = wanted(of: host)
+        let on = wanted
         guard !on.isEmpty else { return Plan(on: [], token: Data(), enrollment: 0, hubs: []) }
         // Without a token yet, or a key that the extension has too, there is nowhere to send:
         // told once there is.
@@ -283,13 +309,14 @@ final class Notifications {
             }
             loaded = true
         }
-        guard keys != nil || available && model.hosts.contains(where: { !$0.host.notifyOn.isEmpty }) else { return }
+        guard keys != nil || available && !on.isEmpty && !model.hosts.isEmpty else { return }
         do {
             let key = try keys.map { try P256.KeyAgreement.PrivateKey(rawRepresentation: $0.key) } ?? .init()
             var hosts: [String: NotifyKeys.Host] = [:]
+            let on = on.inOrder
             for host in model.hosts.map(\.host) {
                 guard let enrollment = host.enrollment else { continue }
-                hosts[host.id.text] = .init(key: host.key.sec1, name: host.name, enrollment: enrollment, on: host.notifyOn.inOrder)
+                hosts[host.id.text] = .init(key: host.key.sec1, name: host.name, enrollment: enrollment, on: on)
             }
             let new = NotifyKeys(device: try model.deviceKeys().id, key: key, locked: Settings.shared.appLock, hosts: hosts)
             guard new != keys else { return }

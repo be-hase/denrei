@@ -35,6 +35,12 @@ final class Settings {
         set { defaults.set(newValue, forKey: SharedPaths.faceIDForApprovals) }
     }
 
+    /// The notifications the user wants of every Mac; `nil` until it is settled.
+    var notifyOn: Set<NotifyGroup>? {
+        get { defaults.stringArray(forKey: "notifyOn").map { Set($0.compactMap(NotifyGroup.init)) } }
+        set { defaults.set(newValue?.inOrder.map(\.rawValue), forKey: "notifyOn") }
+    }
+
     // MARK: Images
 
     /// The long edge images are downscaled to before they are sent.

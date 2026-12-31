@@ -67,6 +67,7 @@ fun SettingsScreen(screens: Screens) {
     }
     Screen({ Text(tr("Settings")) }, null, bottom = { Tabs(screens) }) { padding ->
         Column(Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
+            if (shell.model.notifications.available) NotificationSettings()
             SectionTitle(tr("Security"))
             Group {
                 Protection(tr("Lock the app"), preferences.appLock) { preferences.appLock = it }

@@ -76,17 +76,37 @@ class Notifications(private val core: Core, private val kept: Kept, private val 
 
     // What the user wants
 
-    /** The groups on for a Mac: all, until the user turns one off. */
-    fun on(host: HostConnection): List<String> =
+    /**
+     * The groups on, for every Mac: all, until the user turns one off. Where they were chosen for
+     * each Mac, one that is on for any.
+     */
+    val on: List<String>
+        get() {
+            preferences.notifyOn?.let { chosen -> return GROUPS.filter { it in chosen.split(",") } }
+            val macs = hosts()
+            return if (macs.isEmpty()) GROUPS else GROUPS.filter { group -> macs.any { group in of(it) } }
+        }
+
+    /** What the core has for one. */
+    private fun of(host: HostConnection): List<String> =
         if (host.record["notify_on"] is JsonArray) host.record.strings("notify_on").filter { it in GROUPS } else GROUPS
 
-    fun set(group: String, on: Boolean, host: HostConnection) {
-        val now = on(host)
-        core.call("notify", "host" to host.id, "on" to GROUPS.filter { if (it == group) on else it in now })
+    fun set(group: String, now: Boolean) {
+        preferences.notifyOn = GROUPS.filter { if (it == group) now else it in on }.joinToString(",")
+        changed()
+    }
+
+    /** Each Mac has what is on, one just paired too. */
+    private fun share() {
+        val macs = hosts()
+        if (macs.isEmpty()) return
+        val on = on
+        if (preferences.notifyOn == null) preferences.notifyOn = on.joinToString(",")
+        for (host in macs) if (of(host) != on) core.call("notify", "host" to host.id, "on" to on)
     }
 
     /** Whether to show Android's question: a Mac is there that can notify this device. */
-    val toAsk get() = available && permission == Permission.NOT_ASKED && hosts().any { it.notifies == true && on(it).isNotEmpty() }
+    val toAsk get() = available && permission == Permission.NOT_ASKED && on.isNotEmpty() && hosts().any { it.notifies == true }
 
     /** The user answered Android's question, or closed it. */
     fun asked() {
@@ -97,7 +117,7 @@ class Notifications(private val core: Core, private val kept: Kept, private val 
     /** The Mac doesn't know yet what the user wants of it now. */
     fun waits(host: HostConnection): Boolean {
         if (!available || permission == Permission.NOT_ASKED || host.notifies == false) return false
-        val wanted = if (permission == Permission.ALLOWED) on(host) else emptyList()
+        val wanted = if (permission == Permission.ALLOWED) on else emptyList()
         return host.id in unsure || wanted.toSet() != host.record.strings("notify_told").toSet()
     }
 
@@ -117,6 +137,7 @@ class Notifications(private val core: Core, private val kept: Kept, private val 
     fun changed() {
         if (!available) return
         permission = look()
+        share()
         tell()
         register()
     }
@@ -132,7 +153,7 @@ class Notifications(private val core: Core, private val kept: Kept, private val 
         core.call("notifies", "shows" to (permission == Permission.ALLOWED).takeIf { permission != Permission.NOT_ASKED }, "token" to token)
     }
 
-    private val wanted get() = permission == Permission.ALLOWED && hosts().any { it.notifies == true && on(it).isNotEmpty() }
+    private val wanted get() = permission == Permission.ALLOWED && on.isNotEmpty() && hosts().any { it.notifies == true }
 
     /** Registered with FCM only while the user wants notifications: one step at a time. */
     private fun register() {

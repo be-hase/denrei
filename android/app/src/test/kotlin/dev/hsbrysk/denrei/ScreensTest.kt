@@ -184,13 +184,16 @@ class ScreensTest {
             }
         }
         macs = ONE_MAC
-        for ((name, allowed) in listOf("mac" to true, "mac-push-failed" to true, "mac-denied" to false)) {
+        visit("mac", null) {
+            tab("Macs")
+            tap("Desk")
+        }
+        for ((name, allowed) in listOf("settings-push-failed" to true, "settings-denied" to false)) {
             visit(name, null) {
                 system.shows = allowed
                 model.notifications.changed()
-                if (name == "mac-push-failed") system.registers.last().second(false)
-                tab("Macs")
-                tap("Desk")
+                if (allowed) system.registers.last().second(false)
+                tab("Settings")
             }
         }
         system.shows = true

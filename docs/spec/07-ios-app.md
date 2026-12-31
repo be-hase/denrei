@@ -55,7 +55,7 @@ Three tabs at the bottom: **Sessions**, with the number of sessions that need th
   - while the Mac isn't online, the connection's card ([Sessions](#sessions)), with **Try Again** after a failed try;
   - **Sessions**, with how many haven't ended: opens the Sessions tab with this Mac picked;
   - **Recent Directories**, while the Mac is online: up to five that Claude Code or Codex was used in last (`launch.candidates` of both; `denrei-app` puts them together). One opens New session on this Mac with the directory and that agent picked;
-  - the switches of its [notifications](#notifications);
+  - **Notifications**, only when something is in the way of this Mac's or goes with them ([Notifications](#notifications));
   - **Reach Through <hub>**, for a Mac linked to a hub (below);
   - the version of Denrei for Mac, as the last `welcome` since the app started gave it;
   - **End Sessions…** ([Sessions](#sessions)) and **Forget** (below).
@@ -305,7 +305,7 @@ Settings are stored in the App Group's `UserDefaults` suite (`ios/Denrei/Sources
 
 Besides the table, Settings covers these:
 
-- **Notifications**, the first row, opens a page of its own ([Notifications](#notifications)). It is there once a Mac is paired, in a build with a gateway's notification key.
+- **Notifications**, the first section, has the two switches for all Macs, and what is in the way of them ([Notifications](#notifications)). It is there in a build with a gateway's notification key.
 - **The app switcher.** With the app lock on, a cover hides the app, its sheets included, whenever it isn't in front, so the app switcher shows nothing of a conversation. Face ID's own prompt doesn't bring it up.
 - **The lock screen** is a window over the app's own, so nothing that is open shows above it or takes what is typed. The sheets where something is chosen or written close when the app locks. What was being written is there when they are opened again: New Session as it was filled in, the search of its conversations, the pairing link and the device name, and a session's new name. Except for what is kept unsent, it is in memory only. Closing them by hand gives it up.
 - **Turning a protection off** (the app lock, a longer lock time, Face ID for approvals) asks for Face ID or the passcode first. Both protections need a device passcode.
@@ -385,15 +385,20 @@ When it is on, final replies are read with `AVSpeechSynthesizer` while the sessi
 
 A Mac tells this device when work stands still until the user does something, and when it is finished ([03-session-lifecycle](03-session-lifecycle.md#notifications), [ADR-0034](../adr/0034-notifications-when-work-waits-for-the-user.md)).
 
-**Turning them on.** Each Mac's page ([Macs](#macs)) has two switches, both on at first: **When work waits for you** (an approval, a question, an error, or an instruction that wasn't delivered) and **When work is finished**. iOS's question comes up once the app is open and unlocked, and has connected to a Mac that can notify this device with a switch on. When the user doesn't allow notifications, none arrive; the switches keep what was chosen. The page also says what stands in the way:
+**Turning them on.** The Settings tab ([Settings](#settings)) has two switches for all Macs, both on at first: **When work waits for you** (an approval, a question, an error, or an instruction that wasn't delivered) and **When work is finished**. iOS's question comes up once the app is open and unlocked, and has connected to a Mac that can notify this device with a switch on. When the user doesn't allow notifications, none arrive; the switches keep what was chosen. A Mac paired later gets the same choice. Where the choice was made for each Mac (by an earlier version of the app), a switch is on when it was on for any.
+
+The section also says what stands in the way of all:
 
 - notifications are off for Denrei in the device's settings, with **Open Settings**; the switches can't be changed until then;
-- the Mac's Denrei is too old, or has no way to send any (`host.notify` in its `welcome`): the switches can't be changed;
-- the Mac uses the local network only: which hubs its notifications come through, and that none arrive while they are asleep, or that there is no hub for them ([04-transport](04-transport.md#through-a-hub-to-the-gateway));
-- the Mac doesn't know of a change yet, since the device isn't connected to it;
+- Macs that don't know of a change yet, by name, since the device isn't connected to them;
 - no push token came from Apple, by an error or within 10 seconds: no Mac can be told until one does. The app asks again when it comes to the foreground.
 
-**Telling the Mac.** After each `caught_up`, the app sends `notify.set` ([05-protocol](05-protocol.md#notifyset)) with a new notification address, and again while connected when something in it changes: the switches, the permission, the push token, or the hubs. One goes at a time, so the last one says what holds. Without the system's permission it says that nothing is wanted. The app keeps with each Mac what the user wants and what the Mac was last told. A Mac paired again starts from nothing told, and keeps the switches.
+What is about one Mac is on its page ([Macs](#macs)), under **Notifications**:
+
+- its Denrei is too old, or has no way to send any (`host.notify` in its `welcome`);
+- it uses the local network only: which hubs its notifications come through, and that none arrive while they are asleep, or that there is no hub for them ([04-transport](04-transport.md#through-a-hub-to-the-gateway)).
+
+**Telling the Mac.** After each `caught_up`, the app sends `notify.set` ([05-protocol](05-protocol.md#notifyset)) with a new notification address, and again while connected when something in it changes: the switches, the permission, the push token, or the hubs. One goes at a time, so the last one says what holds. Without the system's permission it says that nothing is wanted. The app keeps what the user chose, and with each Mac what it is to be told and what it was last told. A Mac paired again starts from nothing told.
 
 **What one shows.** The title is the session's, and the text says why, in the system's language: "Waiting for your approval", "Has a question for you", "Stopped by an error", "An instruction wasn't delivered" or "Work finished". Without a title, and with the app's lock on, the Mac's name takes its place. It never has the reply, a command or a path, and it has no actions.
 

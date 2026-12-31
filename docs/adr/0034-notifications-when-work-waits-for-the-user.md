@@ -1,6 +1,6 @@
 # ADR-0034: Notifications when work waits for the user
 
-- Status: Accepted
+- Status: Accepted. Amended by [ADR-0039](0039-one-choice-of-notifications.md) on 2026-12-31: the two groups are turned on and off for all Macs at once
 - Date: 2026-12-28
 - Amends: [ADR-0011](0011-official-builds-and-push-gateway.md) and [ADR-0017](0017-signaling-through-a-relay.md) (the gateway sends one kind of push again, to devices only), [ADR-0015](0015-local-network-only.md) (a Mac set to the local network only can have a hub send its notifications) and [ADR-0018](0018-reaching-a-mac-through-another-mac.md) (what a hub does)
 

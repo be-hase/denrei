@@ -37,8 +37,9 @@ Each record states a decision, its context and its consequences, with the date i
 | [0031](0031-an-android-app-on-a-rust-core.md) | A native Android app, on a device core in Rust | Accepted, amended by [0033](0033-one-app-core-in-rust.md) and [0035](0035-the-iphone-app-on-the-device-core.md) |
 | [0032](0032-opening-what-a-reply-names.md) | Opening the pages and images that a reply names | Accepted |
 | [0033](0033-one-app-core-in-rust.md) | What the apps make of the Mac's messages is one core in Rust | Accepted |
-| [0034](0034-notifications-when-work-waits-for-the-user.md) | Notifications when work waits for the user | Accepted |
+| [0034](0034-notifications-when-work-waits-for-the-user.md) | Notifications when work waits for the user | Accepted, amended by [0039](0039-one-choice-of-notifications.md) |
 | [0035](0035-the-iphone-app-on-the-device-core.md) | The iPhone app connects through the device core in Rust | Accepted |
 | [0036](0036-the-android-app-comes-from-github.md) | The Android app comes from GitHub Releases first | Accepted |
 | [0037](0037-stills-of-videos-from-our-own-program.md) | Stills of videos come from a small program of our own | Accepted |
 | [0038](0038-one-list-for-every-mac.md) | One list for every Mac, each connected to by itself | Accepted |
+| [0039](0039-one-choice-of-notifications.md) | One choice of notifications for all Macs | Accepted |

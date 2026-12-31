@@ -19,19 +19,19 @@ import dev.hsbrysk.denrei.model.Notifications
 import dev.hsbrysk.denrei.model.Notifications.Permission
 import dev.hsbrysk.denrei.tr
 
-/** On a Mac's page: what it tells this device (docs/spec/10-android-app.md#notifications). */
+/** In the settings: what every Mac tells this device (docs/spec/07-ios-app.md#notifications). */
 @Composable
-fun MacNotifications(host: HostConnection) {
-    val notifications = LocalShell.current.model.notifications
+fun NotificationSettings() {
+    val model = LocalShell.current.model
+    val notifications = model.notifications
     val context = LocalContext.current
     val denied = notifications.permission == Permission.DENIED
-    val enabled = !denied && host.notifies != false
-    val on = notifications.on(host)
+    val on = notifications.on
     SectionTitle(tr("Notifications"))
     Group {
-        SwitchRow(tr("When work waits for you"), Notifications.ANSWER in on, enabled) { notifications.set(Notifications.ANSWER, it, host) }
+        SwitchRow(tr("When work waits for you"), Notifications.ANSWER in on, !denied) { notifications.set(Notifications.ANSWER, it) }
         Line()
-        SwitchRow(tr("When work is finished"), Notifications.DONE in on, enabled) { notifications.set(Notifications.DONE, it, host) }
+        SwitchRow(tr("When work is finished"), Notifications.DONE in on, !denied) { notifications.set(Notifications.DONE, it) }
         if (denied) {
             Line()
             ListRow(null) { Text(tr("Notifications from Denrei are off in this device's settings.")) }
@@ -41,30 +41,35 @@ fun MacNotifications(host: HostConnection) {
             }) { Text(tr("Open Settings"), color = MaterialTheme.colorScheme.primary) }
         }
     }
-    for (note in notes(host, notifications)) Footnote(note)
+    Footnote(tr("Work waits for you at an approval, a question, an error, or an instruction that wasn't delivered."))
+    if (notifications.failed && notifications.permission == Permission.ALLOWED && on.isNotEmpty()) {
+        Footnote(tr("Apple's push service couldn't be reached, so notifications aren't set up yet. The app tries again the next time you open it."))
+    }
+    val later = model.hosts.filter { notifications.waits(it) && !it.caughtUp }.map { it.name }
+    if (later.isNotEmpty()) Footnote(tr("On %@, the change takes effect the next time this device connects.", listed(later)))
 }
 
-/** What they are, and what stands in the way. */
+/** On a Mac's page: what is in the way of its notifications, or goes with them. */
 @Composable
-private fun notes(host: HostConnection, notifications: Notifications): List<String> {
-    if (host.notifies == false) return listOf(tr("To get notifications, update Denrei on this Mac."))
+fun MacNotifications(host: HostConnection) {
+    val notifications = LocalShell.current.model.notifications
     val hubs = if (host.localOnly) notifications.hubs(host).map { it.name } else emptyList()
-    return listOfNotNull(
-        tr("Work waits for you at an approval, a question, an error, or an instruction that wasn't delivered."),
-        tr("Apple's push service couldn't be reached, so notifications aren't set up yet. The app tries again the next time you open it.")
-            .takeIf { notifications.failed && notifications.permission == Permission.ALLOWED && notifications.on(host).isNotEmpty() },
-        when {
-            !host.localOnly -> null
-            hubs.isEmpty() -> tr("This Mac uses the local network only. Its notifications need a hub on the same network.")
-            hubs.size == 1 -> tr("Notifications come through %@, and don't arrive while it is asleep.", hubs[0])
-            else -> tr("Notifications come through whichever of %@ is awake.", either(hubs))
-        },
-        tr("The change takes effect the next time this device connects to the Mac.").takeIf { notifications.waits(host) && !host.caughtUp },
-    )
+    val note = when {
+        host.notifies == false -> tr("To get notifications, update Denrei on this Mac.")
+        !host.localOnly -> return
+        hubs.isEmpty() -> tr("This Mac uses the local network only. Its notifications need a hub on the same network.")
+        hubs.size == 1 -> tr("Notifications come through %@, and don't arrive while it is asleep.", hubs[0])
+        else -> tr("Notifications come through whichever of %@ is awake.", listed(hubs, either = true))
+    }
+    SectionTitle(tr("Notifications"))
+    Group { ListRow(null) { Text(note) } }
 }
 
-private fun either(names: List<String>): String = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-    ListFormatter.getInstance(Strings.locale, ListFormatter.Type.OR, ListFormatter.Width.WIDE).format(names)
+/** Names in a row, joined as the language does: with "and", or with "or". */
+private fun listed(names: List<String>, either: Boolean = false): String = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    // The type is as new as the call: not named before the check.
+    val type = if (either) ListFormatter.Type.OR else ListFormatter.Type.AND
+    ListFormatter.getInstance(Strings.locale, type, ListFormatter.Width.WIDE).format(names)
 } else {
     names.joinToString(if (Strings.locale.language == "ja") "、" else ", ")
 }

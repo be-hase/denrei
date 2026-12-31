@@ -647,7 +647,7 @@ Each bundle (the app and its three extensions) has a `PrivacyInfo.xcprivacy`:
 The App Privacy answer in App Store Connect, and the manifests' `NSPrivacyCollectedDataTypes`, must match each other and what the gateway keeps. The facts:
 
 - Content goes to the user's own Mac, sealed or over an end-to-end encrypted channel.
-- A notification goes from the Mac through the gateway and Apple's push service, only for a Mac the user turned it on for. What it says is sealed to the device. The gateway opens the device's push token to hand it to APNs, and keeps neither ([gateway/README.md](../../gateway/README.md#notifications)). It counts requests for about a minute under HMACs of the token and of the Mac's public key.
+- A notification goes from the Mac through the gateway and Apple's push service, only while the user has them on. What it says is sealed to the device. The gateway opens the device's push token to hand it to APNs, and keeps neither ([gateway/README.md](../../gateway/README.md#notifications)). It counts requests for about a minute under HMACs of the token and of the Mac's public key.
 - The gateway's relay forwards each sealed request to the Mac at once, and its reply back, and keeps neither. It stores nothing: its state is in memory, for about a minute. It counts requests for its rate limits under the device's public key, and under an HMAC of the client's IPv4 address or IPv6 /64 made with a key only the gateway holds ([gateway/README.md](../../gateway/README.md#rate-limits)). It also remembers each request's random id for about two minutes, to refuse a replay.
 - Its log lines have no keys, grants, addresses or messages, and with Workers Logs and Logpush off nothing keeps them.
 

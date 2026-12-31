@@ -41,6 +41,7 @@ struct NotificationsTests {
         let device = SoftwareDeviceKeys()
         let model: AppModel
         let macKey = P256.Signing.PrivateKey()
+        let settings = Settings(defaults: UserDefaults(suiteName: "denrei-notify-\(UUID().uuidString)")!)
         let directory = URL.temporaryDirectory.appending(path: "denrei-notify-\(UUID().uuidString)")
         private(set) var sent: [[String: JSONValue]] = []
         /// How the Mac answers `notify.set`; `nil`: not yet.
@@ -56,7 +57,7 @@ struct NotificationsTests {
                     if shelf.unreadable { throw CocoaError(.fileReadNoPermission) }
                     return shelf.keys
                 },
-                store: { shelf.keys = $0 }, patience: patience)
+                store: { shelf.keys = $0 }, patience: patience, settings: settings)
             model = AppModel(
                 store: store, outbox: Outbox(url: directory.appending(path: "outbox.json")),
                 unpairings: Unpairings(secrets: NoSecrets()), notifications: notifications,
@@ -128,12 +129,42 @@ struct NotificationsTests {
         app.online(mac)
         await app.looked()
         #expect(!app.model.notifications.tokenFailed, "nothing on, so none was asked for")
-        await app.model.notifications.set(.answer, on: true, for: mac)
+        await app.model.notifications.set(.answer, on: true)
         await app.settle()
         #expect(app.model.notifications.tokenFailed)
         app.model.notifications.registered(Data("token".utf8))
         await app.settle()
         #expect(!app.model.notifications.tokenFailed && mac.host.notifyTold == [.answer])
+    }
+
+    @Test func withoutAMacTheQuestionWaits() async throws {
+        let app = try App()
+        app.phone.allowed = .notAsked
+        await app.looked()
+        await app.model.notifications.set(.done, on: false)
+        await app.model.notifications.set(.done, on: true)
+        #expect(app.phone.asked == 0 && app.model.notifications.on == Set(NotifyGroup.allCases))
+        app.online(try app.add(app.macKey, "Mac mini"))
+        #expect(app.model.notifications.toAsk)
+    }
+
+    @Test func oneChoiceIsForEveryMac() async throws {
+        let app = try App()
+        let all = Set(NotifyGroup.allCases)
+        #expect(app.model.notifications.on == all, "no Mac yet")
+        // As they were chosen for each: on for any is on.
+        let first = try app.add(app.macKey, "Mac mini", on: [.answer])
+        #expect(app.model.notifications.on == [.answer] && first.host.notifyOn == [.answer])
+        let second = try app.add(P256.Signing.PrivateKey(), "Studio", on: all)
+        #expect(second.host.notifyOn == [.answer], "one paired later has what was chosen")
+        app.online(first)
+        app.online(second)
+        app.phone.allowed = .allowed
+        await app.looked()
+        await app.model.notifications.set(.done, on: true)
+        #expect(first.host.notifyOn == all && second.host.notifyOn == all)
+        await app.model.notifications.set(.answer, on: false)
+        #expect(first.host.notifyOn == [.done] && second.host.notifyOn == [.done] && app.settings.notifyOn == [.done])
     }
 
     @Test func aFirstMacBringsTheQuestionAndThenNotifies() async throws {
@@ -196,7 +227,7 @@ struct NotificationsTests {
         #expect(app.sent.count == 1 && app.last["on"] == .array([]) && app.last["address"] == nil, "nothing wanted, and said")
         #expect(app.shelf.keys == nil && app.phone.registrations == 0)
 
-        await app.model.notifications.set(.answer, on: true, for: mac)
+        await app.model.notifications.set(.answer, on: true)
         #expect(app.phone.asked == 1 && app.phone.registrations == 1 && mac.host.notifyOn == [.answer])
         #expect(app.model.notifications.waits(for: mac), "no token yet")
         app.model.notifications.registered(Data("token".utf8))
@@ -217,7 +248,7 @@ struct NotificationsTests {
         app.online(mac)
         await app.settle()
         #expect(app.sent.count == 3)
-        await app.model.notifications.set(.done, on: true, for: mac)
+        await app.model.notifications.set(.done, on: true)
         await app.settle()
         #expect(app.sent.count == 4 && app.last["on"] == .array([.string("answer"), .string("done")]) && app.phone.asked == 1)
         #expect(app.shelf.keys?.key == keys.key, "the same key")
@@ -228,9 +259,10 @@ struct NotificationsTests {
         app.phone.allowed = .notAsked
         app.phone.answer = false
         let mac = try app.add(app.macKey, "Mac")
-        await app.model.notifications.set(.done, on: true, for: mac)
+        app.online(mac)
+        await app.model.notifications.set(.done, on: true)
         #expect(mac.host.notifyOn.isEmpty && app.shelf.keys == nil && app.model.notifications.permission == .denied)
-        await app.model.notifications.set(.done, on: true, for: mac)
+        await app.model.notifications.set(.done, on: true)
         #expect(app.phone.asked == 1)
     }
 
@@ -239,7 +271,7 @@ struct NotificationsTests {
         let mac = try app.add(app.macKey, "Mac")
         await app.looked()
         app.model.notifications.registered(Data([1]))
-        await app.model.notifications.set(.done, on: true, for: mac)
+        await app.model.notifications.set(.done, on: true)
         #expect(app.model.notifications.waits(for: mac), "not connected")
         app.online(mac)
         await app.settle()
@@ -276,10 +308,10 @@ struct NotificationsTests {
         app.online(mac)
         await app.settle()
         app.ok = nil
-        await app.model.notifications.set(.done, on: true, for: mac)
+        await app.model.notifications.set(.done, on: true)
         await app.settle()
         #expect(app.sent.count == 2 && mac.host.notifyTold.isEmpty, "on its way")
-        await app.model.notifications.set(.done, on: false, for: mac)
+        await app.model.notifications.set(.done, on: false)
         await app.settle()
         #expect(app.sent.count == 2, "one at a time")
         guard case .string(let id)? = app.last["id"] else { Issue.record("no id"); return }
@@ -297,10 +329,10 @@ struct NotificationsTests {
         app.online(mac)
         await app.settle()
         app.ok = nil
-        await app.model.notifications.set(.done, on: true, for: mac)
+        await app.model.notifications.set(.done, on: true)
         await app.settle()
         // Off again, as the Mac was told before; but it may have taken the switch since.
-        await app.model.notifications.set(.done, on: false, for: mac)
+        await app.model.notifications.set(.done, on: false)
         app.ok = true
         mac.demoDisconnected()
         await app.settle()
@@ -317,7 +349,7 @@ struct NotificationsTests {
         app.model.notifications.registered(Data([1]))
         app.ok = nil
         app.online(old)
-        await app.model.notifications.set(.done, on: true, for: old)
+        await app.model.notifications.set(.done, on: true)
         await app.settle()
         #expect(app.sent.count == 1)
         let new = try app.add(app.macKey, "Mac", enrollment: 6)
@@ -336,7 +368,7 @@ struct NotificationsTests {
         app.online(mac)
         await app.settle()
         app.ok = false
-        await app.model.notifications.set(.done, on: true, for: mac)
+        await app.model.notifications.set(.done, on: true)
         await app.settle()
         #expect(app.sent.count == 2 && app.model.notifications.waits(for: mac))
         app.ok = true
@@ -351,15 +383,15 @@ struct NotificationsTests {
         let hub = try app.add(P256.Signing.PrivateKey(), "Studio", enrollment: 9)
         await app.looked()
         app.model.notifications.registered(Data([1]))
-        await app.model.notifications.set(.done, on: true, for: mac)
+        await app.model.notifications.set(.done, on: true)
         app.online(mac, #""notify":true,"internet":false,"addrs":["192.168.1.5:1"]"#)
         await app.settle()
         #expect(app.last["on"] == .array([.string("done")]) && app.last["hubs"] == nil)
         // The hub says what it does: the Mac is told anew.
         app.online(hub, #""notify":true,"hub_notify":true,"hub":true,"addrs":["192.168.1.6:2"]"#)
         await app.settle()
-        let told = app.sent.filter { $0["on"] != .array([]) }
-        guard told.count == 2, case .array(let hubs)? = told[1]["hubs"], case .object(let first)? = hubs.first else {
+        let told = app.sent.filter { $0["hubs"] != nil }
+        guard told.count == 1, case .array(let hubs)? = told[0]["hubs"], case .object(let first)? = hubs.first else {
             Issue.record("no hubs"); return
         }
         #expect(first["host"] == .string(Base64URL.encode(hub.host.key.sec1)) && first["addrs"] == .array([.string("192.168.1.6:2")]))
@@ -414,7 +446,7 @@ struct NotificationsTests {
     @Test func aTapOpensTheSessionItsMacNames() async throws {
         let app = try App()
         let mac = try app.add(app.macKey, "Mac")
-        await app.model.notifications.set(.done, on: true, for: mac)
+        await app.model.notifications.set(.done, on: true)
         app.model.tab = .macs
         let notifications = app.model.notifications
         notifications.tapped(try note(app, "codex:1", enrollment: 4))
@@ -453,7 +485,7 @@ struct NotificationsTests {
     @Test func theSessionOnTheScreenHasNoNotifications() async throws {
         let app = try App()
         let mac = try app.add(app.macKey, "Mac")
-        await app.model.notifications.set(.done, on: true, for: mac)
+        await app.model.notifications.set(.done, on: true)
         let (one, two) = (try note(app, "codex:1"), try note(app, "codex:2"))
         let stray = try #require(NotifyPayload(["denrei": ["host": mac.id, "message": "AAAA"]]))
         app.phone.list = [("1", one), ("2", two), ("3", stray)]
@@ -480,7 +512,7 @@ struct NotificationsTests {
         await app.looked()
         app.model.notifications.registered(Data([1]))
         app.online(mac)
-        await app.model.notifications.set(.done, on: true, for: mac)
+        await app.model.notifications.set(.done, on: true)
         await app.settle()
         #expect(app.shelf.keys == nil && app.model.notifications.waits(for: mac), "no address without a key to seal to")
         app.shelf.unreadable = false

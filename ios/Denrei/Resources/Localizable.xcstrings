@@ -4267,6 +4267,17 @@
         }
       }
     },
+    "On %@, the change takes effect the next time this device connects." : {
+      "comment" : "The names of Macs that aren't connected",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@には、次に接続したときに反映されます。"
+          }
+        }
+      }
+    },
     "On the Mac, open Claude Code in this folder once and accept the trust prompt. Then launch again from here." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -6190,16 +6201,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "承認リクエストの期限が切れました"
-          }
-        }
-      }
-    },
-    "The change takes effect the next time this device connects to the Mac." : {
-      "localizations" : {
-        "ja" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "変更は、次にこのMacに接続したときに反映されます。"
           }
         }
       }
