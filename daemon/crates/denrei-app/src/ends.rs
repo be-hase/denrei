@@ -236,7 +236,7 @@ fn details(found: &[Found]) -> Vec<Text> {
 }
 
 /// Each path by its directory's name, with as many of those above it as tell it from the others.
-fn places(paths: &BTreeSet<String>) -> BTreeMap<String, String> {
+pub(crate) fn places(paths: &BTreeSet<String>) -> BTreeMap<String, String> {
     let parts: BTreeMap<_, Vec<_>> = paths
         .iter()
         .map(|path| (path, path.split('/').filter(|p| !p.is_empty()).collect()))
@@ -267,7 +267,7 @@ fn places(paths: &BTreeSet<String>) -> BTreeMap<String, String> {
 }
 
 /// The path with the Mac's home directory as `~`.
-fn short(path: &str) -> String {
+pub(crate) fn short(path: &str) -> String {
     let below = path.strip_prefix("/Users/").and_then(|rest| {
         let user = rest.find('/').unwrap_or(rest.len());
         (user > 0).then(|| &rest[user..])

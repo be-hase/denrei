@@ -5,12 +5,29 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import dev.hsbrysk.denrei.core.SessionCore
 import dev.hsbrysk.denrei.tr
 import java.text.BreakIterator
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+
+/** The project of a session: the directory its agent works in, as the core tells them apart. */
+data class Project(
+    /** The same for the same directory on any Mac. */
+    val key: String,
+    val name: String,
+) {
+    companion object {
+        /** The one of each of [sessions]. */
+        fun of(sessions: List<SessionModel>): List<Project> {
+            if (sessions.isEmpty()) return emptyList()
+            val cwds = JsonArray(sessions.map { JsonPrimitive(it.summary.cwd) })
+            return (SessionCore.ask("projects", cwds) as JsonArray).map { (it as JsonObject).let { o -> Project(o.str("key")!!, o.str("name")!!) } }
+        }
+    }
+}
 
 /** The sections of the session list. */
 enum class Section {

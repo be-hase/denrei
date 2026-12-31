@@ -133,6 +133,28 @@ class AppModelTest {
     }
 
     @Test
+    fun `sessions of a project are together, and the latest is first`() {
+        fun HostConnection.has(id: String, cwd: String, at: Long, turn: String = "idle") {
+            val summary = """{"id":"$id","agent":"claude","cwd":"$cwd","surface":"launched","rc":true,"status":"active","turn":"$turn"}"""
+            says("""{"t":"event","s":"$id","seq":1,"at":$at,"kind":"session.updated",${summary.drop(1)}""")
+        }
+        for (mac in listOf(desk, studio)) {
+            mac.has()
+        }
+        desk.has("a", "/Users/me/src/shop", 1000)
+        desk.has("b", "/Users/me/src/notes", 3000)
+        studio.has("c", "/Users/other/src/shop/.claude/worktrees/calm-river", 4000)
+        // Both run: the later one doesn't pass the other.
+        desk.has("d", "/Users/me/src/api", 5000, "running")
+        desk.has("e", "/Users/me/work/api", 6000, "running")
+        desk.has("f", "/Users/me/src/notes", 9000, "awaiting_approval")
+        val said = model.projects().map { (project, sessions) -> project.name + ": " + sessions.joinToString(" ") { it.id } }
+        assertEquals(listOf("src/api: d", "work/api: e", "notes: f b", "shop: c a"), said)
+        model.onlyHost = "h2"
+        assertEquals(listOf("shop"), model.projects().map { it.first.name })
+    }
+
+    @Test
     fun `New Session begins with the Mac used last, or the one picked`() {
         assertNull(model.hostForNewSession)
         desk.has("claude:a" to 1000)

@@ -536,6 +536,37 @@ extension AtMac {
     }
 }
 
+/// The project of a session: the directory its agent works in, as the core tells them apart.
+struct SessionProject: Decodable {
+    /// The same for the same directory on any Mac.
+    let key: String
+    let name: String
+
+    /// The one of each of `sessions`.
+    @MainActor static func of(_ sessions: [SessionModel]) -> [SessionProject] {
+        let cwds = sessions.map(\.summary.cwd)
+        return SessionCore.ask(CoreCall("projects", with: cwds)) ?? cwds.map { SessionProject(key: $0, name: $0) }
+    }
+
+    /// `sessions` by project: the project with the latest activity first, and in each the latest
+    /// session. One that runs is active now, so that several that do keep their places.
+    @MainActor static func grouped(_ sessions: [SessionModel]) -> [(project: SessionProject, sessions: [SessionModel])] {
+        let all = sessions
+            .map { (session: $0, at: $0.section == .running ? Date.distantFuture : $0.lastActivity) }
+            .sorted { ($0.at, $1.session.id, $1.session.host.id) > ($1.at, $0.session.id, $0.session.host.id) }
+            .map(\.session)
+        var found: [(project: SessionProject, sessions: [SessionModel])] = []
+        for (session, project) in zip(all, of(all)) {
+            if let i = found.firstIndex(where: { $0.project.key == project.key }) {
+                found[i].sessions.append(session)
+            } else {
+                found.append((project, [session]))
+            }
+        }
+        return found
+    }
+}
+
 enum SessionSection: String, CaseIterable, Identifiable, Decodable {
     case needsYou = "needs_you", running, idle, ended
     var id: String { rawValue }

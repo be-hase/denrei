@@ -41,6 +41,12 @@ final class Settings {
         set { defaults.set(newValue?.inOrder.map(\.rawValue), forKey: "notifyOn") }
     }
 
+    /// The list of sessions is by project, not by state.
+    var sessionsByProject: Bool {
+        get { defaults.bool(forKey: "sessionsByProject") }
+        set { defaults.set(newValue, forKey: "sessionsByProject") }
+    }
+
     // MARK: Images
 
     /// The long edge images are downscaled to before they are sent.

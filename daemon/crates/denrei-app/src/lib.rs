@@ -24,6 +24,7 @@ mod layout;
 mod markdown;
 mod may;
 mod past;
+mod projects;
 mod refusal;
 mod resume;
 mod rows;
@@ -327,6 +328,8 @@ enum Question {
     Refusal(refusal::Refusal),
     /// The directories agents were used in last on a Mac, of those it lists for each.
     Recent(Vec<form::UsedIn>),
+    /// The project of each working directory of a list of sessions.
+    Projects(Vec<String>),
     /// `app` or `mac`: which side is too old for the other, by the error of a connection.
     Outdated(Object),
     /// What to do about a launch that failed for `reason`, if this knows.
@@ -346,6 +349,7 @@ pub fn ask(question: &[u8]) -> Result<Vec<u8>, Error> {
         Question::EndsSay(chosen) => serde_json::to_vec(&ends::says(&chosen)),
         Question::Refusal(refusal) => serde_json::to_vec(&refusal.text()),
         Question::Recent(lists) => serde_json::to_vec(&form::recent(&lists)),
+        Question::Projects(cwds) => serde_json::to_vec(&projects::projects(&cwds)),
         Question::Outdated(error) => serde_json::to_vec(&refusal::outdated(&error)),
         Question::Advice { agent, reason } => serde_json::to_vec(&refusal::advice(&agent, &reason)),
     }

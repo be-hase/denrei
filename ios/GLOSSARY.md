@@ -80,6 +80,7 @@ The apps are in English (the source) and Japanese. These are the words their Jap
 | Hub | ハブ | A Mac that connects devices to the other Macs on its network. Through a hub: <hub>経由 |
 | Personal Hotspot | インターネット共有 | Apple's name for it |
 | Sessions, Macs, Settings (the tabs) | セッション、Mac、設定 | |
+| Group By: Status, Project (the list of sessions) | 区切り: ステータス、プロジェクト | A project is the directory the agents work in |
 | Acknowledgements | 謝辞 | The licenses of the code the apps are built from |
 
 - Sentences end in です or ます. Buttons, titles and states are nouns.

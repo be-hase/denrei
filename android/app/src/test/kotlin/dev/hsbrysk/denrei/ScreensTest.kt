@@ -78,6 +78,25 @@ private const val THREE_MACS =
     """$ONE_MAC,{"id":"h2","name":"Studio","notify":false},{"id":"h3","name":"Mini","notify":true}"""
 private const val GAVE_UP = """{"state":"failed","error":{"code":"no_answer"},"gave_up":true}"""
 
+private class Work(val id: String, val dir: String, val turn: String, val minutes: Int, val title: String, val line: String, val mac: Int)
+
+private val WORK = listOf(
+    Work("claude:login", "my-app", "awaiting_approval", 1, "Fix the login tests", "I'll run the login tests first.", 0),
+    Work("codex:site", "website", "awaiting_approval", 3, "Shorter page title", "Two titles would fit.", 0),
+    Work("claude:api", "api-server", "running", 1, "Discount endpoint", "Adding the endpoint and its tests.", 0),
+    Work("claude:feeds", "feed-reader", "running", 1, "Import OPML files", "Reading the folders of the file.", 1),
+    Work("codex:lazy", "website", "running", 4, "Load images late", "Going through the list pages.", 0),
+    Work("claude:update", "my-app", "idle", 12, "Use the new endpoint in the app", "The app uses the new endpoint.", 0),
+    Work("claude:total", "api-server", "idle", 15, "Cart total with a discount", "Fractions are rounded down.", 0),
+    Work("claude:dark", "my-app/.claude/worktrees/calm-river", "idle", 40, "Colors in dark mode", "Two places in the settings are fixed.", 0),
+    Work("codex:deps", "api-server", "idle", 65, "Update the dependencies", "All tests pass.", 0),
+    Work("claude:badge", "feed-reader", "idle", 125, "Badge with unread items", "It shows 99+ at most.", 1),
+    Work("claude:form", "website", "idle", 185, "Contact form", "Added the page after sending.", 0),
+    Work("claude:start", "my-app", "idle", 310, "Faster start", "It starts about 40% faster.", 0),
+    Work("codex:sort", "feed-reader", "idle", 1500, "Order of search results", "The newest come first.", 1),
+    Work("claude:readme", "api-server", "idle", 1600, "Tidy up the README", "The steps are three now.", 0),
+)
+
 /**
  * Draws the app's screens into the directory `DENREI_PICTURES`, to be compared with those of
  * another version (`scripts/screens.py`); without it, nothing is drawn. `DENREI_LOOK` is the
@@ -147,6 +166,16 @@ class ScreensTest {
         visit("macs-none", null) { tab("Macs") }
         macs = THREE_MACS
         visit("list-several", null) { others() }
+        visit("list-many", null) { many() }
+        visit("list-many-menu", null) {
+            many()
+            tap("Group By")
+        }
+        visit("list-many-projects", null) {
+            many()
+            tap("Group By")
+            tap("Project")
+        }
         visit("list-several-end", null) {
             others()
             toTheEnd()
@@ -305,6 +334,23 @@ class ScreensTest {
             """{"t":"caught_up"}""",
         ).forEach(third::says)
         third.event("state", GAVE_UP)
+        compose.waitForIdle()
+    }
+
+    /** Many sessions, several in each project. */
+    private fun many() {
+        others()
+        for ((n, mac) in listOf("Desk", "Studio").withIndex()) {
+            val its = WORK.filter { it.mac == n }
+            val sessions = its.joinToString(",") {
+                """{"id":"${it.id}","agent":"${it.id.substringBefore(':')}","cwd":"/Users/me/src/${it.dir}","surface":"launched","rc":true,"status":"active","turn":"${it.turn}","title":"${it.title}","last_seq":1000,"launch":{"id":"l-${it.id}","held":"daemon"}}"""
+            }
+            model.hosts[n].says("""{"t":"welcome","host":{"name":"$mac","version":"0.2.12"},"clock":$NOW,"sessions":[$sessions]}""")
+            for (it in its) {
+                model.hosts[n].says("""{"t":"event","s":"${it.id}","seq":1001,"at":${NOW - it.minutes * 60_000L},"kind":"message.assistant","final":true,"markdown":"${it.line}"}""")
+            }
+            model.hosts[n].says("""{"t":"caught_up"}""")
+        }
         compose.waitForIdle()
     }
 

@@ -1086,6 +1086,24 @@ final class Screens: XCTestCase {
         try check(app, "11-settings")
     }
 
+    /// Many sessions, by state and by project (the `many` demo).
+    @MainActor func test12ManySessions() throws {
+        let app = launch("many")
+        XCTAssert(chip(app, "Studio Mac").waitForExistence(timeout: 20))
+        sleep(1)
+        try check(app, "12-many")
+        let by = app.buttons[japanese ? "区切り" : "Group By"].firstMatch
+        by.tap()
+        sleep(1)
+        try check(app, "12b-many-menu")
+        app.buttons[japanese ? "プロジェクト" : "Project"].firstMatch.tap()
+        sleep(1)
+        try check(app, "12c-many-projects")
+        app.swipeUp()
+        sleep(1)
+        try check(app, "12d-many-projects-end")
+    }
+
     /// The Macs in each state of their connection (the `connections` demo): their cards, the one
     /// list, and each Mac's page.
     @MainActor func test20Connections() throws {

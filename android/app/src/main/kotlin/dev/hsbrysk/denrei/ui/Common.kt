@@ -239,9 +239,9 @@ fun FullSheet(
 // Lists
 
 @Composable
-fun SectionTitle(text: String, modifier: Modifier = Modifier) = Text(
+fun SectionTitle(text: String, modifier: Modifier = Modifier, above: Dp = 20.dp) = Text(
     text,
-    modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 6.dp).semantics { heading() },
+    modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = above, bottom = 6.dp).semantics { heading() },
     color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleSmall,
 )
 
@@ -252,8 +252,8 @@ fun Footnote(text: String, modifier: Modifier = Modifier, color: Color = Materia
 
 /** Rows that belong together, on a fill of their own. */
 @Composable
-fun Group(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) = Surface(
-    modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+fun Group(modifier: Modifier = Modifier, around: Dp = 4.dp, content: @Composable ColumnScope.() -> Unit) = Surface(
+    modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = around),
     RoundedCornerShape(16.dp), MaterialTheme.colorScheme.surfaceContainer,
 ) { Column(content = content) }
 

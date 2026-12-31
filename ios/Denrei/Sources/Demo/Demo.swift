@@ -12,6 +12,8 @@ enum Demo: String {
     case sessions
     /// The same without the docs session: every section of the list fits on an iPhone's screen.
     case sections
+    /// Many sessions, several in each project.
+    case many
     /// The six words of a pairing.
     case pairing
     /// An instruction with an image in the composer.
@@ -87,7 +89,9 @@ enum Demo: String {
     @MainActor
     static func fill(_ model: AppModel) {
         guard let demo = current else { return }
+        Settings.shared.sessionsByProject = false
         switch demo {
+        case .many: return many(model)
         case .empty: return
         case .connections: return connections(model)
         default: break
@@ -244,7 +248,7 @@ enum Demo: String {
                 return try? JSONDecoder().decode(
                     CommandResult.self, from: json(["t": "result", "ok": true, "data": ["launch": "k5c2q7copy"]]))
             }
-        case .sections, .pairing, .voice, .connections, .empty:
+        case .sections, .many, .pairing, .voice, .connections, .empty:
             break
         }
     }
@@ -382,6 +386,37 @@ enum Demo: String {
     }
 
     /// The one reply of a session, `ago` ms before.
+    @MainActor private static func many(_ model: AppModel) {
+        let macs = [host("Studio Mac"), host("Mac mini"), host("Office Mac")]
+        for (n, mac) in macs.enumerated() {
+            let its = work.filter { $0.mac == n }
+            mac.demo([welcome(mac.hostName, its.map {
+                summary($0.id, String($0.id.prefix { $0 != ":" }), $0.dir, turn: $0.turn, title: $0.title)
+            })] + its.map { said($0.id, $0.line, $0.minutes * 60_000) }, path: n == 0 ? .local : .internet("host/srflx"))
+            mac.demoAnswer = answer
+        }
+        macs[2].demo(failed: ConnectionFailed("no_answer"))
+        model.demo(macs)
+    }
+
+    /// The sessions of `many`, with the Mac of each.
+    private static let work: [(id: String, dir: String, turn: String, minutes: Int64, title: String, line: String, mac: Int)] = [
+        ("claude:login", "my-app", "awaiting_approval", 1, say("Fix the login tests", "ログイン画面のテストを直す"), say("I'll run the login tests first.", "まずログインのテストを実行します。"), 0),
+        ("codex:site", "website", "awaiting_approval", 3, say("Shorter page title", "ページタイトルの短縮"), say("Two titles would fit.", "候補は2つあります。"), 0),
+        ("claude:api", "api-server", "running", 1, say("Discount endpoint", "割引のエンドポイント"), say("Adding the endpoint and its tests.", "エンドポイントとテストを追加しています。"), 0),
+        ("claude:feeds", "feed-reader", "running", 1, say("Import OPML files", "OPMLの取り込み"), say("Reading the folders of the file.", "ファイルのフォルダを読み込んでいます。"), 1),
+        ("codex:lazy", "website", "running", 4, say("Load images late", "画像の遅延読み込み"), say("Going through the list pages.", "一覧ページから順に置き換えています。"), 0),
+        ("claude:update", "my-app", "idle", 12, say("Use the new endpoint in the app", "新しいエンドポイントに合わせてアプリを更新"), say("The app uses the new endpoint.", "新しいエンドポイントに切り替えました。"), 0),
+        ("claude:total", "api-server", "idle", 15, say("Cart total with a discount", "割引があるときの合計"), say("Fractions are rounded down.", "端数は切り捨てにしました。"), 0),
+        ("claude:dark", "my-app/.claude/worktrees/calm-river", "idle", 40, say("Colors in dark mode", "ダークモードの色"), say("Two places in the settings are fixed.", "設定画面の2か所を直しました。"), 0),
+        ("codex:deps", "api-server", "idle", 65, say("Update the dependencies", "依存ライブラリの更新"), say("All tests pass.", "テストはすべて通っています。"), 0),
+        ("claude:badge", "feed-reader", "idle", 125, say("Badge with unread items", "未読件数のバッジ"), say("It shows 99+ at most.", "件数は最大99+で表示します。"), 1),
+        ("claude:form", "website", "idle", 185, say("Contact form", "問い合わせフォーム"), say("Added the page after sending.", "送信後の画面を追加しました。"), 0),
+        ("claude:start", "my-app", "idle", 310, say("Faster start", "起動を速くする"), say("It starts about 40% faster.", "起動時間が約4割短くなりました。"), 0),
+        ("codex:sort", "feed-reader", "idle", 1500, say("Order of search results", "検索の並び順"), say("The newest come first.", "新しい順に並ぶようにしました。"), 1),
+        ("claude:readme", "api-server", "idle", 1600, say("Tidy up the README", "READMEの整理"), say("The steps are three now.", "手順を3つにまとめました。"), 0),
+    ]
+
     private static func said(_ session: String, _ text: String, _ ago: Int64) -> Data {
         json(["t": "event", "s": session, "seq": 1, "at": now - ago, "kind": "message.assistant", "final": true, "markdown": text])
     }

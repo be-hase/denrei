@@ -147,6 +147,17 @@ class AppModel(
     fun sessions(section: Section): List<SessionModel> = listed.flatMap { it.sessions(section) }.sortedWith(HostConnection.RECENT_FIRST)
 
     /**
+     * Those that haven't ended, by project: the project with the latest activity first, and in
+     * each the latest session. One that runs is active now, so that several that do keep their
+     * places.
+     */
+    fun projects(): List<Pair<Project, List<SessionModel>>> {
+        val all = Section.entries.filter { it != Section.ENDED }.flatMap(::sessions)
+            .sortedWith(compareByDescending<SessionModel> { if (it.section == Section.RUNNING) Long.MAX_VALUE else it.lastActivity }.thenBy { it.id })
+        return Project.of(all).zip(all).groupBy({ it.first.key }).values.map { rows -> rows.first().first to rows.map { it.second } }
+    }
+
+    /**
      * The Mac New Session begins with: one whose last launch still has something to tell, or else the
      * one used last. Null when none takes one.
      */

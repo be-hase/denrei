@@ -2984,6 +2984,17 @@
         }
       }
     },
+    "Group By" : {
+      "comment" : "What the list of sessions is divided by",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "区切り"
+          }
+        }
+      }
+    },
     "Handed back to the Mac" : {
       "localizations" : {
         "ja" : {
@@ -4602,7 +4613,7 @@
       }
     },
     "Project" : {
-      "comment" : "Where a slash command comes from",
+      "comment" : "Where a slash command comes from, and what the list of sessions is divided by",
       "extractionState" : "manual",
       "localizations" : {
         "ja" : {
@@ -5443,6 +5454,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "起動中…"
+          }
+        }
+      }
+    },
+    "Status" : {
+      "comment" : "The list of sessions is divided by their state",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ステータス"
           }
         }
       }

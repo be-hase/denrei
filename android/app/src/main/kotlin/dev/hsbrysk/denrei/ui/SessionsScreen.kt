@@ -1,6 +1,7 @@
 package dev.hsbrysk.denrei.ui
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -12,20 +13,24 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Cancel
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.LinkOff
 import androidx.compose.material.icons.filled.MoreVert
@@ -33,6 +38,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FloatingActionButton
@@ -53,11 +59,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import dev.hsbrysk.denrei.model.Agent
 import dev.hsbrysk.denrei.model.HostConnection
@@ -65,6 +77,7 @@ import dev.hsbrysk.denrei.model.Launch
 import dev.hsbrysk.denrei.model.LaunchRefusal
 import dev.hsbrysk.denrei.model.Level
 import dev.hsbrysk.denrei.model.Op
+import dev.hsbrysk.denrei.model.Project
 import dev.hsbrysk.denrei.model.Section
 import dev.hsbrysk.denrei.model.SessionModel
 import dev.hsbrysk.denrei.model.Trouble
@@ -117,6 +130,7 @@ fun SessionsScreen(screens: Screens) {
     val others = Section.entries.filter { it != Section.ENDED }.map { it to model.sessions(it) }.filter { it.second.isNotEmpty() }
     val ended = model.sessions(Section.ENDED)
     val showsEnded = endedShown ?: others.isEmpty()
+    val byProject = model.preferences.sessionsByProject
 
     /** [quiet]: what the Mac answers isn't shown. */
     fun run(host: HostConnection, op: Op, quiet: Boolean = false, kind: LaunchRefusal.Kind? = null, then: () -> Unit = {}) {
@@ -140,9 +154,9 @@ fun SessionsScreen(screens: Screens) {
     for (host in listed) key(host.id) { AsksWhatItTakes(host) }
 
     @Composable
-    fun Row(session: SessionModel) = Group {
+    fun Row(session: SessionModel, project: Project? = null) = Group(around = 1.5.dp) {
         SessionRow(
-            session, named, { screens.session(session.host, session.id) }, { resuming = session },
+            session, named, project, { screens.session(session.host, session.id) }, { resuming = session },
             { asked = Asked.Rename(session) }, { asked = Asked.Disconnect(session) }, { end(session) },
         )
     }
@@ -155,6 +169,7 @@ fun SessionsScreen(screens: Screens) {
             }
         },
         null,
+        actions = { if (model.hosts.isNotEmpty()) GroupBy() },
         below = { if (model.hosts.size > 1) Filter() },
         floating = { if (model.hosts.isNotEmpty()) NewSessionButton(model.hostForNewSession) { screens.newSession(it, null) } },
         bottom = { Tabs(screens) },
@@ -176,9 +191,16 @@ fun SessionsScreen(screens: Screens) {
                     Starting(listed, screens) { host, launch -> asked = Asked.EndLaunch(host, launch) }
                 }
             }
-            for ((section, rows) in others) {
-                item(section.name) { SectionTitle(section.title) }
-                items(rows, SessionModel::key) { Row(it) }
+            if (byProject) {
+                for ((project, rows) in model.projects()) {
+                    item("project ${project.key}") { SectionTitle(project.name, above = 14.dp) }
+                    items(rows, SessionModel::key) { Row(it, project) }
+                }
+            } else {
+                for ((section, rows) in others) {
+                    item(section.name) { SectionTitle(section.title, above = 14.dp) }
+                    items(rows, SessionModel::key) { Row(it) }
+                }
             }
             if (ended.isNotEmpty()) {
                 item("ended") { EndedTitle(ended.size, showsEnded) { endedShown = !showsEnded } }
@@ -233,6 +255,30 @@ private fun AsksWhatItTakes(host: HostConnection) {
     val agents = host.sessions.values.filter { it.may.conversation != null }.map { it.summary.agent }.toSet()
     LaunchedEffect(host.online, agents) {
         if (host.online) agents.sorted().filter(host::asksAgain).forEach { host.loadModels(it) }
+    }
+}
+
+/** What the list is divided by. */
+@Composable
+private fun GroupBy() {
+    val preferences = LocalShell.current.model.preferences
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconButton({ open = true }) { Icon(Icons.Default.FilterList, tr("Group By")) }
+        DropdownMenu(open, { open = false }) {
+            for ((text, byProject) in listOf(tr("Status") to false, tr("Project") to true)) {
+                val picked = preferences.sessionsByProject == byProject
+                DropdownMenuItem(
+                    { Text(text) },
+                    {
+                        open = false
+                        preferences.sessionsByProject = byProject
+                    },
+                    Modifier.semantics { selected = picked },
+                    leadingIcon = { if (picked) Icon(Icons.Default.Check, null) },
+                )
+            }
+        }
     }
 }
 
@@ -389,6 +435,8 @@ private fun SessionRow(
     session: SessionModel,
     /** It says which Mac it is of. */
     named: Boolean,
+    /** Listed under it: its name isn't said again, and a dot says the state. */
+    project: Project?,
     open: () -> Unit,
     resume: () -> Unit,
     rename: () -> Unit,
@@ -406,24 +454,45 @@ private fun SessionRow(
         }
     Row(
         Modifier.fillMaxWidth().combinedClickable(onLongClickLabel = tr("More"), onLongClick = { menu = true }, onClick = open)
-            .heightIn(min = 60.dp).padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 4.dp),
+            .heightIn(min = 52.dp).padding(start = 16.dp, top = 7.dp, bottom = 7.dp, end = 4.dp),
         Arrangement.spacedBy(12.dp),
     ) {
         // Grey while its Mac isn't connected: this is how it was last seen.
         val grey = MaterialTheme.colorScheme.onSurfaceVariant
-        AgentIcon(session.summary.agent, Modifier.size(22.dp), if (host.away) grey else MaterialTheme.colorScheme.primary)
-        Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
+        Box {
+            AgentIcon(session.summary.agent, Modifier.size(20.dp), if (host.away) grey else MaterialTheme.colorScheme.primary)
+            if (project != null && (session.section == Section.NEEDS_YOU || session.section == Section.RUNNING)) {
+                val spoken = session.section.title
+                val color = if (host.away) grey else if (session.section == Section.NEEDS_YOU) signals.attention else MaterialTheme.colorScheme.primary
+                Box(
+                    Modifier.align(Alignment.BottomEnd).offset(6.dp, 5.dp).background(MaterialTheme.colorScheme.surfaceContainer, CircleShape)
+                        .padding(2.dp).size(9.dp).background(color, CircleShape).semantics { contentDescription = spoken },
+                )
+            }
+        }
+        Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    session.title, Modifier.weight(1f), if (host.away) grey else Color.Unspecified, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = Ellipsis,
+                    session.title, Modifier.weight(1f), if (host.away) grey else Color.Unspecified, fontWeight = FontWeight.Medium, maxLines = 1, overflow = Ellipsis,
                     style = MaterialTheme.typography.bodyLarge,
                 )
                 Spacer(Modifier.size(8.dp))
                 if (session.lastActivity > 0) Ago(session.lastActivity)
             }
-            val about = describe(session, named)
-            Quiet(if (host.away) tr("%@ (not connected)", about) else about)
-            session.lastLine?.let { Quiet(it.trim(), maxLines = 1) }
+            // In one line: what it is, then the last line of the reply.
+            val about = describe(session, named, project)
+            val what = if (!host.away) about else if (about.isEmpty()) tr("Not Connected") else tr("%@ (not connected)", about)
+            val line = session.lastLine?.trim().orEmpty()
+            val strong = if (host.away) grey else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f)
+            Text(
+                buildAnnotatedString {
+                    withStyle(SpanStyle(strong)) { append(what) }
+                    if (what.isNotEmpty() && line.isNotEmpty()) append(" · ")
+                    append(line)
+                },
+                color = grey, maxLines = if (LocalDensity.current.fontScale >= 1.5f) 3 else 1, overflow = Ellipsis,
+                style = MaterialTheme.typography.bodySmall,
+            )
         }
         Box {
             IconButton({ menu = true }, Modifier.size(36.dp)) {
@@ -439,8 +508,8 @@ private fun SessionRow(
     }
 }
 
-/** The agent, the directory when the name is another, where it is when that isn't the app's own, and its Mac if [named]. */
-private fun describe(session: SessionModel, named: Boolean): String {
+/** The directory when neither the name nor the [project] says it, where it is when that isn't the app's own, and its Mac if [named]. */
+private fun describe(session: SessionModel, named: Boolean, project: Project?): String {
     val s = session.summary
     val state = when {
         s.turn == Turn.STOPPING -> tr("Stopping…")
@@ -452,6 +521,6 @@ private fun describe(session: SessionModel, named: Boolean): String {
         else -> null
     }
     val worktree = tr("Worktree").takeIf { SessionModel.home(s.cwd).second }
-    return listOfNotNull(Agent.name(s.agent), session.directory.takeIf { it != session.title }, worktree, s.placeText, state, session.host.name.takeIf { named })
+    return listOfNotNull(session.directory.takeIf { project == null && it != session.title }, worktree, s.placeText, state, session.host.name.takeIf { named })
         .joinToString(" · ")
 }

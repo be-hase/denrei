@@ -27,6 +27,9 @@ class Preferences(private val kept: Kept) {
     /** The groups of notifications the user wants of every Mac, separated by commas; `null` until it is settled. */
     var notifyOn by Setting<String?>(null) { it }
 
+    /** The list of sessions is by project, not by state. */
+    var sessionsByProject by Setting(false) { it == "true" }
+
     /** The name sent when pairing. */
     var deviceName by Setting("") { it }
 

@@ -45,6 +45,25 @@ struct SessionListTests {
         }
     }
 
+    @Test func sessionsOfAProjectAreTogetherAndTheLatestFirst() throws {
+        func session(_ id: String, _ cwd: String, _ at: Int, turn: String = "idle") throws -> SessionModel {
+            let s = try SessionModel.told(
+                #"{"id":"\#(id)","agent":"claude","cwd":"\#(cwd)","last_seq":1,"surface":"launched","rc":true,"status":"active","turn":"\#(turn)"}"#)
+            s.apply(#"{"t":"event","s":"\#(id)","seq":2,"at":\#(at),"kind":"message.assistant","final":true,"markdown":"done"}"#, live: true)
+            return s
+        }
+        let sessions = try [
+            session("a", "/Users/me/src/shop", 1000), session("b", "/Users/me/src/notes", 3000),
+            session("c", "/Users/other/src/shop/.claude/worktrees/calm-river", 4000),
+            // Both run: the later one doesn't pass the other.
+            session("d", "/Users/me/src/api", 5000, turn: "running"), session("e", "/Users/me/work/api", 6000, turn: "running"),
+            session("f", "/Users/me/src/notes", 9000, turn: "awaiting_approval"),
+        ]
+        let said = SessionProject.grouped(sessions).map { $0.project.name + ": " + $0.sessions.map(\.id).joined(separator: " ") }
+        #expect(said == ["src/api: d", "work/api: e", "notes: f b", "shop: c a"])
+        #expect(SessionProject.grouped([]).isEmpty)
+    }
+
     @Test func oneStartedFromTheAppIsEndedThenResumed() throws {
         for agent in ["claude", "codex"] {
             let held = agent == "claude" ? #""held":"daemon""# : #""attach_hint":"codex resume 6f1e""#

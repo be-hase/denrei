@@ -23,6 +23,7 @@ struct SessionsView: View {
     @State private var disconnecting: SessionModel?
     /// The session whose conversation the Resume sheet starts again.
     @State private var resuming: ResumeForm?
+    @State private var byProject = Settings.shared.sessionsByProject
     /// For what `OutboxSection` offers, which changes with time.
     @State private var now = Date.now
 
@@ -59,6 +60,10 @@ struct SessionsView: View {
             .sorted { ($0.lastActivity, $1.id, $1.host.id) > ($1.lastActivity, $0.id, $0.host.id) }
     }
 
+    private var projects: [(project: SessionProject, sessions: [SessionModel])] {
+        SessionProject.grouped(hosts.flatMap(\.sessions.values).filter { $0.section != .ended })
+    }
+
     var body: some View {
         NavigationStack {
             withDialogs(list)
@@ -69,6 +74,7 @@ struct SessionsView: View {
         rows
             .navigationTitle("Sessions")
             .navigationSubtitle(ConnectionSubtitle.text(hosts))
+            .navigationBarTitleDisplayMode(.inline)
             .task {
                 // The commands waiting: read off the main thread, every few seconds while shown.
                 while !Task.isCancelled {
@@ -93,11 +99,22 @@ struct SessionsView: View {
                 closeForgotten(ids)
             }
             .toolbar {
-                // Offline too when a launch is kept unanswered or its refusal unread.
-                Button("New Session", systemImage: "plus") {
-                    if let host = model.hostForNewSession { model.startSession(on: host) }
+                ToolbarItem(placement: .topBarLeading) {
+                    Menu("Group By", systemImage: "line.3.horizontal.decrease") {
+                        Picker("Group By", selection: $byProject) {
+                            Text("Status").tag(false)
+                            Text("Project").tag(true)
+                        }
+                    }
+                    .onChange(of: byProject) { _, now in Settings.shared.sessionsByProject = now }
                 }
-                .disabled(model.hostForNewSession == nil)
+                ToolbarItem(placement: .topBarTrailing) {
+                    // Offline too when a launch is kept unanswered or its refusal unread.
+                    Button("New Session", systemImage: "plus") {
+                        if let host = model.hostForNewSession { model.startSession(on: host) }
+                    }
+                    .disabled(model.hostForNewSession == nil)
+                }
             }
             .sheet(item: $resuming) { form in
                 ResumeSheet(form: form)
@@ -151,7 +168,16 @@ struct SessionsView: View {
             ForEach(hosts) { host in
                 StartingSection(host: host, named: several, watching: $watching) { endingLaunch = ($0, host) }
             }
-            ForEach(SessionSection.allCases) { section in
+            if byProject {
+                ForEach(projects, id: \.project.key) { project, sessions in
+                    Section {
+                        ForEach(sessions, id: \.self) { row(for: $0, in: project) }
+                    } header: {
+                        Text(verbatim: project.name)
+                    }
+                }
+            }
+            ForEach(byProject ? [.ended] : SessionSection.allCases) { section in
                 let rows = sessions(in: section)
                 if !rows.isEmpty {
                     Section {
@@ -184,6 +210,10 @@ struct SessionsView: View {
                 )
             }
         }
+        .listSectionSpacing(.compact)
+        .contentMargins(.top, 4, for: .scrollContent)
+        // As low as a row with two lines of text is.
+        .environment(\.defaultMinListRowHeight, 40)
     }
 
     /// A Mac was forgotten, here or there: nothing of it stays open. `ids`: those left.
@@ -239,20 +269,16 @@ struct SessionsView: View {
         }
     }
 
-    private func row(for s: SessionModel) -> some View {
+    /// `project`: the one it is listed under, if it is.
+    private func row(for s: SessionModel, in project: SessionProject? = nil) -> some View {
         Button {
             opened = s
         } label: {
-            HStack {
-                SessionRow(session: s, named: several)
-                Image(systemName: "chevron.right")
-                    .font(.footnote.bold())
-                    .foregroundStyle(.tertiary)
-                    .accessibilityHidden(true)
-            }
-            .contentShape(Rectangle())
+            SessionRow(session: s, named: several, project: project)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .listRowInsets(.vertical, 7)
         .swipeActions(allowsFullSwipe: false) { swipe(for: s) }
         .contextMenu { menu(for: s) }
         .modifier(confirmations(of: s))
@@ -537,6 +563,8 @@ private struct SessionRow: View {
     let session: SessionModel
     /// Says which Mac it is on.
     let named: Bool
+    /// Listed under it: its name isn't said again, and a dot says the state.
+    let project: SessionProject?
     @Environment(\.dynamicTypeSize) private var typeSize
     /// As wide as the widest agent's icon, so that the rows line up.
     @ScaledMetric private var iconWidth = 26.0
@@ -550,12 +578,14 @@ private struct SessionRow: View {
         row {
             Image(systemName: s.agent == .codex ? "chevron.left.forwardslash.chevron.right" : "sparkle")
                 .foregroundStyle(session.host.away ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tint))
+                .font(.subheadline)
                 .frame(width: large ? nil : iconWidth)
+                .overlay(alignment: .bottomTrailing) { stateDot }
                 .accessibilityLabel(s.agent.displayName)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 1) {
                 let layout = large ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
                 layout {
-                    Text(session.title).font(.headline).lineLimit(large ? 3 : 1)
+                    Text(session.title).font(.subheadline.weight(.medium)).lineLimit(large ? 3 : 1)
                         .foregroundStyle(session.host.away ? .secondary : .primary)
                         .fixedSize(horizontal: false, vertical: large)
                     if !large { Spacer() }
@@ -564,21 +594,38 @@ private struct SessionRow: View {
                             .font(.caption2).foregroundStyle(.secondary)
                     }
                 }
-                Text(Self.describe(session, named: named)).font(.caption).foregroundStyle(.secondary)
-                if let line = session.lastLine {
-                    Text(line).font(.footnote).foregroundStyle(.secondary).lineLimit(large ? 3 : 1)
-                }
+                about.font(.caption).lineLimit(large ? 4 : 1)
             }
         }
-        .padding(.vertical, 2)
     }
 
-    /// The agent, the directory when the name is another, where it runs when that isn't
-    /// the app's own, and with `named` its Mac: its state is the section's.
-    static func describe(_ session: SessionModel, named: Bool) -> String {
+    /// In one line: what it is, then the last line of the reply.
+    private var about: Text {
+        let what = Self.describe(session, named: named, in: project)
+        var text = AttributedString(what)
+        if !session.host.away { text.foregroundColor = .primary.opacity(0.75) }
+        if let line = session.lastLine { text += AttributedString(what.isEmpty ? line : " · " + line) }
+        return Text(text).foregroundStyle(.secondary)
+    }
+
+    /// Under a project, that it waits for the user or runs.
+    @ViewBuilder private var stateDot: some View {
+        if project != nil, session.section == .needsYou || session.section == .running {
+            Circle()
+                .fill(session.host.away ? Color.secondary : session.section == .needsYou ? .attentionMark : .accentColor)
+                .frame(width: 9, height: 9)
+                .background(Circle().fill(Color(.secondarySystemGroupedBackground)).padding(-2))
+                .offset(x: 3, y: 4)
+                .accessibilityLabel(session.section.title)
+        }
+    }
+
+    /// The directory when neither the name nor the project says it, where it runs when that isn't
+    /// the app's own, and with `named` its Mac.
+    static func describe(_ session: SessionModel, named: Bool, in project: SessionProject?) -> String {
         let s = session.summary
-        var parts = [s.agent.displayName]
-        if session.title != session.directory { parts.append(session.directory) }
+        var parts: [String] = []
+        if project == nil, session.title != session.directory { parts.append(session.directory) }
         if SessionModel.home(of: s.cwd).worktree { parts.append(String(localized: "Worktree")) }
         if let place = s.place { parts.append(place) }
         if s.turn == .stopping {
@@ -597,7 +644,8 @@ private struct SessionRow: View {
         }
         if named { parts.append(session.host.hostName) }
         let text = parts.joined(separator: " · ")
-        return session.host.away ? String(localized: "\(text) (not connected)") : text
+        return !session.host.away ? text
+            : text.isEmpty ? String(localized: "Not Connected") : String(localized: "\(text) (not connected)")
     }
 }
 
