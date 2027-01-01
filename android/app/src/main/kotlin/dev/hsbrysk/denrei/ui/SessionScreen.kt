@@ -617,7 +617,7 @@ private fun StatusLine(host: HostConnection, session: SessionModel, showTasks: (
         outdated != null && !host.online -> Line(host.update(outdated), { icon(Icons.Default.Update) })
         !host.online -> Line(
             ConnectionText.detail(host) ?: ConnectionText.title(host),
-            { Box(Modifier.size(8.dp).background(stateColor(host.shown), CircleShape)) },
+            { StateDot(host) },
         )
         session.section == Section.ENDED -> Line(session.may.endedSays.orEmpty())
         s.restarting -> Line(

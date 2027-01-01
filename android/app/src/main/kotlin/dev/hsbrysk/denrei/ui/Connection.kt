@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -32,9 +33,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import dev.hsbrysk.denrei.model.Activity
@@ -81,15 +81,6 @@ object ConnectionText {
     }
 }
 
-/** Green online, blue while connecting, red after a failed try, grey otherwise. */
-@Composable
-fun stateColor(state: State): Color = when (state) {
-    State.Online -> signals.green
-    State.Connecting -> MaterialTheme.colorScheme.primary
-    is State.Failed -> signals.red
-    State.Offline -> MaterialTheme.colorScheme.onSurfaceVariant
-}
-
 @Composable
 fun pulse(on: Boolean): Float {
     if (!on) return 1f
@@ -98,7 +89,7 @@ fun pulse(on: Boolean): Float {
     return alpha
 }
 
-/** The Mac, green while it is online, with a dot in its state's colour that pulses while connecting. */
+/** The Mac, green while it is online, with the mark of its state. */
 @Composable
 fun HostIcon(host: HostConnection) = Box {
     Icon(
@@ -106,24 +97,26 @@ fun HostIcon(host: HostConnection) = Box {
         if (host.shown == State.Online) signals.green else MaterialTheme.colorScheme.onSurfaceVariant,
     )
     val around = MaterialTheme.colorScheme.surfaceContainer
-    Box(
-        Modifier.align(Alignment.BottomEnd).offset(3.dp, 2.dp).size(13.dp).background(around, CircleShape).border(2.dp, around, CircleShape)
-            .padding(2.dp).alpha(pulse(host.shown == State.Connecting)).background(stateColor(host.shown), CircleShape),
-    )
+    Box(Modifier.align(Alignment.BottomEnd).offset(3.dp, 2.dp).size(14.dp).background(around, CircleShape), Alignment.Center) { StateDot(host) }
 }
 
-/** The Mac's state as a dot: green online, blue while connecting, a grey ring otherwise. */
+/**
+ * The mark of the Mac's state, the same everywhere: a green dot online, a blue ring that turns while
+ * connecting, a grey ring otherwise. [spoken]: what it says where no text beside it does.
+ */
 @Composable
-fun StateDot(host: HostConnection) {
-    val spoken = ConnectionText.title(host)
-    val dot = Modifier.size(8.dp).semantics { contentDescription = spoken }
-    Box(
-        if (host.away) {
-            dot.border(1.5.dp, MaterialTheme.colorScheme.onSurfaceVariant, CircleShape)
-        } else {
-            dot.background(if (host.online) signals.green else MaterialTheme.colorScheme.primary, CircleShape)
-        },
-    )
+fun StateDot(host: HostConnection, spoken: String? = null) {
+    val mark = Modifier.size(10.dp).clearAndSetSemantics { if (spoken != null) contentDescription = spoken }
+    if (host.shown == State.Connecting) {
+        val color = MaterialTheme.colorScheme.primary
+        CircularProgressIndicator(mark, color, 1.75.dp, color.copy(alpha = 0.3f), gapSize = 0.dp)
+    } else {
+        val dot = mark.padding(1.dp)
+        Box(
+            if (host.away) dot.border(1.5.dp, MaterialTheme.colorScheme.onSurfaceVariant, CircleShape)
+            else dot.background(signals.green, CircleShape),
+        )
+    }
 }
 
 /**

@@ -1113,7 +1113,8 @@ private struct StatusLine: View {
                 line(Text(host.update(side)), icon: Image(systemName: "arrow.down.circle"))
             } else if host.state != .online {
                 // The header says it isn't connected: here, why, or how far connecting has got.
-                line(Text(ConnectionText.detail(host) ?? ConnectionText.title(host)), dot: dotColor)
+                line(Text(ConnectionText.detail(host) ?? ConnectionText.title(host)),
+                     icon: StateDot(host: host).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 2 })
             } else if session.section == .ended {
                 line(Text(session.may.endedSays ?? ""))
             } else if summary.launchRestarting {
@@ -1143,22 +1144,10 @@ private struct StatusLine: View {
         }
     }
 
-    private var dotColor: Color {
-        switch host.shown {
-        case .failed: .red
-        case .connecting: .accentColor
-        default: .secondary
-        }
-    }
-
-    private func line(_ text: Text, dot: Color? = nil, icon: (some View)? = Optional<EmptyView>.none, more: Bool = false)
+    private func line(_ text: Text, icon: (some View)? = Optional<EmptyView>.none, more: Bool = false)
         -> some View
     {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            if let dot {
-                Circle().fill(dot).frame(width: 7, height: 7).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
-                    .accessibilityHidden(true)
-            }
             if let icon { icon.accessibilityHidden(true) }
             text.lineLimit(typeSize.isAccessibilitySize ? nil : 2)
             Spacer(minLength: 0)

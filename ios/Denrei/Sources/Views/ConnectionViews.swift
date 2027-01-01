@@ -4,19 +4,7 @@ import SwiftUI
 // How a Mac's connection shows (docs/spec/07-ios-app.md#macs). The app connects to every Mac by
 // itself: the user is only asked once it gave up.
 
-extension HostConnection.State {
-    /// Green online, blue while connecting, red after a failed try, grey otherwise.
-    var tint: Color {
-        switch self {
-        case .online: .green
-        case .connecting: .accentColor
-        case .failed: .red
-        case .offline: .secondary
-        }
-    }
-}
-
-/// The Mac's icon, with a dot in its state's colour that pulses while connecting.
+/// The Mac's icon, with the mark of its state.
 struct HostIcon: View {
     let host: HostConnection
 
@@ -24,10 +12,7 @@ struct HostIcon: View {
         Image(systemName: "laptopcomputer")
             .foregroundStyle(host.shown == .online ? Color.green : Color.secondary)
             .overlay(alignment: .bottomTrailing) {
-                Image(systemName: "circle.fill")
-                    .font(.system(size: 9))
-                    .foregroundStyle(host.shown.tint)
-                    .symbolEffect(.pulse, isActive: host.shown == .connecting)
+                StateDot(host: host)
                     // The row's own background, so the ring reads as a gap, not as an outline
                     // (in dark mode the list's rows aren't black).
                     .background(Circle().fill(Color(.secondarySystemGroupedBackground)).padding(-2))
@@ -97,20 +82,52 @@ struct ConnectionSubtitle {
     }
 }
 
-/// A Mac's state as a dot: green online, blue while connecting, a grey ring otherwise.
+/// The mark of a Mac's state, the same everywhere: a green dot online, a blue ring that turns while
+/// connecting, a grey ring otherwise.
 struct StateDot: View {
     let host: HostConnection
+    /// It stands on the accent colour, where the blue wouldn't show.
+    var onAccent = false
 
     var body: some View {
         Group {
-            if host.away {
-                Circle().strokeBorder(.secondary, lineWidth: 1.5)
+            if host.shown == .connecting {
+                TurningRing(color: onAccent ? .white : .accentColor, line: 1.75)
+            } else if host.away {
+                Circle().strokeBorder(.secondary, lineWidth: 1.5).padding(1)
             } else {
-                Circle().fill(host.shown == .online ? Color.green : Color.accentColor)
+                Circle().fill(Color.green).padding(1)
             }
         }
-        .frame(width: 8, height: 8)
+        .frame(width: 10, height: 10)
         .accessibilityHidden(true)
+    }
+}
+
+/// What is under way: a ring that turns.
+struct TurningRing: View {
+    var color = Color.accentColor
+    var line = 2.0
+    /// Doesn't turn.
+    var still = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let turn = 1.2
+
+    var body: some View {
+        let stands = still || reduceMotion
+        ZStack {
+            Circle().inset(by: line / 2).stroke(color.opacity(0.3), lineWidth: line)
+            // By the clock. An animation that repeats forever takes in what else changes as it starts,
+            // and stays below the next one: after the Mac was away, the ring changed its colour and
+            // speed as it turned.
+            TimelineView(.animation(paused: stands)) { context in
+                let turned = (context.date.timeIntervalSinceReferenceDate / Self.turn).truncatingRemainder(dividingBy: 1)
+                Circle().inset(by: line / 2).trim(from: 0, to: 0.3)
+                    .stroke(color, style: StrokeStyle(lineWidth: line, lineCap: .round))
+                    .rotationEffect(.degrees(stands ? 0 : 360 * turned))
+            }
+        }
     }
 }
 

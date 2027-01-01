@@ -220,7 +220,7 @@ struct SessionsView: View {
     }
 
     /// Why there is no Mac to use, once none is being connected to. Until then the title and the
-    /// dots above the list say that it is under way, and the list stays where it is.
+    /// marks above the list say that it is under way, and the list stays where it is.
     @ViewBuilder private var connections: some View {
         if hosts.contains(where: \.failed), hosts.allSatisfy(\.away) {
             if let only = hosts.first, !several {
@@ -447,7 +447,7 @@ private struct MacFilter: View {
         return Button { model.onlyHost = host?.id } label: {
             HStack(spacing: 6) {
                 if let host {
-                    StateDot(host: host)
+                    StateDot(host: host, onAccent: picked)
                     Text(verbatim: host.hostName)
                 } else {
                     Text("All")
@@ -661,34 +661,9 @@ private struct StateMark: View {
         case .needsYou:
             Image(systemName: "exclamationmark.circle.fill").resizable()
                 .foregroundStyle(away ? Color.secondary : .attentionMark)
-        case .running: RunningRing(still: away)
+        case .running: TurningRing(color: away ? .secondary : .accentColor, still: away)
         case .idle: Circle().strokeBorder(.tertiary, lineWidth: 1.75)
         case .ended: Image(systemName: "stop.circle").resizable().foregroundStyle(.tertiary)
-        }
-    }
-}
-
-private struct RunningRing: View {
-    /// Grey, and doesn't turn.
-    let still: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private static let turn = 1.2
-
-    var body: some View {
-        let color = still ? Color.secondary : .accentColor
-        let stands = still || reduceMotion
-        ZStack {
-            Circle().inset(by: 1).stroke(color.opacity(0.3), lineWidth: 2)
-            // By the clock. An animation that repeats forever takes in what else changes as it starts,
-            // and stays below the next one: after the Mac was away, the ring changed its colour and
-            // speed as it turned.
-            TimelineView(.animation(paused: stands)) { context in
-                let turned = (context.date.timeIntervalSinceReferenceDate / Self.turn).truncatingRemainder(dividingBy: 1)
-                Circle().inset(by: 1).trim(from: 0, to: 0.3)
-                    .stroke(color, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                    .rotationEffect(.degrees(stands ? 0 : 360 * turned))
-            }
         }
     }
 }

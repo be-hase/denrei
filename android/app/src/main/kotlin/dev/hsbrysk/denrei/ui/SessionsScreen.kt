@@ -183,7 +183,7 @@ fun SessionsScreen(screens: Screens) {
                     model.notice?.let { Notice(it) }
                     if (model.hosts.isEmpty()) NoMacs(screens.pair)
                     // Why there is no Mac to use, once none is being connected to. Until then the title
-                    // and the dots above the list say that it is under way, and the list stays where it is.
+                    // and the marks above the list say that it is under way, and the list stays where it is.
                     if (listed.any { it.failed } && listed.all { it.away }) {
                         val one = listed.singleOrNull()
                         if (one == null) Connections(listed)
@@ -307,7 +307,7 @@ private fun Filter() {
         items(model.hosts, { it.id }) { host ->
             FilterChip(
                 host.id == model.onlyHost, { model.onlyHost = host.id }, { Text(host.name, maxLines = 1) },
-                leadingIcon = { StateDot(host) }, colors = colors,
+                leadingIcon = { StateDot(host, ConnectionText.title(host)) }, colors = colors,
             )
         }
     }
