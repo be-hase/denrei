@@ -179,6 +179,8 @@ struct Record {
     /// Claude Code: a part of the message that ends the turn (its `stop_reason` isn't a
     /// tool call).
     ends_turn: bool,
+    /// Claude Code wrote it itself: why the model couldn't be asked.
+    failure: bool,
     /// Codex: a turn starts (`task_started`), or ends (`task_complete`, `turn_aborted`),
     /// and its id.
     turn_starts: bool,
@@ -227,6 +229,7 @@ impl Record {
             prompt: prompt_of(&v),
             ends_turn: v.get("type").and_then(Value::as_str) == Some("assistant")
                 && stop.is_some_and(|s| s != "tool_use"),
+            failure: v.get("isApiErrorMessage").and_then(Value::as_bool) == Some(true),
             turn_starts: event == Some("task_started"),
             turn_ends: matches!(event, Some("task_complete" | "turn_aborted")),
             turn_id: event
@@ -506,8 +509,12 @@ pub struct Tail {
 pub enum MacItem {
     /// A prompt the user typed there.
     Prompt(String),
-    /// Assistant text; `last`: the turn ends with it.
-    Text { text: String, last: bool },
+    /// Assistant text; `last`: the turn ends with it; `failure`: it says why the turn failed.
+    Text {
+        text: String,
+        last: bool,
+        failure: bool,
+    },
     /// A tool call.
     Call {
         id: String,
@@ -599,8 +606,12 @@ fn mac_items(offset: u64, records: Vec<Record>, whole: bool) -> TailFound {
         }
         let n = r.texts.len();
         for (i, text) in r.texts.into_iter().enumerate() {
-            let last = r.ends_turn && i + 1 == n;
-            items.push(MacItem::Text { text, last });
+            let (last, failure) = (r.ends_turn && i + 1 == n, r.failure);
+            items.push(MacItem::Text {
+                text,
+                last,
+                failure,
+            });
         }
         items.extend(r.tools);
     }
@@ -879,6 +890,8 @@ pub struct CatchUpWant {
 pub struct Exchange {
     pub prompt: String,
     pub texts: Vec<String>,
+    /// The last text says why the turn failed: it is no reply.
+    pub failed: bool,
 }
 
 /// What a [`CatchUpWant`] found.
@@ -897,6 +910,8 @@ pub enum CaughtUp {
     /// texts before the first prompt, the rest of a reply whose prompt was shown.
     Read {
         rest: Vec<String>,
+        /// The last of them says why the turn failed (as in [`Exchange`]).
+        rest_failed: bool,
         exchanges: Vec<Exchange>,
         left_out: usize,
         cut: bool,
@@ -977,6 +992,7 @@ fn catch_up(want: &CatchUpWant) -> Option<CaughtUp> {
             want.continues
         };
     let mut rest: Vec<String> = Vec::new();
+    let mut rest_failed = false;
     let mut tools: Vec<(usize, MacItem)> = Vec::new();
     // Codex: a turn that started and hasn't ended, from where (its start, and the place
     // and exchanges there). It is followed as it runs, not caught up.
@@ -1027,6 +1043,7 @@ fn catch_up(want: &CatchUpWant) -> Option<CaughtUp> {
             exchanges.push(Exchange {
                 prompt: String::new(),
                 texts: Vec::new(),
+                failed: false,
             });
         }
         if want.follow && !r.texts.is_empty() && (in_rest || !skipping) {
@@ -1051,11 +1068,16 @@ fn catch_up(want: &CatchUpWant) -> Option<CaughtUp> {
                 exchanges.push(Exchange {
                     prompt,
                     texts: Vec::new(),
+                    failed: false,
                 });
             }
+        } else if r.texts.is_empty() {
+            // What is written after a text doesn't change what the text is.
         } else if in_rest {
+            rest_failed = r.failure;
             rest.extend(r.texts);
         } else if !skipping && let Some(x) = exchanges.last_mut() {
+            x.failed = r.failure;
             x.texts.extend(r.texts);
         }
         if in_rest || !skipping {
@@ -1123,6 +1145,7 @@ fn catch_up(want: &CatchUpWant) -> Option<CaughtUp> {
     exchanges.drain(..left_out);
     Some(CaughtUp::Read {
         rest,
+        rest_failed,
         exchanges,
         left_out,
         cut: cut && !lost,
@@ -2019,11 +2042,13 @@ mod tests {
                     MacItem::Prompt("look".to_owned()),
                     MacItem::Text {
                         text: "Looking.".to_owned(),
-                        last: false
+                        last: false,
+                        failure: false
                     },
                     MacItem::Text {
                         text: "Found it.".to_owned(),
-                        last: true
+                        last: true,
+                        failure: false
                     },
                 ],
                 end,
@@ -2082,6 +2107,50 @@ mod tests {
             panic!("refused");
         };
         assert!(rest.is_empty());
+    }
+
+    #[test]
+    fn a_catch_up_tells_a_turn_that_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("t.jsonl");
+        let path = p.to_str().unwrap();
+        let failure = json_line(serde_json::json!({
+            "type": "assistant", "sessionId": ID, "isApiErrorMessage": true,
+            "message": {"content": [{"type": "text", "text": "API Error: overloaded"}],
+                "stop_reason": "stop_sequence"}
+        }));
+        let after = json_line(serde_json::json!({
+            "type": "system", "sessionId": ID, "subtype": "info"
+        }));
+        write(&p, &[user("look")]);
+        let at = len(path);
+        write(
+            &p,
+            &[
+                said("Looking.", "tool_use"),
+                failure.clone(),
+                after,
+                user("again"),
+                failure,
+                user("and again"),
+                said("Done.", "end_turn"),
+            ],
+        );
+        let mut w = want(path, Some((at, Some(mark_at(path, at)))));
+        w.continues = true;
+        let CaughtUp::Read {
+            rest,
+            rest_failed,
+            exchanges,
+            ..
+        } = w.read()
+        else {
+            panic!("refused");
+        };
+        assert_eq!(rest, ["Looking.", "API Error: overloaded"]);
+        assert!(rest_failed);
+        let failed: Vec<bool> = exchanges.iter().map(|x| x.failed).collect();
+        assert_eq!(failed, [true, false]);
     }
 
     #[test]

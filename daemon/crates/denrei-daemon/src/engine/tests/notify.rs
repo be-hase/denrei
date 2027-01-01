@@ -186,11 +186,23 @@ fn a_turns_end_says_whether_it_is_done_asks_or_failed() {
     assert_eq!(t.reasons(), [Reason::Done]);
 
     deliver(&mut t.e, &mut w, "go on");
+    let mut events = t.e.subscribe();
     let r = hook(
         &mut t.e,
         "Stop",
         json!({"last_assistant_message": "limit", "denrei_end": "failed"}),
     );
+    // Told, but not as the turn's reply.
+    let said: Vec<_> = drain(&mut events)
+        .into_iter()
+        .filter_map(|b| match b {
+            EventBody::MessageAssistant {
+                is_final, markdown, ..
+            } => Some((is_final, markdown)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(said, [(false, "limit".to_owned())]);
     let HookReply::StopWait(mut w) = r else {
         panic!("expected a wait")
     };

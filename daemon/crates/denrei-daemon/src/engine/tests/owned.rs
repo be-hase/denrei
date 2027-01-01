@@ -2235,6 +2235,9 @@ fn a_conversation_open_at_the_mac_is_followed_there_and_only_there() {
         json!({"type": "assistant", "sessionId": UUID,
             "message": {"content": [{"type": "text", "text": text}], "stop_reason": stop}})
     };
+    // What a turn that failed ended with is no reply.
+    let mut failed = said("API Error: overloaded", "stop_sequence");
+    failed["isApiErrorMessage"] = json!(true);
     {
         use std::io::Write;
         let mut f = std::fs::OpenOptions::new()
@@ -2247,6 +2250,8 @@ fn a_conversation_open_at_the_mac_is_followed_there_and_only_there() {
             json!({"type": "user", "sessionId": UUID, "message": {"content": "at the Mac"}}),
             said("Looking.", "tool_use"),
             said("Here.", "end_turn"),
+            json!({"type": "user", "sessionId": UUID, "message": {"content": "and there"}}),
+            failed,
         ] {
             writeln!(f, "{v}").unwrap();
         }
@@ -2269,7 +2274,16 @@ fn a_conversation_open_at_the_mac_is_followed_there_and_only_there() {
             _ => None,
         })
         .collect();
-    assert_eq!(shown, ["Pc: at the Mac", "text: Looking.", "final: Here."]);
+    assert_eq!(
+        shown,
+        [
+            "Pc: at the Mac",
+            "text: Looking.",
+            "final: Here.",
+            "Pc: and there",
+            "text: API Error: overloaded"
+        ]
+    );
     let s = &e.sessions[LSID];
     assert!(s.rec.transcript_echoes.is_empty());
     assert_eq!(
@@ -2454,7 +2468,7 @@ fn a_turn_at_the_mac_is_a_turn_of_the_pc_and_its_reply_is_caught_up_once_closed(
     // Its reply is written, and the terminal closes before the next read: the catch-up as
     // the daemon opens the conversation again shows the rest of it, not the prompt again.
     append(&[json!({"type": "assistant", "sessionId": UUID,
-        "message": {"content": [{"type": "text", "text": "Answer."}], "stop_reason": "end_turn"}})]);
+            "message": {"content": [{"type": "text", "text": "Answer."}], "stop_reason": "end_turn"}})]);
     e.owned_mac(LSID, None);
     let spawn = opened(&mut e);
     let want = e
@@ -2479,6 +2493,18 @@ fn a_turn_at_the_mac_is_a_turn_of_the_pc_and_its_reply_is_caught_up_once_closed(
     assert_eq!(shown, ["final: Answer."]);
     assert_eq!(e.sessions[LSID].rec.transcript_reply_at, None);
     assert_eq!(e.session(LSID).unwrap().queue, 1);
+
+    // What a turn that failed ended with is no reply.
+    let failed = (None, vec!["Looking.".into(), "API Error".into()], true);
+    e.mirror_exchanges(LSID, [failed].into_iter(), 0, Vec::new());
+    e.commit();
+    let last = drain(&mut events).into_iter().rev().find_map(|b| match b {
+        EventBody::MessageAssistant {
+            is_final, markdown, ..
+        } => Some((is_final, markdown)),
+        _ => None,
+    });
+    assert_eq!(last, Some((false, "API Error".to_owned())));
 }
 
 /// `denrei end`: as End from the device, a turn under way included, and what it ended can be

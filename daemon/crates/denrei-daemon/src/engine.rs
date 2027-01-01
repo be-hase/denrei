@@ -265,6 +265,8 @@ pub struct Session {
     waiter: Option<Waiter>,
     approvals: Vec<Approval>,
     last_final: Option<String>,
+    /// The latest text of the turn that was read from the transcript and shown.
+    last_read: Option<String>,
     sent_summary: Option<SessionSummary>,
     /// Codex: allows from devices awaiting their final check (`owned_finish_allow`).
     allowing: Vec<Allowing>,
@@ -346,6 +348,7 @@ impl Session {
             waiter: None,
             approvals: Vec::new(),
             last_final: None,
+            last_read: None,
             recent_files: Default::default(),
             own_turn: false,
             asked: false,
@@ -1332,6 +1335,7 @@ impl Engine {
             // A new turn: its transcript is read between hooks again.
             s.tail_gone = false;
             s.tail_hold = None;
+            s.last_read = None;
         }
         s.rec.turn = state;
         s.rec.aside &= new_turn.is_none() && state != TurnState::Idle;
@@ -1705,6 +1709,9 @@ impl Engine {
             if last_final.as_deref().map(str::trim) == Some(t.trim()) {
                 continue;
             }
+            if let Some(s) = self.sessions.get_mut(sid) {
+                s.last_read = Some(t.clone());
+            }
             self.emit(
                 sid,
                 EventBody::MessageAssistant {
@@ -1880,7 +1887,11 @@ impl Engine {
                 transcript::MacItem::Result { id, ok, given, .. } => {
                     self.mac_called(sid, &id, ok, given);
                 }
-                transcript::MacItem::Text { text, last } => {
+                transcript::MacItem::Text {
+                    text,
+                    last,
+                    failure,
+                } => {
                     if self.sessions.get(sid).is_none_or(|s| s.mac_echo) {
                         continue;
                     }
@@ -1888,7 +1899,7 @@ impl Engine {
                     self.emit(
                         sid,
                         EventBody::MessageAssistant {
-                            is_final: last,
+                            is_final: last && !failure,
                             markdown,
                             files: vec![],
                         },
@@ -2955,16 +2966,23 @@ impl Engine {
         let final_text = s_str(input, "last_assistant_message").map(str::to_owned);
         self.pull_transcript(sid, final_text.as_deref());
         let s = self.sessions.get_mut(sid).expect("rc on");
+        let read = s.last_read.take();
         if let Some(text) = final_text.filter(|t| !t.trim().is_empty()) {
+            // Why the turn failed is no reply to it. A device shows a reply in the place of the
+            // same text before it, but not this: it is told once.
+            let failed = TurnEnd::of(input) == TurnEnd::Failed;
+            let told = failed && read.as_deref().map(str::trim) == Some(text.trim());
             s.last_final = Some(text.clone());
-            self.emit(
-                sid,
-                EventBody::MessageAssistant {
-                    is_final: true,
-                    markdown: self.clip(&text, MAX_EVENT_TEXT),
-                    files: vec![],
-                },
-            );
+            if !told {
+                self.emit(
+                    sid,
+                    EventBody::MessageAssistant {
+                        is_final: !failed,
+                        markdown: self.clip(&text, MAX_EVENT_TEXT),
+                        files: vec![],
+                    },
+                );
+            }
         }
         let asked_aside = self.close_turns_approvals(sid);
         let background = self.running_background(input);

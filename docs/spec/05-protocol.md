@@ -328,7 +328,7 @@ Every event has `t: "event"`, `s` (the session id, or `""` for host-wide events)
 | `session.connected` | `by` (pc or device), `last_prompt?`, `last_reply?` |
 | `session.disconnected` | `by` (pc or device), `reason`, `detail?` ([Text codes](#text-codes)) |
 | `message.user` | `origin` (pc or device), `device?`, `command_id?` (a device's instruction: the `command_id` of its `prompt.send` or `launch.start`, which its `prompt.state` events name), `text`, `attachments?` (images sent with a device's instruction: a list of [attachment objects](#attachment-object)), `command?` (the slash command a device's instruction named, `name` and `args?`: `text` is what the agent got, [Slash commands](#slash-commands)) |
-| `message.assistant` | `final` (bool), `markdown`, `files?` (the pages and images on the Mac that the text names, [Files a reply names](#files-a-reply-names)) |
+| `message.assistant` | `final` (bool: it is the turn's reply; what a turn that failed ended with, such as an API error, isn't), `markdown`, `files?` (the pages and images on the Mac that the text names, [Files a reply names](#files-a-reply-names)) |
 | `tool.started` | `tool_use_id?`, `name`, `summary`, `input` (masked; large values replaced), `diff?` (unified, per file), `diff_detail?` (as in [approval.requested](#approvalrequested)), `subagent?` (true for a subagent's tool; absent when false) |
 | `tool.finished` | `tool_use_id?`, `ok`, `excerpt?`, `image?` (an image the tool read or returned, as an [attachment object](#attachment-object)), `lost?` (`true`, with `ok` false: how it went isn't known, for a call at the Mac whose result was never read) |
 | `approval.requested` | See [approval.requested](#approvalrequested) |

@@ -169,6 +169,50 @@ fn the_final_reply_is_shown_once() {
 }
 
 #[test]
+fn why_a_turn_failed_is_shown_once_and_is_no_reply() {
+    let why = json!({"last_assistant_message": "API Error: overloaded", "denrei_end": "failed"});
+    for late in [false, true] {
+        let mut lab = Lab::new();
+        let mut e = engine();
+        let mut events = e.subscribe();
+        let _w = lab.running(&mut e);
+        drain(&mut events);
+        let now = Instant::now();
+        lab.line(said("API Error: overloaded"));
+        follow(&mut e, now);
+        if late {
+            // Shown already, as what the agent said on the way.
+            follow(&mut e, now + TAIL_GRACE);
+        }
+        let _stop = hook(&mut e, "Stop", why.clone());
+        assert_eq!(
+            texts(&drain(&mut events)),
+            vec![(false, "API Error: overloaded".to_owned())],
+            "late: {late}"
+        );
+        assert_eq!(turn(&e), TurnState::Idle);
+    }
+
+    // The same words of a turn before it don't count as told.
+    let mut lab = Lab::new();
+    let mut e = engine();
+    let mut events = e.subscribe();
+    let _w = lab.running(&mut e);
+    let now = Instant::now();
+    lab.line(said("API Error: overloaded"));
+    follow(&mut e, now);
+    follow(&mut e, now + TAIL_GRACE);
+    e.set_turn(SID, TurnState::Running, Some(Origin::Pc));
+    e.commit();
+    drain(&mut events);
+    let _stop = hook(&mut e, "Stop", why);
+    assert_eq!(
+        texts(&drain(&mut events)),
+        vec![(false, "API Error: overloaded".to_owned())]
+    );
+}
+
+#[test]
 fn held_text_cut_from_the_file_isnt_shown() {
     let mut lab = Lab::new();
     let mut e = engine();

@@ -664,46 +664,57 @@ impl Engine {
                 l.catch_up_start = false;
             }
         }
-        let (rest, exchanges, left_out, cut, end, mark, ended, open, tools) = match read {
-            Some(transcript::CaughtUp::Read {
-                rest,
-                exchanges,
-                left_out,
-                cut,
-                lost,
-                ended,
-                end,
-                mark,
-                open,
-                tools,
-            }) => {
-                // An offset past the file reads it from its end, as meant.
-                let from_the_end = want
-                    .from
-                    .as_ref()
-                    .is_some_and(|(o, _)| *o == transcript::FROM_THE_END);
-                if lost && !from_the_end {
+        let (rest, rest_failed, exchanges, left_out, cut, end, mark, ended, open, tools) =
+            match read {
+                Some(transcript::CaughtUp::Read {
+                    rest,
+                    rest_failed,
+                    exchanges,
+                    left_out,
+                    cut,
+                    lost,
+                    ended,
+                    end,
+                    mark,
+                    open,
+                    tools,
+                }) => {
+                    // An offset past the file reads it from its end, as meant.
+                    let from_the_end = want
+                        .from
+                        .as_ref()
+                        .is_some_and(|(o, _)| *o == transcript::FROM_THE_END);
+                    if lost && !from_the_end {
+                        tracing::warn!(
+                            sid,
+                            "the transcript isn't as it was where mirroring stopped; going on from its end"
+                        );
+                    }
+                    (
+                        rest,
+                        rest_failed,
+                        exchanges,
+                        left_out,
+                        cut,
+                        end,
+                        mark,
+                        ended,
+                        open,
+                        tools,
+                    )
+                }
+                Some(transcript::CaughtUp::Refused) => {
+                    tracing::warn!(sid, path = %want.path, "not catching up: the transcript isn't known to be the conversation's");
+                    return Vec::new();
+                }
+                None => {
                     tracing::warn!(
                         sid,
-                        "the transcript isn't as it was where mirroring stopped; going on from its end"
+                        "reading what the transcript has that wasn't mirrored timed out"
                     );
+                    return Vec::new();
                 }
-                (
-                    rest, exchanges, left_out, cut, end, mark, ended, open, tools,
-                )
-            }
-            Some(transcript::CaughtUp::Refused) => {
-                tracing::warn!(sid, path = %want.path, "not catching up: the transcript isn't known to be the conversation's");
-                return Vec::new();
-            }
-            None => {
-                tracing::warn!(
-                    sid,
-                    "reading what the transcript has that wasn't mirrored timed out"
-                );
-                return Vec::new();
-            }
-        };
+            };
         // One of these may have come from another model.
         if !(exchanges.is_empty() && rest.is_empty())
             && let Some(l) = self.owned_launch_mut(sid)
@@ -766,10 +777,11 @@ impl Engine {
         }
         // The rest of a reply whose prompt was mirrored while the conversation was open at
         // the Mac, then the exchanges after it.
-        let rest = (!rest.is_empty()).then_some((None, rest));
-        let shown = exchanges
-            .into_iter()
-            .map(|x| (Some(x.prompt).filter(|p| !p.is_empty()), x.texts));
+        let rest = (!rest.is_empty()).then_some((None, rest, rest_failed));
+        let shown = exchanges.into_iter().map(|x| {
+            let prompt = Some(x.prompt).filter(|p| !p.is_empty());
+            (prompt, x.texts, x.failed)
+        });
         self.mirror_exchanges(sid, rest.into_iter().chain(shown), open, tools);
         if let Some(s) = self.sessions.get_mut(sid) {
             s.rec.transcript_path = Some(want.path);
@@ -789,13 +801,13 @@ impl Engine {
     }
 
     /// Shows exchanges had elsewhere in session `sid`: each prompt as the PC's, then its text, the
-    /// last as the reply. `open`: how many of the last ones are of a turn that goes on, whose
+    /// last as the reply, unless the turn failed (the third of each). `open`: how many of the last ones are of a turn that goes on, whose
     /// texts aren't its reply. `tools`: what the last one called, each with how many of its texts
     /// come before it.
     pub(super) fn mirror_exchanges(
         &mut self,
         sid: &str,
-        exchanges: impl Iterator<Item = (Option<String>, Vec<String>)>,
+        exchanges: impl Iterator<Item = (Option<String>, Vec<String>, bool)>,
         open: usize,
         tools: Vec<(usize, transcript::MacItem)>,
     ) {
@@ -803,7 +815,7 @@ impl Engine {
         let latest = exchanges.len();
         let mut tools = tools.into_iter().peekable();
         let over = exchanges.len().saturating_sub(open);
-        for (at, (prompt, texts)) in exchanges.into_iter().enumerate() {
+        for (at, (prompt, texts, failed)) in exchanges.into_iter().enumerate() {
             if let Some(p) = prompt {
                 self.mirror_pc_prompt(sid, &p);
             }
@@ -813,17 +825,17 @@ impl Engine {
                 while let Some((_, item)) = tools.next_if(|(before, _)| last && *before <= i) {
                     self.mirror_mac_items(sid, vec![item], false);
                 }
-                let is_final = at < over && i + 1 == n;
+                let ends = at < over && i + 1 == n;
                 let markdown = self.clip(&t, MAX_EVENT_TEXT);
                 self.emit(
                     sid,
                     EventBody::MessageAssistant {
-                        is_final,
+                        is_final: ends && !failed,
                         markdown,
                         files: vec![],
                     },
                 );
-                if is_final && let Some(s) = self.sessions.get_mut(sid) {
+                if ends && let Some(s) = self.sessions.get_mut(sid) {
                     s.last_final = Some(t);
                 }
             }
