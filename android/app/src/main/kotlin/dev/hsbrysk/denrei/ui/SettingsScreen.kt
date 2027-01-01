@@ -29,7 +29,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import dev.hsbrysk.denrei.AppLock
 import dev.hsbrysk.denrei.BuildConfig
+import dev.hsbrysk.denrei.MainActivity
 import dev.hsbrysk.denrei.core.Dictation
+import dev.hsbrysk.denrei.model.Appearance
 import dev.hsbrysk.denrei.model.ImagePreparation
 import dev.hsbrysk.denrei.model.Log
 import dev.hsbrysk.denrei.model.main
@@ -68,6 +70,18 @@ fun SettingsScreen(screens: Screens) {
     Screen({ Text(tr("Settings")) }, null, bottom = { Tabs(screens) }) { padding ->
         Column(Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
             if (shell.model.notifications.available) NotificationSettings()
+            Spacer(Modifier.size(16.dp))
+            Group {
+                Choice(
+                    tr("Appearance"), preferences.appearance,
+                    listOf(Appearance.SYSTEM to tr("System"), Appearance.LIGHT to tr("Light"), Appearance.DARK to tr("Dark")),
+                ) { new ->
+                    if (new != preferences.appearance) {
+                        preferences.appearance = new
+                        (shell.activity as? MainActivity)?.show(new)
+                    }
+                }
+            }
             SectionTitle(tr("Security"))
             Group {
                 Protection(tr("Lock the app"), preferences.appLock) { preferences.appLock = it }

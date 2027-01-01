@@ -1094,6 +1094,22 @@ final class Screens: XCTestCase {
         openTab(app, "設定", "Settings")
         sleep(1)
         try check(app, "11-settings")
+        // The other look than the simulator's, for the screens, a sheet and its menu too.
+        let dark = look.contains("dark")
+        let other = dark ? (japanese ? "ライト" : "Light") : (japanese ? "ダーク" : "Dark")
+        let picker = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", japanese ? "外観" : "Appearance")).firstMatch
+        picker.tap()
+        sleep(1)
+        try check(app, "11b-settings-appearance")
+        app.buttons[other].firstMatch.tap()
+        sleep(1)
+        try check(app, "11c-settings-appearance-other")
+        openTab(app, "セッション", "Sessions")
+        sleep(1)
+        try check(app, "11d-sessions-appearance-other")
+        app.navigationBars.buttons[japanese ? "新規セッション" : "New Session"].firstMatch.tap()
+        sleep(1)
+        try check(app, "11e-sheet-appearance-other")
     }
 
     /// Many sessions, by state and by project (the `many` demo).

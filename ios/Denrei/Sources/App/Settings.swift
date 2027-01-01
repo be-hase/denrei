@@ -47,6 +47,11 @@ final class Settings {
         set { defaults.set(newValue, forKey: "sessionsByProject") }
     }
 
+    var appearance: Appearance {
+        get { defaults.string(forKey: "appearance").flatMap(Appearance.init) ?? .system }
+        set { defaults.set(newValue.rawValue, forKey: "appearance") }
+    }
+
     // MARK: Images
 
     /// The long edge images are downscaled to before they are sent.

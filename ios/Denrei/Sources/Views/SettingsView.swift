@@ -3,6 +3,7 @@ import DenreiKit
 
 struct SettingsView: View {
     @Environment(AppModel.self) private var model
+    @State private var appearance = Settings.shared.appearance
     @State private var appLock = Settings.shared.appLock
     @State private var lockAfter = Settings.shared.appLockAfterMinutes
     @State private var faceIDForApprovals = Settings.shared.faceIDForApprovals
@@ -19,6 +20,13 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 if model.notifications.available { NotificationsSection() }
+                Section {
+                    Picker("Appearance", selection: $appearance) {
+                        Text("System").tag(Appearance.system)
+                        Text("Light").tag(Appearance.light)
+                        Text("Dark").tag(Appearance.dark)
+                    }
+                }
                 Section("Security") {
                     Toggle("Lock the app", isOn: guarded($appLock, \.appLock, weakens: { $0 && !$1 }, needsPasscode: { $0 }))
                     if appLock {
@@ -87,6 +95,10 @@ struct SettingsView: View {
             .navigationTitle("Settings")
             // With the lock on, notifications leave the titles out.
             .onChange(of: appLock) { _, _ in model.notifications.changed() }
+            .onChange(of: appearance) { _, v in
+                Settings.shared.appearance = v
+                v.show()
+            }
             .onChange(of: imageLongEdge) { _, v in Settings.shared.imageLongEdge = v }
             .onChange(of: imageFormat) { _, v in Settings.shared.imageFormat = v }
             .onChange(of: voiceLanguage) { _, v in Settings.shared.voiceLanguage = v }

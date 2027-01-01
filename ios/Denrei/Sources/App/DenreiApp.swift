@@ -37,6 +37,7 @@ struct DenreiApp: App {
                 // Until that window is there, as the app starts.
                 if lock.locked { CoverView() }
             }
+            .background(WindowAppearance())
             // The system's question about notifications, once the user sees the app.
             .task(id: asksAboutNotifications) {
                 if asksAboutNotifications { await delegate.model.notifications.askIfNew() }

@@ -124,6 +124,7 @@ final class SwitcherCover {
 
     private func window(_ scene: UIWindowScene, _ view: some View) -> UIWindow {
         let window = UIWindow(windowScene: scene)
+        window.overrideUserInterfaceStyle = Settings.shared.appearance.style
         // Over alerts and the keyboard too.
         window.windowLevel = .alert + 1
         window.rootViewController = UIHostingController(rootView: view)

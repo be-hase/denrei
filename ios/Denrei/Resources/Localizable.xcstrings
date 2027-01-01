@@ -1066,6 +1066,16 @@
         }
       }
     },
+    "Appearance" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "外観"
+          }
+        }
+      }
+    },
     "Apple's push service couldn't be reached, so notifications aren't set up yet. The app tries again the next time you open it." : {
       "localizations" : {
         "ja" : {
@@ -2317,6 +2327,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "CPU"
+          }
+        }
+      }
+    },
+    "Dark" : {
+      "comment" : "An appearance of the app",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ダーク"
           }
         }
       }
@@ -3644,6 +3665,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "起動できるのは、Macに接続しているときだけです。"
+          }
+        }
+      }
+    },
+    "Light" : {
+      "comment" : "An appearance of the app",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ライト"
           }
         }
       }

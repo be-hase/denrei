@@ -1,6 +1,9 @@
 package dev.hsbrysk.denrei
 
+import android.app.UiModeManager
+import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -30,6 +33,7 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import dev.hsbrysk.denrei.model.Appearance
 import dev.hsbrysk.denrei.model.Log
 import dev.hsbrysk.denrei.model.Shared
 import dev.hsbrysk.denrei.ui.AskAboutNotifications
@@ -42,6 +46,32 @@ import kotlinx.coroutines.launch
 /** The app's one activity. (The biometric prompt takes a [FragmentActivity].) */
 class MainActivity : FragmentActivity() {
     private val app get() = application as App
+
+    /** Before Android 12, the appearance chosen is this activity's own ([show]). */
+    override fun attachBaseContext(base: Context) {
+        super.attachBaseContext(base)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) return
+        val night = when ((base.applicationContext as App).preferences.appearance) {
+            Appearance.SYSTEM -> return
+            Appearance.LIGHT -> Configuration.UI_MODE_NIGHT_NO
+            Appearance.DARK -> Configuration.UI_MODE_NIGHT_YES
+        }
+        // Only what it sets is changed.
+        applyOverrideConfiguration(Configuration().apply { uiMode = night })
+    }
+
+    /** Shows the app as [appearance] says: the activity is made anew for it. */
+    fun show(appearance: Appearance) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return recreate()
+        // Android keeps it, for the screen it shows as the app starts too.
+        getSystemService(UiModeManager::class.java).setApplicationNightMode(
+            when (appearance) {
+                Appearance.SYSTEM -> UiModeManager.MODE_NIGHT_AUTO
+                Appearance.LIGHT -> UiModeManager.MODE_NIGHT_NO
+                Appearance.DARK -> UiModeManager.MODE_NIGHT_YES
+            },
+        )
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()

@@ -96,6 +96,7 @@ enum Demo: String {
     static func fill(_ model: AppModel) {
         guard let demo = current else { return }
         Settings.shared.sessionsByProject = false
+        Settings.shared.appearance = .system
         switch demo {
         case .many: return many(model)
         case .failures: return failures(model)

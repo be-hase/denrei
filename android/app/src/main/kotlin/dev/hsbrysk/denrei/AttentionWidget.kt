@@ -6,6 +6,7 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.text.format.DateUtils
 import android.view.View
 import android.widget.RemoteViews
@@ -26,7 +27,7 @@ class AttentionWidget : AppWidgetProvider() {
             if (ids.isNotEmpty()) manager.updateAppWidget(ids, views(context, shown))
         }
 
-        private fun views(context: Context, shown: Attention.Shown) = RemoteViews(context.packageName, R.layout.attention).apply {
+        internal fun views(context: Context, shown: Attention.Shown) = RemoteViews(context.packageName, R.layout.attention).apply {
             fun line(id: Int, text: String?) {
                 setTextViewText(id, text)
                 setViewVisibility(id, if (text.isNullOrEmpty()) View.GONE else View.VISIBLE)
@@ -50,7 +51,14 @@ class AttentionWidget : AppWidgetProvider() {
             }
             // The mark alone has the color.
             setTextViewCompoundDrawablesRelative(R.id.title, if (shown.count > 0) R.drawable.ic_needs_you else 0, 0, 0, 0)
-            setTextColor(R.id.title, context.getColor(if (shown.count > 0) R.color.widget_text else R.color.widget_quiet))
+            val color = if (shown.count > 0) R.color.widget_text else R.color.widget_quiet
+            // By its name, for the Home Screen to look up as it does the background: the app may be dark
+            // where the device is light.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                setColor(R.id.title, "setTextColor", color)
+            } else {
+                setTextColor(R.id.title, context.getColor(color))
+            }
             setOnClickPendingIntent(R.id.widget, open(context, shown))
         }
 

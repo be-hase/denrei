@@ -30,6 +30,8 @@ class Preferences(private val kept: Kept) {
     /** The list of sessions is by project, not by state. */
     var sessionsByProject by Setting(false) { it == "true" }
 
+    var appearance by Setting(Appearance.SYSTEM) { name -> Appearance.entries.find { it.name == name } }
+
     /** The name sent when pairing. */
     var deviceName by Setting("") { it }
 
