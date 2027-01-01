@@ -9,6 +9,7 @@ From the app, start a session in one of your recent project directories on the M
 • Send the next instruction: type it, dictate it and see the words as you say them (recognized on the iPhone), add photos, videos and screenshots, or share from other apps.
 • Ask in a side chat: questions about the conversation that add nothing to it, also while the agent works.
 • See background tasks: the commands and subagents that run beside the turn, and what they wrote. Stop them one by one or all at once.
+• Check on each Mac: how it is connected, why a connection failed, and how much of its CPU, memory and disk is in use.
 • Stop the agent's current turn. The conversation stays.
 • Run commands: type / for the session's own commands and skills, and built-ins such as /compact, /context and /diff.
 • Choose the model, effort and permission mode when you start, and change them later.
