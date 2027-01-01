@@ -607,7 +607,7 @@ device                    gateway (HostRoom of the host)              daemon
 
 ### The host's connection
 
-The daemon keeps one WebSocket open to its host's object, for as long as it runs, at `GET /v1/host?key=<host signing key>`. The Worker checks only that `key` is a P-256 public key (else `400`) and that the request is a WebSocket upgrade (else `426`).
+The daemon keeps one WebSocket open to its host's object, for as long as it runs, at `GET /v1/host?key=<host signing key>`. The Worker checks only that `key` is a P-256 public key (else `400`) and that the request is a WebSocket upgrade (else `426`), and counts the connection against its [client address's limit](#requests) (`429` beyond it).
 
 - **Proof.** The object sends `{"t": "challenge", "nonce": "<32 random bytes>"}`. The daemon answers `{"t": "auth", "sig": Sign(host, "denrei-relay-host/1" || lp(origin) || nonce)}`, with `origin` the gateway's host name, with its port when that isn't the default (`gateway.example`, `127.0.0.1:8787`), and `lp` as in [Canonical forms](#canonical-forms).
   - A proof that doesn't check out, or comes more than 10 s after the connection opened, closes the connection (code 4003). A connection still unproved after 10 s is closed when it next sends or when a request reaches the object.
@@ -695,10 +695,10 @@ Other paths answer `404`, and other methods `405`. `GET` and `HEAD /v1/healthz` 
 
 **The host's side.** The daemon handles each message in a task of its own, at most 16 at once; one beyond that gets an empty reply at once. A message not handled within 8 s of its arrival gets an empty reply, and its work goes on: a command runs to its end, and an attempt keeps its answer for a repeat. A reply still queued 10 s after its message arrived goes unsent, since the gateway no longer waits for it, and the write of one is bounded by the time left, plus 1 s. A reply is at most 8 KiB of text. Under a `peer` grant, the daemon takes only messages from the paired device whose signing key is the grant's `sender`; what it takes and replies is in [05-protocol](05-protocol.md#sealed-one-shot-messages). Under a `pair` grant, it takes only a `pair.offer` for the open ticket, while pairing over the internet is on, from a sender that is that ticket's pairing relay key ([Signaling](#signaling)).
 
-**Client address limit.** Every `POST` to `/v1/relay` or `/v1/notify` counts against its client address before the gateway reads the body or checks any signature.
+**Client address limit.** Every `POST` to `/v1/relay` or `/v1/notify`, and every connection to `/v1/host`, counts against its client address before the gateway reads the body, looks at the key or checks any signature.
 - **Limit.** The rate-limit binding `CLIENT_IP_LIMITER` allows 600 a minute, per address for IPv4 and per /64 for IPv6 (an IPv4 address written as IPv6 counts as the same 128 bits). Beyond it the gateway answers `429` with `Retry-After: 60`. Cloudflare's rate-limit binding counts per location, so the limit is approximate.
 - **Counter names.** The counters are named by `hex(HMAC-SHA-256(LIMIT_KEY, "denrei-limit-ip/1" || lp(address or /64)))`, so they hold no addresses.
-- **Why.** A request costs the gateway two P-256 verifications, so one address can't make it verify signatures at will. The limit leaves wide headroom for a household behind one address; the per-sender limits of the host's object stop a single sender long before it.
+- **Why.** A request costs the gateway two P-256 verifications, and a host's connection can wake its object, so one address can't have it do either at will. The limit leaves wide headroom for a household behind one address; the per-sender limits of the host's object stop a single sender long before it, and a Mac that can't connect tries a few times a minute at most ([The host's connection](#the-hosts-connection)). One refused tries again as after any failure.
 
 **State.** The object stores nothing. The host's socket survives hibernation with its attachment (its claimed key, its challenge, its state); the seen ids, the waiting requests and the counters live in memory, and start again when the object is evicted.
 
@@ -735,7 +735,7 @@ A deployment is configured in `gateway/cloudflare.config.ts` and `gateway/modes.
 | Secret | `FCM_KEY` | The Google service account that sends through FCM: `client_email`, `project_id` and `private_key` of its key file, as JSON |
 | Secret | `NOTIFY_APPS` | The bundle identifiers and package names of the deployment's apps, separated by commas. Not secret in itself: it is given with the secrets so that the repository names no deployment's apps |
 | Rate limit | `NOTIFY_LIMITER` | 60 notifications a minute, counted for each host and for each token |
-| Rate limit | `CLIENT_IP_LIMITER` | 600 requests a minute per client address, `/v1/relay` and `/v1/notify` together |
+| Rate limit | `CLIENT_IP_LIMITER` | 600 requests a minute per client address, `/v1/relay`, `/v1/notify` and `/v1/host` together |
 | Durable Object | `HostRoom` | One per host: its relay connection. Stores nothing |
 
 - **Modes.** `sandbox` serves development builds and `production` release builds. `test` (the tests) and `development` (`cf dev`) get a local Worker. Any other mode is refused, so a typo can't pick a deployment.

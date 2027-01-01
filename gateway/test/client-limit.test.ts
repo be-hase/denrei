@@ -1,11 +1,11 @@
-// The limit on every POST per client IP, which runs before the body is read or any signature
-// is checked.
+// The limit on every POST and host connection per client IP, which runs before the body is read or
+// any signature is checked.
 
 import { env as workerEnv, exports as workerExports } from "cloudflare:workers";
 import { describe, expect, it } from "vitest";
 import { type Deps, defaultDeps, handle } from "../src/handlers";
 import { CLIENT_IP_LIMIT, clientLimits } from "../src/limits";
-import { b64url, memoryClientLimits, post, testDeps, testEnv, vectors } from "./helpers";
+import { b64url, memoryClientLimits, newPair, post, testDeps, testEnv, vectors } from "./helpers";
 
 /** A fresh client address of its own /64. */
 const freshIp = () => {
@@ -55,6 +55,35 @@ describe("client IP limit", () => {
 
     // Another client still gets through.
     expect((await send(deps, badRelay(), freshIp())).status).toBe(403);
+  });
+
+  it("counts a host's connection too, before its key is looked at", async () => {
+    const deps = testDeps({ clientLimits: memoryClientLimits(3) });
+    const ip = freshIp();
+    const connect = async (key: string, from = ip, headers: Record<string, string> = { upgrade: "websocket" }) =>
+      handle(new Request(`https://gateway.example/v1/host?key=${key}`, { headers: { ...headers, "cf-connecting-ip": from } }), await testEnv(), deps);
+    const host = (await newPair()).raw;
+    // What isn't a connection doesn't count.
+    expect((await connect(host, ip, {})).status).toBe(426);
+    const first = await connect(host);
+    expect(first.status).toBe(101);
+    first.webSocket!.accept();
+    first.webSocket!.close();
+    expect((await connect("no-key")).status).toBe(400);
+    // One limit for both.
+    expect((await send(deps, "{}", ip)).status).toBe(400);
+    for (const key of [host, "no-key"]) {
+      const res = await connect(key);
+      expect(res.status).toBe(429);
+      expect(res.headers.get("retry-after")).toBe("60");
+    }
+    expect(deps.logs.at(-1)).toMatchObject({ path: "/v1/host", status: 429, reason: "rate limited" });
+    expect((await send(deps, "{}", ip)).status).toBe(429);
+
+    const other = await connect(host, freshIp());
+    expect(other.status).toBe(101);
+    other.webSocket!.accept();
+    other.webSocket!.close();
   });
 
   it("counts an IPv6 client by its /64, and an IPv4 client by its address", async () => {

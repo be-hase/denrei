@@ -1,4 +1,4 @@
-// Rate limits, with Workers rate-limit bindings: every POST per client IP, and notifications
+// Rate limits, with Workers rate-limit bindings: every POST and host connection per client IP, and notifications
 // per host and per token. The relay's per-sender budgets are the host objects' (src/room.ts).
 
 import { concat, hex, lp, utf8 } from "./bytes";
@@ -11,10 +11,11 @@ export interface Verdict {
 }
 
 /**
- * Every POST per client IP (/64 for IPv6), per minute, counted by a rate-limit binding before
+ * Every POST and host connection per client IP (/64 for IPv6), per minute, counted by a rate-limit binding before
  * the body is read, so no request beyond it costs a signature check (cloudflare.config.ts
  * holds the binding's numbers). It sits above what a few phones behind one address send
- * before the host objects' per-sender budgets stop them.
+ * before the host objects' per-sender budgets stop them, and the few connections a minute that a
+ * host makes while it can't connect.
  */
 export const CLIENT_IP_LIMIT = { limit: 600, period: 60 };
 

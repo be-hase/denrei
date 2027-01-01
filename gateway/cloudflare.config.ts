@@ -35,7 +35,7 @@ export default defineConfig(({ mode }) => {
         /** The apps' bundle identifiers and package names: no secret, but each deployment's own. */
         NOTIFY_APPS: bindings.secret(),
         /**
-         * 600 POSTs per minute per client IP (/64 for IPv6), before the body is read or any
+         * 600 POSTs and host connections per minute per client IP (/64 for IPv6), before the body is read or any
          * signature is checked. Counted per Cloudflare location.
          */
         CLIENT_IP_LIMITER: bindings.rateLimit({

@@ -15,7 +15,7 @@ export const MAX_BODY = 12 * 1024;
 export interface Deps {
   /** Unix time in seconds. */
   now(): number;
-  /** Every POST per client IP, before its body is read. */
+  /** Every POST and host connection per client IP, before anything of it is checked. */
   clientLimits: ClientLimits;
   log(entry: Record<string, unknown>): void;
   /** Asks APNs and Google. */
@@ -79,7 +79,7 @@ type Facts = Record<string, unknown>;
 export async function handle(req: Request, env: Env, deps: Deps): Promise<Response> {
   const path = new URL(req.url).pathname;
   const facts: Facts = { path };
-  const routes: Record<string, (cfg: Config, ip: string) => Promise<Response>> = {
+  const routes: Record<string, (cfg: Config) => Promise<Response>> = {
     "/v1/relay": async () => relay(await readBody(req), deps),
     "/v1/notify": async (cfg) => notify(await readBody(req), env, cfg, deps, facts),
   };
@@ -88,26 +88,39 @@ export async function handle(req: Request, env: Env, deps: Deps): Promise<Respon
     if (req.method !== "GET" && req.method !== "HEAD") return json(405, { error: "method" });
     return new Response("ok", { headers: { "content-type": "text/plain" } });
   }
-  if (path === "/v1/host") return hostSocket(req, deps, facts);
+  if (path === "/v1/host") return answer(facts, deps, () => hostSocket(req, env, deps, facts));
   const route = routes[path];
   if (route === undefined) return json(404, { error: "not found" });
   if (req.method !== "POST") return json(405, { error: "method" }, { allow: "POST" });
 
-  let res: Response;
-  try {
-    let cfg: Config;
-    try {
-      cfg = await loadConfig(env);
-    } catch (e) {
-      facts.config = e instanceof Error ? e.message : String(e);
-      throw new Refusal(500, "misconfigured");
-    }
+  return answer(facts, deps, async () => {
     // Every POST counts against its client IP's limit first, so a request beyond it is
     // refused before its body is read or any signature is checked.
-    const ip = await ipKey(cfg.limitKey, req.headers.get("cf-connecting-ip") ?? "unknown");
-    const verdict = await deps.clientLimits.take(ip);
-    if (!verdict.ok) throw new Refusal(429, "rate limited", verdict.retryAfter);
-    res = await route(cfg, ip);
+    const cfg = await counted(req, env, deps, facts);
+    return route(cfg);
+  });
+}
+
+/** The configuration, once the request is counted against its client IP's limit and within it. */
+async function counted(req: Request, env: Env, deps: Deps, facts: Facts): Promise<Config> {
+  let cfg: Config;
+  try {
+    cfg = await loadConfig(env);
+  } catch (e) {
+    facts.config = e instanceof Error ? e.message : String(e);
+    throw new Refusal(500, "misconfigured");
+  }
+  const ip = await ipKey(cfg.limitKey, req.headers.get("cf-connecting-ip") ?? "unknown");
+  const verdict = await deps.clientLimits.take(ip);
+  if (!verdict.ok) throw new Refusal(429, "rate limited", verdict.retryAfter);
+  return cfg;
+}
+
+/** What `f` answers, or the answer to what it refuses; logged with `facts`. */
+async function answer(facts: Facts, deps: Deps, f: () => Promise<Response>): Promise<Response> {
+  let res: Response;
+  try {
+    res = await f();
   } catch (e) {
     if (e instanceof Refusal) {
       facts.reason = e.reason;
@@ -126,19 +139,17 @@ export async function handle(req: Request, env: Env, deps: Deps): Promise<Respon
 
 /**
  * `GET /v1/host?key=…`: the host's daemon opens its relay connection. The host object
- * challenges it for the key; only the key's form is checked here.
+ * challenges it for the key; only the client's limit and the key's form are checked here.
  */
-async function hostSocket(req: Request, deps: Deps, facts: Facts): Promise<Response> {
-  let res: Response;
+async function hostSocket(req: Request, env: Env, deps: Deps, facts: Facts): Promise<Response> {
+  if (req.method !== "GET") return json(405, { error: "method" }, { allow: "GET" });
+  if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") return json(426, { error: "expected a WebSocket" });
+  // Counted with the POSTs, before the key is looked at: each connection can wake a host's object.
+  await counted(req, env, deps, facts);
   const key = new URL(req.url).searchParams.get("key");
   const raw = key === null ? null : unb64url(key);
-  if (req.method !== "GET") res = json(405, { error: "method" }, { allow: "GET" });
-  else if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") res = json(426, { error: "expected a WebSocket" });
-  else if (key === null || raw === null || (await p256PublicKey(raw)) === null) res = json(400, { error: "key" });
-  else res = await deps.rooms.get(deps.rooms.idFromName(roomName(key))).fetch(req);
-  facts.status = res.status;
-  deps.log(facts);
-  return res;
+  if (key === null || raw === null || (await p256PublicKey(raw)) === null) return json(400, { error: "key" });
+  return deps.rooms.get(deps.rooms.idFromName(roomName(key))).fetch(req);
 }
 
 /** `POST /v1/relay`: a granted sender's sealed message, forwarded to its host. */
