@@ -671,21 +671,25 @@ private struct StateMark: View {
 private struct RunningRing: View {
     /// Grey, and doesn't turn.
     let still: Bool
-    @State private var turning = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let turn = 1.2
 
     var body: some View {
         let color = still ? Color.secondary : .accentColor
-        let turns = turning && !still && !reduceMotion
+        let stands = still || reduceMotion
         ZStack {
             Circle().inset(by: 1).stroke(color.opacity(0.3), lineWidth: 2)
-            Circle().inset(by: 1).trim(from: 0, to: 0.3)
-                .stroke(color, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                .rotationEffect(.degrees(turns ? 360 : 0))
-                .animation(turns ? .linear(duration: 1.2).repeatForever(autoreverses: false) : nil, value: turns)
+            // By the clock. An animation that repeats forever takes in what else changes as it starts,
+            // and stays below the next one: after the Mac was away, the ring changed its colour and
+            // speed as it turned.
+            TimelineView(.animation(paused: stands)) { context in
+                let turned = (context.date.timeIntervalSinceReferenceDate / Self.turn).truncatingRemainder(dividingBy: 1)
+                Circle().inset(by: 1).trim(from: 0, to: 0.3)
+                    .stroke(color, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                    .rotationEffect(.degrees(stands ? 0 : 360 * turned))
+            }
         }
-        .onAppear { turning = true }
-        .onDisappear { turning = false }
     }
 }
 
