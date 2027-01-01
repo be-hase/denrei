@@ -106,11 +106,11 @@ impl Process {
     /// What devices name it by: nothing of the process can be told from it, and none can be
     /// made up. Good for this run of the daemon.
     fn name(&self) -> String {
-        use hmac::{Hmac, Mac};
-        use rand_core::RngCore;
+        use hmac::{Hmac, KeyInit, Mac};
+        use rand_core::Rng;
         static SECRET: std::sync::LazyLock<[u8; 32]> = std::sync::LazyLock::new(|| {
             let mut secret = [0; 32];
-            rand_core::OsRng.fill_bytes(&mut secret);
+            denrei_proto::rng::OsRng.fill_bytes(&mut secret);
             secret
         });
         let mut mac = Hmac::<sha2::Sha256>::new_from_slice(&*SECRET).expect("any length is a key");

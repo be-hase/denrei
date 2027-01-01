@@ -43,9 +43,9 @@ pub mod writers;
 
 /// `n` random characters of lowercase base32, from the OS's random source.
 pub(crate) fn random_chars(n: usize) -> String {
-    use rand_core::RngCore;
+    use rand_core::Rng;
     let mut bytes = vec![0u8; n];
-    rand_core::OsRng.fill_bytes(&mut bytes);
+    denrei_proto::rng::OsRng.fill_bytes(&mut bytes);
     bytes
         .iter()
         .map(|b| ID_CHARS[(*b & 31) as usize] as char)

@@ -10,11 +10,13 @@ use std::task::Poll;
 
 use denrei_proto::handshake::{Channel, DeviceAuth, DeviceHandshake, Ephemeral, pairing_proof};
 use denrei_proto::ids::{id_of, pub_bytes};
+use denrei_proto::rng::OsRng;
 use denrei_proto::{AppInfo, ClientMessage, Hello, Resume, Want};
 use denrei_rtc::Reason;
 use p256::SecretKey;
 use p256::ecdsa::SigningKey;
-use rand_core::{OsRng, RngCore};
+use p256::elliptic_curve::Generate;
+use rand_core::Rng;
 
 use super::*;
 use crate::pairing::{PairEvent, PairRequest, PairResponse};
@@ -992,7 +994,7 @@ async fn a_pairing_offer_repeated_with_another_box_key_is_dropped() {
     let [id] = h.begun()[..] else { panic!() };
     h.no_reply().await;
     // The same attempt, ticket and signing key, with a proof for another box key.
-    p.d.boxk = SecretKey::random(&mut OsRng);
+    p.d.boxk = SecretKey::generate_from_rng(&mut OsRng);
     p.d.rec.box_key = sealed::box_public(&p.d.boxk).to_vec();
     h.send_pair(&p, &t, &p.offer(&h, &t, attempt, &ice(1)))
         .await;
@@ -1030,7 +1032,7 @@ async fn a_pairing_channel_must_use_the_offers_keys() {
     h.replies(&p.d, 1).await;
     h.event(id, EventKind::Open("host".into()));
     // The handshake of another device id: refused before the ticket is used.
-    let stranger = SigningKey::random(&mut OsRng);
+    let stranger = SigningKey::generate_from_rng(&mut OsRng);
     let (hs, m1) = DeviceHandshake::start(
         denrei_proto::handshake::Mode::Pairing,
         *h.fx.keys.sign.verifying_key(),

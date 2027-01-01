@@ -20,8 +20,9 @@ use denrei_proto::notify::{
     AddressBody, Content, HubReply, MAX_BODY, MAX_HUBS, NotifyBody, Outcome, REQUEST_AHEAD, Reason,
     open_address, open_at_hub, seal_content, seal_to_hub,
 };
+use denrei_proto::rng::OsRng;
 use denrei_proto::signed::Signed;
-use rand_core::{OsRng, RngCore};
+use rand_core::Rng;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{Semaphore, mpsc, oneshot};

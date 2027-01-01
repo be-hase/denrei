@@ -10,6 +10,7 @@ pub mod local;
 pub mod notify;
 pub mod relay;
 pub mod revision;
+pub mod rng;
 pub mod rtc;
 pub mod sealed;
 pub mod signed;

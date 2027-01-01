@@ -30,8 +30,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use denrei_proto::AppInfo;
 use denrei_proto::ids::{Id, Signer, id_of};
+use denrei_proto::rng::OsRng;
 use p256::SecretKey;
-use rand_core::{OsRng, RngCore};
+use rand_core::Rng;
 use serde_json::json;
 use tokio::sync::{mpsc, watch};
 

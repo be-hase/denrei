@@ -16,8 +16,8 @@ use denrei_proto::handshake::{
 };
 use denrei_proto::ids::{Id, b64, encode_id, id_of, parse_pub, unb64};
 use denrei_proto::notify::MSG_NOTIFY;
+use denrei_proto::rng::OsRng;
 use denrei_proto::{ProtoError, ServerMessage, fingerprint};
-use rand_core::OsRng;
 use tokio::sync::{OwnedSemaphorePermit, mpsc, oneshot, watch};
 use tokio::time::{Instant, timeout, timeout_at};
 
@@ -371,7 +371,7 @@ impl PeerTask {
         }
         let device_text = encode_id(&device_id);
         let mut n_h = [0u8; 32];
-        rand_core::RngCore::fill_bytes(&mut OsRng, &mut n_h);
+        rand_core::Rng::fill_bytes(&mut OsRng, &mut n_h);
         // Only for the device's current enrollment: a channel of an earlier one ends here.
         let answered = {
             let e = lock(&self.ctx.engine);

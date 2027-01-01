@@ -18,11 +18,12 @@ use denrei_proto::notify::{
     ADDRESS_LIFETIME, AddressBody, CTX_ADDRESS, Content, Environment, Service, open_content,
     seal_token,
 };
+use denrei_proto::rng::OsRng;
 use denrei_proto::signed::Signed;
 use denrei_proto::{ClientMessage, CommandOp, ProtoError, fingerprint, sealed::box_public};
 use p256::SecretKey;
 use p256::ecdsa::SigningKey;
-use rand_core::OsRng;
+use p256::elliptic_curve::Generate;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -465,7 +466,7 @@ impl DeviceConn {
     /// Returns where the daemon's records resumed (`next_h`).
     pub async fn resume(&mut self, mut pipe: Pipe) -> anyhow::Result<u64> {
         let mut n_d = [0u8; 32];
-        rand_core::RngCore::fill_bytes(&mut OsRng, &mut n_d);
+        rand_core::Rng::fill_bytes(&mut OsRng, &mut n_d);
         let (r, r1) = DeviceResume::start(&self.channel, self.device_id, n_d);
         pipe.send(r1).await?;
         let r2 = pipe.expect(Duration::from_secs(5)).await?;
@@ -550,8 +551,8 @@ pub async fn connect(dir: &Path, addr: SocketAddr) -> anyhow::Result<(DeviceConn
 /// Pairs a new dev device from a pairing link, with the daemon at `addr`.
 pub async fn pair(dir: &Path, addr: SocketAddr, link: &str, name: &str) -> anyhow::Result<()> {
     let l = parse_link(link)?;
-    let sign_key = SigningKey::random(&mut OsRng);
-    let box_key = SecretKey::random(&mut OsRng);
+    let sign_key = SigningKey::generate_from_rng(&mut OsRng);
+    let box_key = SecretKey::generate_from_rng(&mut OsRng);
     let device_id = id_of(sign_key.verifying_key());
     let (mut rd, wr) = open(addr).await?;
     let mut channel = handshake(

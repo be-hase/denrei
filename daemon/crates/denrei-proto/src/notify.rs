@@ -9,7 +9,7 @@ use hpke::kdf::HkdfSha256;
 use hpke::kem::DhP256HkdfSha256;
 use hpke::{Deserializable, OpModeR, OpModeS, Serializable};
 use p256::ecdsa::VerifyingKey;
-use rand_core::{CryptoRng, RngCore};
+use rand_core::CryptoRng;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -103,7 +103,7 @@ pub fn seal_token(
     gateway: &[u8],
     device: &VerifyingKey,
     token: &[u8],
-    rng: &mut (impl RngCore + CryptoRng),
+    rng: &mut impl CryptoRng,
 ) -> Result<String, ProtoError> {
     if token.is_empty() || token.len() > MAX_TOKEN {
         return Err(ProtoError::TooLarge);
@@ -272,7 +272,7 @@ pub fn seal_content(
     host: &dyn Signer,
     notify_key: &[u8],
     content: &Content,
-    rng: &mut (impl RngCore + CryptoRng),
+    rng: &mut impl CryptoRng,
 ) -> Result<String, ProtoError> {
     let payload = serde_json::to_vec(content).map_err(|_| ProtoError::Malformed("content"))?;
     let kind = Kind::Notify;
@@ -349,12 +349,12 @@ pub fn seal_to_hub(
     hub: &Id,
     hub_box: &[u8],
     body: &NotifyBody,
-    rng: &mut (impl RngCore + CryptoRng),
+    rng: &mut impl CryptoRng,
 ) -> Result<(Vec<u8>, ReplyKey), ProtoError> {
     parse_pub(hub_box)?;
     let key = <Kem as hpke::Kem>::PublicKey::from_bytes(hub_box)
         .map_err(|_| ProtoError::Encoding("public key"))?;
-    let (enc, mut ctx) = hpke::setup_sender::<AesGcm256, HkdfSha256, Kem, _>(
+    let (enc, mut ctx) = hpke::setup_sender_with_rng::<AesGcm256, HkdfSha256, Kem>(
         &OpModeS::Base,
         &key,
         &hub_info(hub),
@@ -413,17 +413,13 @@ impl ReplyKey {
 
     /// The hub's answer. A frame sent to the hub again leads to the same key, so each answer
     /// has a nonce of its own.
-    pub fn seal(
-        self,
-        reply: &HubReply,
-        rng: &mut (impl RngCore + CryptoRng),
-    ) -> Result<Vec<u8>, ProtoError> {
+    pub fn seal(self, reply: &HubReply, rng: &mut impl CryptoRng) -> Result<Vec<u8>, ProtoError> {
         let mut nonce = [0; NONCE];
         rng.fill_bytes(&mut nonce);
         let text = serde_json::to_vec(reply).map_err(|_| ProtoError::Malformed("hub reply"))?;
         let sealed = self
             .cipher()
-            .encrypt(Nonce::from_slice(&nonce), text.as_slice())
+            .encrypt(&Nonce::from(nonce), text.as_slice())
             .map_err(|_| ProtoError::Crypto)?;
         Ok([&[MSG_NOTIFIED], nonce.as_slice(), &sealed].concat())
     }
@@ -432,10 +428,10 @@ impl ReplyKey {
     pub fn open(self, frame: &[u8]) -> Result<HubReply, ProtoError> {
         let malformed = || ProtoError::Malformed("hub reply");
         let rest = frame.strip_prefix(&[MSG_NOTIFIED]).ok_or_else(malformed)?;
-        let (nonce, sealed) = rest.split_at_checked(NONCE).ok_or_else(malformed)?;
+        let (nonce, sealed) = rest.split_first_chunk::<NONCE>().ok_or_else(malformed)?;
         let text = self
             .cipher()
-            .decrypt(Nonce::from_slice(nonce), sealed)
+            .decrypt(&Nonce::from(*nonce), sealed)
             .map_err(|_| ProtoError::Crypto)?;
         serde_json::from_slice(&text).map_err(|_| malformed())
     }
@@ -445,10 +441,11 @@ impl ReplyKey {
 mod tests {
     use super::*;
     use crate::ids::id_of;
+    use crate::rng::OsRng;
     use crate::sealed::box_public;
     use p256::SecretKey;
     use p256::ecdsa::SigningKey;
-    use rand_core::OsRng;
+    use p256::elliptic_curve::Generate;
 
     const NOW: u64 = 1_765_700_000;
 
@@ -462,11 +459,11 @@ mod tests {
 
     fn world() -> World {
         World {
-            host: SigningKey::random(&mut OsRng),
-            device: SigningKey::random(&mut OsRng),
-            gateway: SecretKey::random(&mut OsRng),
-            notify: SecretKey::random(&mut OsRng),
-            hub_box: SecretKey::random(&mut OsRng),
+            host: SigningKey::generate_from_rng(&mut OsRng),
+            device: SigningKey::generate_from_rng(&mut OsRng),
+            gateway: SecretKey::generate_from_rng(&mut OsRng),
+            notify: SecretKey::generate_from_rng(&mut OsRng),
+            hub_box: SecretKey::generate_from_rng(&mut OsRng),
         }
     }
 
@@ -510,7 +507,7 @@ mod tests {
         assert!(body.check(NOW - REQUEST_AHEAD).is_ok());
         assert!(body.check(NOW - REQUEST_AHEAD - 1).is_err());
         // By another host than the address names.
-        let other = SigningKey::random(&mut OsRng);
+        let other = SigningKey::generate_from_rng(&mut OsRng);
         assert!(w.body(&address, &other, NOW).check(NOW).is_err());
         // With another address of the same device and host.
         let mut later = address.clone();
@@ -565,7 +562,7 @@ mod tests {
         let secret = w.gateway.to_bytes();
         assert_eq!(open_token(&secret, &address).unwrap(), [9; 32]);
         // Taken over into an address of someone else's.
-        let thief = SigningKey::random(&mut OsRng);
+        let thief = SigningKey::generate_from_rng(&mut OsRng);
         let stolen = AddressBody {
             device: b64(&pub_bytes(thief.verifying_key())),
             ..address
@@ -639,7 +636,7 @@ mod tests {
 
     #[test]
     fn a_broken_frame_is_refused() {
-        let secret = SecretKey::random(&mut OsRng).to_bytes();
+        let secret = SecretKey::generate_from_rng(&mut OsRng).to_bytes();
         for len in [0, 1, 66, 81, 82, 200, MAX_BODY + 1] {
             let mut frame = vec![4; len];
             if let Some(first) = frame.first_mut() {

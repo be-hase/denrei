@@ -11,6 +11,7 @@ use denrei_proto::{Command, CommandOp, ServerMessage};
 use futures_util::{SinkExt, StreamExt};
 use p256::SecretKey;
 use p256::ecdsa::SigningKey;
+use p256::elliptic_curve::Generate;
 use tokio::net::TcpListener;
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
@@ -31,8 +32,8 @@ pub(crate) struct Device {
 
 impl Device {
     pub(crate) fn new(name: &str) -> Self {
-        let sign = SigningKey::random(&mut OsRng);
-        let boxk = SecretKey::random(&mut OsRng);
+        let sign = SigningKey::generate_from_rng(&mut OsRng);
+        let boxk = SecretKey::generate_from_rng(&mut OsRng);
         let rec = DeviceRec {
             id: encode_id(&id_of(sign.verifying_key())),
             name: name.into(),

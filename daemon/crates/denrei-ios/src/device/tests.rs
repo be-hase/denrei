@@ -4,9 +4,10 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 use denrei_proto::ids::{Signer, b64, encode_id, id_of, pub_bytes};
+use denrei_proto::rng::OsRng;
 use p256::SecretKey;
 use p256::ecdsa::{SigningKey, VerifyingKey, signature::Verifier};
-use rand_core::OsRng;
+use p256::elliptic_curve::Generate;
 use serde_json::{Value, json};
 
 use super::*;
@@ -102,7 +103,7 @@ unsafe extern "C" fn release(context: *mut c_void) {
 
 fn app(stores: bool) -> (DenreiDevicePlatform, Receiver<Value>, VerifyingKey) {
     let (said, hears) = channel();
-    let key = SigningKey::random(&mut OsRng);
+    let key = SigningKey::generate_from_rng(&mut OsRng);
     let public = *key.verifying_key();
     let context = Box::into_raw(Box::new(Told {
         said: Mutex::new(said),
@@ -125,7 +126,7 @@ fn setup(public: &VerifyingKey) -> Value {
     json!({
         "version": "1", "build": 7, "gateway": "https://gateway.example", "rtc": {"stun": []},
         "sign_key": b64(&pub_bytes(public)),
-        "box_secret": b64(&SecretKey::random(&mut OsRng).to_bytes()), "hosts": [],
+        "box_secret": b64(&SecretKey::generate_from_rng(&mut OsRng).to_bytes()), "hosts": [],
     })
 }
 
@@ -151,9 +152,9 @@ fn call(device: u64, command: &str) -> Result<Value, i32> {
 }
 
 fn mac(address: &str) -> Value {
-    let key = SigningKey::random(&mut OsRng);
+    let key = SigningKey::generate_from_rng(&mut OsRng);
     let public = key.verifying_key();
-    let sealed = SecretKey::random(&mut OsRng).public_key();
+    let sealed = SecretKey::generate_from_rng(&mut OsRng).public_key();
     json!({
         "id": encode_id(&id_of(public)), "key": b64(&pub_bytes(public)), "name": "Desk",
         "box_key": b64(&sealed.to_sec1_bytes()), "last_address": address,

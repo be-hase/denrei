@@ -2,6 +2,7 @@
 //! (docs/spec/03-session-lifecycle.md#notifications).
 
 use denrei_proto::notify::Reason;
+use p256::elliptic_curve::Generate;
 
 use super::*;
 use crate::notify::tests::Phone;
@@ -19,7 +20,7 @@ impl Told {
     }
 
     fn of(mut e: Engine) -> Self {
-        let key = p256::SecretKey::random(&mut rand_core::OsRng);
+        let key = p256::SecretKey::generate_from_rng(&mut denrei_proto::rng::OsRng);
         let host = denrei_proto::sealed::box_public(&key).to_vec();
         let (tx, rx) = mpsc::unbounded_channel();
         e.set_notices(tx, &host).unwrap();

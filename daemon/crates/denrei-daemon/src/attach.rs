@@ -419,6 +419,20 @@ pub fn finish_upload(
     place(checked, part, done, tmp, current)
 }
 
+/// A hash of what is written to it.
+struct Hash(Sha256);
+
+impl std::io::Write for Hash {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.update(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// The same for a video, which `tool` looks at. `tmp` ends in `.mp4`: macOS goes by it. Its stills
 /// are written to the directory it is in; they go again if it isn't kept.
 pub fn finish_video(
@@ -434,9 +448,9 @@ pub fn finish_video(
     let mut sheets = Vec::new();
     let checked = (|| {
         let mut f = open_own(part, false).map_err(EndError::Io)?;
-        let mut hash = Sha256::new();
+        let mut hash = Hash(Sha256::new());
         let size = std::io::copy(&mut (&mut f).take(bytes + 1), &mut hash).map_err(EndError::Io)?;
-        if size != bytes || data_encoding::HEXLOWER.encode(&hash.finalize()) != sha256 {
+        if size != bytes || data_encoding::HEXLOWER.encode(&hash.0.finalize()) != sha256 {
             return Err(EndError::Checksum);
         }
         drop(f);

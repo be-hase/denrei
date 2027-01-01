@@ -10,8 +10,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use denrei_proto::Text;
+use denrei_proto::rng::OsRng;
 use denrei_proto::signed::Signed;
-use rand_core::{OsRng, RngCore};
+use rand_core::Rng;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 
@@ -636,13 +637,14 @@ pub fn parse_link(s: &str) -> anyhow::Result<PairLink> {
 mod tests {
     use super::*;
     use p256::ecdsa::SigningKey;
+    use p256::elliptic_curve::Generate;
 
     #[test]
     fn link_round_trip() {
-        let k = SigningKey::random(&mut OsRng);
+        let k = SigningKey::generate_from_rng(&mut OsRng);
         let id = denrei_proto::ids::encode_id(&denrei_proto::ids::id_of(k.verifying_key()));
         let pk = denrei_proto::ids::pub_bytes(k.verifying_key());
-        let other = SigningKey::random(&mut OsRng);
+        let other = SigningKey::generate_from_rng(&mut OsRng);
         let bk = denrei_proto::ids::pub_bytes(other.verifying_key());
         let l = link(&id, &pk, &bk, &[7; 32], None);
         let p = parse_link(&l).unwrap();

@@ -167,12 +167,13 @@ pub fn pair_relay_key(ticket: &[u8; 32]) -> SigningKey {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rand_core::OsRng;
+    use crate::rng::OsRng;
+    use p256::elliptic_curve::Generate;
 
     #[test]
     fn a_grant_opens_with_its_host_key_only() {
-        let host = SigningKey::random(&mut OsRng);
-        let device = SigningKey::random(&mut OsRng);
+        let host = SigningKey::generate_from_rng(&mut OsRng);
+        let device = SigningKey::generate_from_rng(&mut OsRng);
         let g = issue_grant(&host, device.verifying_key(), Purpose::Peer, 100).unwrap();
         let body = open_grant(&g).unwrap();
         assert_eq!(body.purpose, Purpose::Peer);

@@ -85,11 +85,11 @@ impl FileBase {
     /// What the digest binds: the files' states keyed with a secret of this daemon run, so
     /// a device can't test guesses about masked file contents against the digest.
     fn digest_value(&self) -> Value {
-        use rand_core::RngCore;
+        use rand_core::Rng;
         use sha2::Digest;
         static KEY: std::sync::LazyLock<[u8; 32]> = std::sync::LazyLock::new(|| {
             let mut k = [0u8; 32];
-            rand_core::OsRng.fill_bytes(&mut k);
+            denrei_proto::rng::OsRng.fill_bytes(&mut k);
             k
         });
         let plain = match self {

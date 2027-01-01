@@ -9,8 +9,9 @@ use denrei_proto::handshake::{
     Channel, DeviceAuth, DeviceHandshake, DeviceResume, Ephemeral, Mode,
 };
 use denrei_proto::ids::{Id, id_of};
+use denrei_proto::rng::OsRng;
 use p256::ecdsa::VerifyingKey;
-use rand_core::{OsRng, RngCore};
+use rand_core::Rng;
 use tokio::sync::Mutex;
 use tokio::time::{Instant, timeout_at};
 

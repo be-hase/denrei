@@ -16,7 +16,7 @@ use hpke::kdf::HkdfSha256;
 use hpke::kem::DhP256HkdfSha256;
 use hpke::{Deserializable, Kem as _, OpModeR, OpModeS, Serializable};
 use p256::ecdsa::VerifyingKey;
-use rand_core::{CryptoRng, RngCore};
+use rand_core::CryptoRng;
 
 use crate::ProtoError;
 use crate::ids::{Id, Signer, verify};
@@ -47,12 +47,12 @@ pub fn hpke_seal(
     recipient: &[u8],
     info: &[u8],
     plaintext: &[u8],
-    rng: &mut (impl RngCore + CryptoRng),
+    rng: &mut impl CryptoRng,
 ) -> Result<Vec<u8>, ProtoError> {
     crate::ids::parse_pub(recipient)?;
     let pk = <Kem as hpke::Kem>::PublicKey::from_bytes(recipient)
         .map_err(|_| ProtoError::Encoding("public key"))?;
-    let (enc, ct) = hpke::single_shot_seal::<AesGcm256, HkdfSha256, Kem, _>(
+    let (enc, ct) = hpke::single_shot_seal_with_rng::<AesGcm256, HkdfSha256, Kem>(
         &OpModeS::Base,
         &pk,
         info,
@@ -110,7 +110,7 @@ pub fn seal(
     signer: &dyn Signer,
     recipient_box: &[u8],
     payload: &[u8],
-    rng: &mut (impl RngCore + CryptoRng),
+    rng: &mut impl CryptoRng,
 ) -> Result<Vec<u8>, ProtoError> {
     let info = info(kind, host_id, device_id);
     let sig = signer.sign_message(&[info.as_slice(), payload].concat())?;
@@ -160,14 +160,15 @@ mod proofs;
 mod tests {
     use super::*;
     use crate::ids::id_of;
+    use crate::rng::OsRng;
     use p256::ecdsa::SigningKey;
-    use rand_core::OsRng;
+    use p256::elliptic_curve::Generate;
 
     #[test]
     fn command_round_trip() {
-        let host_sign = SigningKey::random(&mut OsRng);
-        let host_box = p256::SecretKey::random(&mut OsRng);
-        let device = SigningKey::random(&mut OsRng);
+        let host_sign = SigningKey::generate_from_rng(&mut OsRng);
+        let host_box = p256::SecretKey::generate_from_rng(&mut OsRng);
+        let device = SigningKey::generate_from_rng(&mut OsRng);
         let (h, d) = (
             id_of(host_sign.verifying_key()),
             id_of(device.verifying_key()),

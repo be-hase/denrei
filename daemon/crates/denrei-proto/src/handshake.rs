@@ -36,8 +36,9 @@ use aes_gcm::{Aes256Gcm, Nonce};
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
 use p256::ecdsa::{SigningKey, VerifyingKey};
+use p256::elliptic_curve::Generate;
 use p256::{PublicKey, SecretKey};
-use rand_core::{CryptoRng, RngCore};
+use rand_core::CryptoRng;
 use sha2::Sha256;
 
 use crate::ProtoError;
@@ -113,11 +114,11 @@ pub struct Ephemeral {
 }
 
 impl Ephemeral {
-    pub fn random(rng: &mut (impl RngCore + CryptoRng)) -> Self {
+    pub fn random(rng: &mut impl CryptoRng) -> Self {
         let mut nonce = [0u8; 32];
         rng.fill_bytes(&mut nonce);
         Self {
-            secret: SecretKey::random(rng),
+            secret: SecretKey::generate_from_rng(rng),
             nonce,
         }
     }
@@ -161,14 +162,14 @@ fn th2(
 }
 
 fn ticket_mac(ticket: &[u8; 32], th3: &[u8; 32]) -> [u8; 32] {
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(ticket).expect("any key length");
+    let mut mac = Hmac::<Sha256>::new_from_slice(ticket).expect("any key length");
     mac.update(th3);
     mac.finalize().into_bytes().into()
 }
 
 /// Whether `proof` is [`ticket_mac`], in constant time.
 fn ticket_mac_ok(ticket: &[u8; 32], th3: &[u8; 32], proof: &[u8]) -> bool {
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(ticket).expect("any key length");
+    let mut mac = Hmac::<Sha256>::new_from_slice(ticket).expect("any key length");
     mac.update(th3);
     mac.verify_slice(proof).is_ok()
 }
@@ -372,20 +373,14 @@ pub fn derive_keys(shared: &[u8; 32], th3: &[u8; 32]) -> ChannelKeys {
 
 /// Encrypts `msg` under the nonce of `seq`: the ciphertext and its tag.
 fn aead_seal(key: &Aes256Gcm, seq: u64, aad: &[u8], msg: &[u8]) -> Result<Vec<u8>, ProtoError> {
-    key.encrypt(
-        Nonce::from_slice(&Channel::nonce(seq)),
-        Payload { msg, aad },
-    )
-    .map_err(|_| ProtoError::Crypto)
+    key.encrypt(&Nonce::from(Channel::nonce(seq)), Payload { msg, aad })
+        .map_err(|_| ProtoError::Crypto)
 }
 
 /// Decrypts `ct` (ciphertext and tag) under the nonce of `seq`.
 fn aead_open(key: &Aes256Gcm, seq: u64, aad: &[u8], ct: &[u8]) -> Result<Vec<u8>, ProtoError> {
-    key.decrypt(
-        Nonce::from_slice(&Channel::nonce(seq)),
-        Payload { msg: ct, aad },
-    )
-    .map_err(|_| ProtoError::Crypto)
+    key.decrypt(&Nonce::from(Channel::nonce(seq)), Payload { msg: ct, aad })
+        .map_err(|_| ProtoError::Crypto)
 }
 
 /// The `seq` and `ack` of a record, once its type and length are checked.
@@ -593,7 +588,7 @@ fn tr2(device_id: &Id, channel_id: &[u8; 16], n_d: &[u8], n_h: &[u8], next_h: u6
 }
 
 fn resume_mac(key: &[u8; 32], parts: &[&[u8]]) -> Hmac<Sha256> {
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("any key length");
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("any key length");
     for p in parts {
         mac.update(p);
     }
@@ -806,12 +801,13 @@ mod proofs;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rand_core::OsRng;
+    use crate::rng::OsRng;
+    use p256::elliptic_curve::Generate;
 
     fn pair() -> (SigningKey, SigningKey) {
         (
-            SigningKey::random(&mut OsRng),
-            SigningKey::random(&mut OsRng),
+            SigningKey::generate_from_rng(&mut OsRng),
+            SigningKey::generate_from_rng(&mut OsRng),
         )
     }
 
@@ -879,7 +875,7 @@ mod tests {
     #[test]
     fn wrong_keys_fail() {
         let (host, device) = pair();
-        let other = SigningKey::random(&mut OsRng);
+        let other = SigningKey::generate_from_rng(&mut OsRng);
         let device_id = id_of(device.verifying_key());
         // The device pinned a different host key.
         let (d, m1) = DeviceHandshake::start(
@@ -1077,7 +1073,7 @@ mod tests {
         let hc = h.finish(&m3, HostCheck::Ticket(&ticket)).unwrap();
         let proof = pairing_proof(&device, &dc.th3).unwrap();
         verify_pairing_proof(&device_id, device.verifying_key(), &hc.th3, &proof).unwrap();
-        let other = SigningKey::random(&mut OsRng);
+        let other = SigningKey::generate_from_rng(&mut OsRng);
         let proof = pairing_proof(&other, &dc.th3).unwrap();
         assert!(verify_pairing_proof(&device_id, other.verifying_key(), &hc.th3, &proof).is_err());
 

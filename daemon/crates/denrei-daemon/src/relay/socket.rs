@@ -111,7 +111,7 @@ pub async fn run(service: RelayService, gateway: url::Url) {
 /// Up to a quarter more, so that hosts don't all come back at once.
 fn jitter(d: Duration) -> Duration {
     let mut b = [0u8; 2];
-    rand_core::RngCore::fill_bytes(&mut rand_core::OsRng, &mut b);
+    rand_core::Rng::fill_bytes(&mut denrei_proto::rng::OsRng, &mut b);
     d + d.mul_f64(f64::from(u16::from_be_bytes(b)) / f64::from(u16::MAX) / 4.0)
 }
 

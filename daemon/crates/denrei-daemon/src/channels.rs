@@ -353,13 +353,14 @@ pub(crate) mod tests {
         DeviceAuth, DeviceHandshake, Ephemeral, HostCheck, HostHandshake, Mode,
     };
     use denrei_proto::ids::id_of;
+    use denrei_proto::rng::OsRng;
     use p256::ecdsa::SigningKey;
-    use rand_core::OsRng;
+    use p256::elliptic_curve::Generate;
 
     /// A device channel and its host side.
     pub(crate) fn channel_pair() -> (Channel, Channel) {
-        let host = SigningKey::random(&mut OsRng);
-        let device = SigningKey::random(&mut OsRng);
+        let host = SigningKey::generate_from_rng(&mut OsRng);
+        let device = SigningKey::generate_from_rng(&mut OsRng);
         let (d, m1) = DeviceHandshake::start(
             Mode::Device,
             *host.verifying_key(),

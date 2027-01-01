@@ -11,9 +11,9 @@ use denrei_proto::ids::{b64, check_key_pair, encode_id, id_of, parse_pub, pub_by
 use denrei_proto::revision::Revisions;
 use denrei_proto::signed::Signed;
 use denrei_proto::{MIN_REVISION, REVISION, fingerprint, local, relay as grants};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use p256::ecdsa::VerifyingKey;
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::sec1::ToSec1Point;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -344,7 +344,7 @@ fn refusal(a: Answer) -> Fail {
 }
 
 fn box_public(keys: &Keys) -> Vec<u8> {
-    let point = keys.box_secret.public_key().to_encoded_point(false);
+    let point = keys.box_secret.public_key().to_sec1_point(false);
     point.as_bytes().to_vec()
 }
 

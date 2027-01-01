@@ -3,9 +3,10 @@
 //! holds, and where each device wants it. `crate::notify` sends them.
 
 use denrei_proto::notify::{Reason, cut_title};
+use denrei_proto::rng::OsRng;
 use denrei_proto::signed::Signed;
-use hmac::{Hmac, Mac};
-use rand_core::{OsRng, RngCore};
+use hmac::{Hmac, KeyInit, Mac};
+use rand_core::Rng;
 use sha2::Sha256;
 
 use super::*;

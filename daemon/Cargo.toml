@@ -10,20 +10,20 @@ license = "MIT OR Apache-2.0"
 rust-version = "1.90"
 
 [workspace.dependencies]
-aes-gcm = "0.10"
+aes-gcm = "0.11"
 data-encoding = "2"
-hkdf = "0.12"
-hmac = "0.12"
+hkdf = "0.13"
+hmac = "0.13"
 # Texts compared whichever way their accents are written.
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 # Which characters don't show. (icu_normalizer brings it in too.)
 icu_properties = { version = "2", default-features = false, features = ["compiled_data"] }
-hpke = { version = "0.12", default-features = false, features = ["p256", "alloc"] }
-p256 = { version = "0.13", features = ["ecdsa", "ecdh", "pkcs8", "pem"] }
+hpke = { version = "0.15", default-features = false, features = ["aes", "alloc", "hkdfsha2", "nistp"] }
+p256 = { version = "0.14", features = ["ecdsa", "ecdh", "pkcs8", "pem"] }
 # What a reply says without its Markdown.
 pulldown-cmark = { version = "0.13", default-features = false }
-rand_core = { version = "0.6", features = ["getrandom"] }
-sha2 = "0.10"
+rand_core = "0.10"
+sha2 = "0.11"
 anyhow = "1"
 qrcode = { version = "0.15", default-features = false }
 url = "2"

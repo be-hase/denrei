@@ -1,7 +1,7 @@
 //! The local path: Bonjour discovery tags and TCP framing (docs/spec/04-transport.md#local-path).
 
 use data_encoding::BASE32_NOPAD;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 
 use crate::ProtoError;
@@ -13,7 +13,7 @@ pub const SERVICE_TYPE: &str = "_denrei._tcp";
 pub const MAX_FRAME: usize = 512 * 1024;
 
 fn hmac(key: &[u8], parts: &[&[u8]]) -> [u8; 32] {
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("any key length");
+    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("any key length");
     for p in parts {
         mac.update(p);
     }

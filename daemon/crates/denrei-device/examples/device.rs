@@ -13,9 +13,10 @@ use std::time::Duration;
 
 use denrei_device::{Device, HttpAnswer, Keys, NotifySetup, PairedHost, Platform, Setup};
 use denrei_proto::AppInfo;
+use denrei_proto::rng::OsRng;
 use p256::SecretKey;
 use p256::ecdsa::SigningKey;
-use rand_core::OsRng;
+use p256::elliptic_curve::Generate;
 use serde_json::{Value, json};
 
 struct Terminal {
@@ -104,7 +105,7 @@ fn key(dir: &Path, name: &str) -> [u8; 32] {
     if let Ok(b) = std::fs::read(&path) {
         return b.try_into().unwrap();
     }
-    let k: [u8; 32] = SecretKey::random(&mut OsRng).to_bytes().into();
+    let k: [u8; 32] = SecretKey::generate_from_rng(&mut OsRng).to_bytes().into();
     std::fs::write(path, k).unwrap();
     k
 }

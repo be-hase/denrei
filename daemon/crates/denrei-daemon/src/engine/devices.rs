@@ -4,7 +4,8 @@
 use anyhow::{Context, bail};
 use denrei_proto::Text;
 use denrei_proto::ids::{b64, unb64};
-use rand_core::{OsRng, RngCore};
+use denrei_proto::rng::OsRng;
+use rand_core::Rng;
 
 use super::Engine;
 use crate::store::{DeviceRec, StoreOp};
@@ -612,9 +613,10 @@ mod tests {
     use crate::store::Store;
     use denrei_proto::ids::{encode_id, id_of, pub_bytes};
     use p256::ecdsa::SigningKey;
+    use p256::elliptic_curve::Generate;
 
     fn rec(name: &str) -> DeviceRec {
-        let k = SigningKey::random(&mut OsRng);
+        let k = SigningKey::generate_from_rng(&mut OsRng);
         DeviceRec {
             id: encode_id(&id_of(k.verifying_key())),
             name: name.into(),

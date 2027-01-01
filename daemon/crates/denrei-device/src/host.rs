@@ -366,7 +366,9 @@ mod tests {
 
     #[test]
     fn what_a_mac_was_told_of_notifications_is_its_enrollments() {
-        let device = *p256::ecdsa::SigningKey::random(&mut rand_core::OsRng).verifying_key();
+        use p256::elliptic_curve::Generate;
+        let device = *p256::ecdsa::SigningKey::generate_from_rng(&mut denrei_proto::rng::OsRng)
+            .verifying_key();
         let mut h = host("t", &[]);
         h.enrollment = Some(1);
         h.notify_on = Some(vec!["done".into()]);

@@ -25,7 +25,7 @@ use denrei_proto::relay::pair_relay_key;
 use denrei_proto::rtc::{Candidate, Ice};
 use denrei_proto::sealed::{self, Kind};
 use denrei_rtc::{AttemptId, Event, EventKind, Rtc};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::Sha256;
@@ -1224,7 +1224,7 @@ pub fn pair_offer_proof(
     sign_key: &[u8],
     box_key: &[u8],
 ) -> Hmac<Sha256> {
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(ticket).expect("any key length");
+    let mut mac = Hmac::<Sha256>::new_from_slice(ticket).expect("any key length");
     mac.update(PAIR_OFFER_CONTEXT);
     mac.update(attempt);
     mac.update(sign_key);

@@ -12,15 +12,16 @@ use denrei_proto::handshake::{
 };
 use denrei_proto::ids::{b64, decode_id, encode_id, id_of, parse_pub, pub_bytes, unb64};
 use denrei_proto::relay::{self, Purpose, RelayBody, RequestBody};
+use denrei_proto::rng::OsRng;
 use denrei_proto::rtc::{self, Candidate, Ice, Reassembler};
 use denrei_proto::sealed::{self, Kind, box_public};
 use denrei_proto::signed::Signed;
 use denrei_proto::{ClientMessage, ServerMessage, local};
 use p256::SecretKey;
 use p256::ecdsa::SigningKey;
+use p256::elliptic_curve::Generate;
 use proptest::prelude::*;
 use proptest::test_runner::Config;
-use rand_core::OsRng;
 use serde_json::Value;
 
 /// `n` cases, unless `PROPTEST_CASES` asks for another number; no failure files are
@@ -88,8 +89,8 @@ fn json() -> impl Strategy<Value = Value> {
 
 /// A device channel and its host side, from a real handshake.
 fn channel_pair() -> (Channel, Channel, [u8; 16]) {
-    let host = SigningKey::random(&mut OsRng);
-    let device = SigningKey::random(&mut OsRng);
+    let host = SigningKey::generate_from_rng(&mut OsRng);
+    let device = SigningKey::generate_from_rng(&mut OsRng);
     let device_id = id_of(device.verifying_key());
     let (d, m1) = DeviceHandshake::start(
         Mode::Device,
@@ -109,8 +110,8 @@ fn channel_pair() -> (Channel, Channel, [u8; 16]) {
 fn grant_fixture() -> &'static Signed {
     static GRANT: std::sync::OnceLock<Signed> = std::sync::OnceLock::new();
     GRANT.get_or_init(|| {
-        let host = SigningKey::random(&mut OsRng);
-        let sender = SigningKey::random(&mut OsRng);
+        let host = SigningKey::generate_from_rng(&mut OsRng);
+        let sender = SigningKey::generate_from_rng(&mut OsRng);
         let grant =
             relay::issue_grant(&host, sender.verifying_key(), Purpose::Peer, u64::MAX / 2).unwrap();
         assert!(relay::open_grant(&grant).is_ok());
@@ -220,7 +221,7 @@ proptest! {
         let _ = Ice::parse(&bytes);
         // A real id with one character replaced, and a real key changed in one byte: an id
         // that decodes is 16 bytes; a key that parses is still an uncompressed point.
-        let key = SigningKey::random(&mut OsRng);
+        let key = SigningKey::generate_from_rng(&mut OsRng);
         let id = encode_id(&id_of(key.verifying_key()));
         let mut chars: Vec<char> = id.chars().collect();
         let n = at % chars.len();
@@ -325,8 +326,8 @@ proptest! {
         at in any::<usize>(),
         with in 1u8..,
     ) {
-        let host = SigningKey::random(&mut OsRng);
-        let device = SigningKey::random(&mut OsRng);
+        let host = SigningKey::generate_from_rng(&mut OsRng);
+        let device = SigningKey::generate_from_rng(&mut OsRng);
         let device_id = id_of(device.verifying_key());
         let _ = HostHandshake::peek(&junk);
         let _ = HostHandshake::respond(&host, &junk, Ephemeral::random(&mut OsRng));
@@ -371,10 +372,10 @@ proptest! {
         at in any::<usize>(),
         with in 1u8..,
     ) {
-        let host = SigningKey::random(&mut OsRng);
-        let device = SigningKey::random(&mut OsRng);
+        let host = SigningKey::generate_from_rng(&mut OsRng);
+        let device = SigningKey::generate_from_rng(&mut OsRng);
         let (host_id, device_id) = (id_of(host.verifying_key()), id_of(device.verifying_key()));
-        let box_secret = SecretKey::random(&mut OsRng);
+        let box_secret = SecretKey::generate_from_rng(&mut OsRng);
         let secret = box_secret.to_bytes();
         let open = |m: &[u8]| {
             sealed::open(Kind::Command, &host_id, &device_id, device.verifying_key(), &secret, m)

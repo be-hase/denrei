@@ -20,7 +20,7 @@ use denrei_proto::sealed::{self, Kind, box_public};
 use denrei_proto::signed::Signed;
 use p256::SecretKey;
 use p256::ecdsa::SigningKey;
-use rand_core::{CryptoRng, RngCore};
+use rand_core::{Infallible, TryCryptoRng, TryRng};
 use serde_json::{Value, json};
 
 const PATH: &str = concat!(
@@ -63,18 +63,20 @@ impl TestRng {
     }
 }
 
-impl RngCore for TestRng {
-    fn next_u32(&mut self) -> u32 {
+impl TryRng for TestRng {
+    type Error = Infallible;
+
+    fn try_next_u32(&mut self) -> Result<u32, Infallible> {
         let mut b = [0u8; 4];
-        self.fill_bytes(&mut b);
-        u32::from_be_bytes(b)
+        self.try_fill_bytes(&mut b)?;
+        Ok(u32::from_be_bytes(b))
     }
-    fn next_u64(&mut self) -> u64 {
+    fn try_next_u64(&mut self) -> Result<u64, Infallible> {
         let mut b = [0u8; 8];
-        self.fill_bytes(&mut b);
-        u64::from_be_bytes(b)
+        self.try_fill_bytes(&mut b)?;
+        Ok(u64::from_be_bytes(b))
     }
-    fn fill_bytes(&mut self, dest: &mut [u8]) {
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), Infallible> {
         for d in dest.iter_mut() {
             if self.buf.is_empty() {
                 self.buf = sha256(&[&self.seed, &self.counter.to_be_bytes()]).to_vec();
@@ -82,14 +84,11 @@ impl RngCore for TestRng {
             }
             *d = self.buf.remove(0);
         }
-    }
-    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand_core::Error> {
-        self.fill_bytes(dest);
         Ok(())
     }
 }
 
-impl CryptoRng for TestRng {}
+impl TryCryptoRng for TestRng {}
 
 fn key_json(label: &str) -> Value {
     let k = signing(label);
@@ -339,8 +338,8 @@ fn rejected(
 /// Keys every boundary refuses: only the 65-byte uncompressed form of a point on the curve
 /// is a key.
 fn invalid_keys(bad_points: &[(&str, [u8; 65])], key: &SecretKey) -> Vec<Value> {
-    use p256::elliptic_curve::sec1::ToEncodedPoint as _;
-    let point = key.public_key().to_encoded_point(true);
+    use p256::elliptic_curve::sec1::ToSec1Point as _;
+    let point = key.public_key().to_sec1_point(true);
     let good = pub_bytes(&key.public_key().into());
     let mut out: Vec<Value> = bad_points
         .iter()
@@ -399,8 +398,8 @@ fn resumption(dc: &mut Channel, hc: &mut Channel, device_id: denrei_proto::ids::
         &next_h.to_be_bytes(),
     ]);
     let mac = |label: &[u8], parts: &[&[u8]]| {
-        use hmac::{Hmac, Mac};
-        let mut m = <Hmac<sha2::Sha256> as Mac>::new_from_slice(&dc.resume).unwrap();
+        use hmac::{Hmac, KeyInit, Mac};
+        let mut m = Hmac::<sha2::Sha256>::new_from_slice(&dc.resume).unwrap();
         m.update(label);
         for p in parts {
             m.update(p);
@@ -814,8 +813,8 @@ fn relay_vectors() -> Value {
     let device_box = box_public(&secret("device/box"));
     let device_sign = pub_bytes(device.verifying_key());
     let offer_proof = {
-        use hmac::{Hmac, Mac};
-        let mut m = <Hmac<sha2::Sha256> as Mac>::new_from_slice(&ticket).unwrap();
+        use hmac::{Hmac, KeyInit, Mac};
+        let mut m = Hmac::<sha2::Sha256>::new_from_slice(&ticket).unwrap();
         for part in [
             &b"denrei-pair-offer/2"[..],
             attempt,

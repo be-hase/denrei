@@ -5,10 +5,10 @@ use std::time::Instant;
 
 use denrei_proto::ids::{Signer, unb64};
 use denrei_proto::relay::{MAX_MESSAGE, RelayBody};
+use denrei_proto::rng::OsRng;
 use denrei_proto::sealed::{self, Kind};
 use denrei_proto::signed::Signed;
 use p256::ecdsa::VerifyingKey;
-use rand_core::OsRng;
 use serde::Deserialize;
 use serde_json::Value;
 

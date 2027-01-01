@@ -9,10 +9,10 @@ use denrei_proto::notify::{
     ADDRESS_LIFETIME, AddressBody, CTX_ADDRESS, Content, Environment, HubRef, MAX_HUBS, Service,
     open_payload, seal_token,
 };
+use denrei_proto::rng::OsRng;
 use denrei_proto::signed::Signed;
 use denrei_proto::{ClientMessage, Command, CommandOp, NotifyHub, ProtoError};
 use p256::SecretKey;
-use rand_core::OsRng;
 use serde_json::{Value, json};
 
 use crate::{Keys, PairedHost, now_ms, now_secs, random16};
@@ -318,6 +318,7 @@ mod tests {
     use p256::ecdsa::SigningKey;
 
     use super::*;
+    use p256::elliptic_curve::Generate;
 
     struct World {
         notices: Notices,
@@ -341,19 +342,19 @@ mod tests {
     }
 
     fn world() -> World {
-        let gateway = SecretKey::random(&mut OsRng);
-        let mac = SigningKey::random(&mut OsRng);
+        let gateway = SecretKey::generate_from_rng(&mut OsRng);
+        let mac = SigningKey::generate_from_rng(&mut OsRng);
         World {
             notices: Notices::new(Setup {
                 gateway: pub_bytes(&gateway.public_key().into()).to_vec(),
                 service: Service::Fcm,
                 env: None,
                 app: "app.example".into(),
-                secret: SecretKey::random(&mut OsRng),
+                secret: SecretKey::generate_from_rng(&mut OsRng),
             }),
             keys: Keys {
-                signer: Arc::new(SigningKey::random(&mut OsRng)),
-                box_secret: SecretKey::random(&mut OsRng),
+                signer: Arc::new(SigningKey::generate_from_rng(&mut OsRng)),
+                box_secret: SecretKey::generate_from_rng(&mut OsRng),
             },
             hosts: vec![paired(&mac, json!({}))],
             gateway,
@@ -444,7 +445,7 @@ mod tests {
             all.as_object_mut()
                 .unwrap()
                 .extend(more.as_object().unwrap().clone());
-            paired(&SigningKey::random(&mut OsRng), all)
+            paired(&SigningKey::generate_from_rng(&mut OsRng), all)
         };
         w.hosts[0].addresses = vec!["192.168.1.5:1".into()];
         w.hosts.push(hub("192.168.1.6:2", json!({})));
@@ -496,7 +497,7 @@ mod tests {
             read(&w.hosts[0], &old, 1000 + OLDEST)["reason"],
             Value::Null
         );
-        let stranger = paired(&SigningKey::random(&mut OsRng), json!({}));
+        let stranger = paired(&SigningKey::generate_from_rng(&mut OsRng), json!({}));
         assert_eq!(read(&stranger, &done, 1010), Value::Null);
         w.hosts[0].notify_on = Some(vec!["answer".into()]);
         let off = w.notices.read(&w.hosts[0], &w.keys, &done, 1010);

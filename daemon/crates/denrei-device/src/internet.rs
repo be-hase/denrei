@@ -7,11 +7,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use denrei_proto::ids::{Signer, b64, id_of};
+use denrei_proto::rng::OsRng;
 use denrei_proto::rtc::{Candidate, CandidateType, Ice};
 use denrei_proto::signed::Signed;
 use denrei_rtc::{AttemptId, Config, EventKind, Reason, Role, Rtc};
 use p256::ecdsa::VerifyingKey;
-use rand_core::{OsRng, RngCore};
+use rand_core::Rng;
 use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::{mpsc, watch};

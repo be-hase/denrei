@@ -8,6 +8,7 @@ use denrei_proto::notify::{
 };
 use denrei_proto::sealed::box_public;
 use p256::SecretKey;
+use p256::elliptic_curve::Generate;
 use tokio::net::TcpListener;
 
 use super::*;
@@ -25,7 +26,7 @@ pub(crate) struct Phone {
 
 impl Phone {
     pub(crate) fn new(d: Device) -> Self {
-        let key = SecretKey::random(&mut OsRng);
+        let key = SecretKey::generate_from_rng(&mut OsRng);
         Self { d, key }
     }
 
@@ -38,7 +39,7 @@ impl Phone {
     }
 
     fn expiring(&self, host: &[u8], enrollment: i64, hubs: Vec<HubRef>, expires: u64) -> Signed {
-        let gateway = box_public(&SecretKey::random(&mut OsRng));
+        let gateway = box_public(&SecretKey::generate_from_rng(&mut OsRng));
         let body = AddressBody {
             v: 1,
             device: b64(&self.d.rec.sign_key),
@@ -76,7 +77,7 @@ fn what_a_device_says_is_checked() {
     let fx = Fixture::new();
     let p = Phone::new(fx.pair("phone"));
     let host = fx.keys.public();
-    let hub = SecretKey::random(&mut OsRng);
+    let hub = SecretKey::generate_from_rng(&mut OsRng);
     let hub_key = b64(&box_public(&hub));
     let named = vec![HubRef {
         host: hub_key.clone(),

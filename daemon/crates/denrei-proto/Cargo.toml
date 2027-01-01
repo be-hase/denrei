@@ -10,6 +10,7 @@ rust-version.workspace = true
 [dependencies]
 aes-gcm.workspace = true
 data-encoding.workspace = true
+getrandom.workspace = true
 hkdf.workspace = true
 hmac.workspace = true
 hpke.workspace = true

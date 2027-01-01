@@ -16,7 +16,7 @@ pub type Id = [u8; 16];
 pub type PubBytes = [u8; 65];
 
 pub fn id_of(key: &VerifyingKey) -> Id {
-    let digest = Sha256::digest(key.to_encoded_point(true).as_bytes());
+    let digest = Sha256::digest(key.to_sec1_point(true).as_bytes());
     let mut id = [0u8; 16];
     id.copy_from_slice(&digest[..16]);
     id
@@ -45,7 +45,7 @@ pub fn unb64(s: &str) -> Result<Vec<u8>, ProtoError> {
 }
 
 pub fn pub_bytes(key: &VerifyingKey) -> PubBytes {
-    let point = key.to_encoded_point(false);
+    let point = key.to_sec1_point(false);
     let mut out = [0u8; 65];
     out.copy_from_slice(point.as_bytes());
     out
@@ -77,8 +77,7 @@ pub fn check_key_pair(sign_key: &[u8], box_key: &[u8]) -> Result<(), ProtoError>
 /// both forms of `s` verify, and give the same transcript.
 pub fn low_s(sig: &[u8]) -> Result<[u8; 64], ProtoError> {
     let sig = Signature::from_slice(sig).map_err(|_| ProtoError::BadSignature)?;
-    let sig = sig.normalize_s().unwrap_or(sig);
-    Ok(sig.to_bytes().into())
+    Ok(sig.normalize_s().to_bytes().into())
 }
 
 /// A P-256 signing key that may live outside this process, as a phone's hardware key store
@@ -145,7 +144,7 @@ mod tests {
         let key = SigningKey::from_slice(&[7u8; 32]).unwrap();
         let other = SigningKey::from_slice(&[8u8; 32]).unwrap();
         let pk = pub_bytes(key.verifying_key());
-        let compressed = key.verifying_key().to_encoded_point(true);
+        let compressed = key.verifying_key().to_sec1_point(true);
         assert!(parse_pub(compressed.as_bytes()).is_err());
         let mut hybrid = pk;
         hybrid[0] = 0x06 | (pk[64] & 1);
@@ -165,7 +164,7 @@ mod tests {
     fn both_forms_of_s_verify_and_normalize_alike() {
         let key = SigningKey::from_slice(&[7u8; 32]).unwrap();
         let sig = Signature::from_slice(&sign(&key, b"m")).unwrap();
-        let low = sig.normalize_s().unwrap_or(sig);
+        let low = sig.normalize_s();
         let (r, s) = low.split_scalars();
         let high = Signature::from_scalars(r, -*s).unwrap();
         let (low, high): ([u8; 64], [u8; 64]) = (low.to_bytes().into(), high.to_bytes().into());

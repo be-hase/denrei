@@ -12,10 +12,11 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 use denrei_proto::ids::{Id, encode_id, id_of, pub_bytes};
+use denrei_proto::rng::OsRng;
 use p256::SecretKey;
 use p256::ecdsa::SigningKey;
+use p256::elliptic_curve::Generate;
 use p256::pkcs8::{DecodePrivateKey, EncodePrivateKey, LineEnding};
-use rand_core::OsRng;
 
 use crate::keychain::Secrets;
 
@@ -330,8 +331,8 @@ impl HostKeys {
             )));
         }
         elsewhere()?;
-        let sign = SecretKey::random(&mut OsRng);
-        let boxk = SecretKey::random(&mut OsRng);
+        let sign = SecretKey::generate_from_rng(&mut OsRng);
+        let boxk = SecretKey::generate_from_rng(&mut OsRng);
         // The box key first: the signing key completes the identity.
         write_atomic(&box_path, &pem(&boxk)?)?;
         write_atomic(&sign_path, &pem(&sign)?)?;
@@ -439,8 +440,8 @@ impl HostKeys {
                 "host keys already exist in the login keychain".into(),
             ));
         }
-        let sign = SecretKey::random(&mut OsRng);
-        let boxk = SecretKey::random(&mut OsRng);
+        let sign = SecretKey::generate_from_rng(&mut OsRng);
+        let boxk = SecretKey::generate_from_rng(&mut OsRng);
         Self::store(kc, &sign, &boxk).map_err(|e| keychain_error("store", e))?;
         Ok(Self::from_keys(sign, boxk))
     }
@@ -562,7 +563,11 @@ mod tests {
         // A box key file of another identity: an error, and nothing is removed, not even
         // the signing key file beside it that matches.
         std::fs::write(&sign, &sign_pem).unwrap();
-        std::fs::write(&boxk, pem(&SecretKey::random(&mut OsRng)).unwrap()).unwrap();
+        std::fs::write(
+            &boxk,
+            pem(&SecretKey::generate_from_rng(&mut OsRng)).unwrap(),
+        )
+        .unwrap();
         assert!(HostKeys::load_from_keychain(dir.path(), &kc).is_err());
         assert!(present(&boxk) && present(&sign));
         assert_eq!(std::fs::read_to_string(&sign).unwrap(), sign_pem);
@@ -761,7 +766,7 @@ mod tests {
         let fifo = dir.path().join("host_box.pem");
         let c = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
-        assert!(!holds(&fifo, &SecretKey::random(&mut OsRng)));
+        assert!(!holds(&fifo, &SecretKey::generate_from_rng(&mut OsRng)));
     }
 
     #[test]
