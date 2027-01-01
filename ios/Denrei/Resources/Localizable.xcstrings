@@ -7883,6 +7883,17 @@
         }
       }
     },
+    "Has characters that don't show. Each is shown by its code, such as ‹U+200B›." : {
+      "comment" : "Above an approval's command or diff",
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "見えない文字が含まれています。‹U+200B›のような記号で示しています。"
+          }
+        }
+      }
+    },
     "slash %@" : {
       "localizations" : {
         "en" : {

@@ -10,6 +10,7 @@ use crate::launches::Launch;
 use crate::rules;
 use crate::settings::Choice;
 use crate::text::{MacText, Text, same};
+use crate::unseen::Unseen;
 
 pub(crate) mod turn {
     pub const IDLE: &str = "idle";
@@ -249,7 +250,8 @@ impl PromptCommand {
     }
 }
 
-/// An approval request, for the card.
+/// An approval request, for the card. Its texts are as they are shown: characters that don't show
+/// are marked in them ([`Unseen`]).
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct Approval {
     pub n: i64,
@@ -268,6 +270,10 @@ pub(crate) struct Approval {
     pub diff_detail: Option<Object>,
     pub command: Option<String>,
     pub cwd: Option<String>,
+    /// The same as it was sent, to compare with the session's.
+    pub cwd_sent: Option<String>,
+    /// A text of it has characters that don't show, which are marked.
+    pub unseen: bool,
     /// The decisions to offer: of those the Mac takes, not `allow_session` when it adds no rule.
     pub options: Vec<String>,
     pub wait_until: i64,
@@ -473,25 +479,31 @@ fn body(o: &Object, sent: &AsSent, json: &str) -> Option<Body> {
             lost: o.on("lost"),
         }),
         "approval.requested" => {
-            let (session_rules, session_rules_known) = rules::read(sent.session_rules);
+            let mut unseen = Unseen::default();
+            let rules = sent.session_rules.map(|json| unseen.json(json));
+            let input = sent.input.map(|json| unseen.json(json));
+            let (session_rules, session_rules_known) = rules::read(rules.as_deref());
             let session_rules_partial = o.on("session_rules_partial");
+            // Marking keeps apart what was sent apart.
             let exact = reads_back(json);
             // Without a rule to add, Allow for this session is Allow under a name that says more.
             let adds = !session_rules.is_empty() || !session_rules_known || session_rules_partial;
             Body::ApprovalRequested(Arc::new(Approval {
                 n: o.long("n")?,
-                tool: o.text("tool"),
-                summary: o.text("summary"),
-                input: raw(sent.input),
+                tool: unseen.text(&o.text("tool")),
+                summary: unseen.text(&o.text("summary")),
+                input: raw(input.as_deref()),
                 session_exact: session_rules_known && !session_rules_partial && exact,
                 session_rules,
                 session_rules_partial,
                 session_rules_known,
-                diff: o.string("diff"),
+                diff: o.str("diff").map(|text| unseen.text(text)),
                 diff_partial: o.on("diff_partial"),
-                diff_detail: o.obj("diff_detail").cloned(),
-                command: o.string("command"),
-                cwd: o.string("cwd"),
+                diff_detail: o.obj("diff_detail").map(|o| unseen.object(o)),
+                command: o.str("command").map(|text| unseen.text(text)),
+                cwd: o.str("cwd").map(|text| unseen.text(text)),
+                cwd_sent: o.string("cwd"),
+                unseen: unseen.found,
                 options: {
                     let options = o.list("options").iter();
                     options

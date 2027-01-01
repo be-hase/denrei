@@ -830,7 +830,7 @@ final class ScenarioRun {
             // Of a key given twice, it is up to the parser which value stays.
             object([
                 "n": .integer(a.n), "tool": .string(a.tool), "summary": .string(a.summary), "input": a.exact ? a.input : nil, "command": text(a.command),
-                "cwd": text(a.cwd), "options": .array(a.options.map { .string($0.rawValue) }), "digest": text(a.digest),
+                "cwd": text(a.cwd), "unseen": flag(a.unseen), "options": .array(a.options.map { .string($0.rawValue) }), "digest": text(a.digest),
                 "displayable": flag(a.displayable), "rules_partial": flag(a.sessionRulesPartial),
                 "rules_say": list(a.sessionRules.map { .string($0.text) }), "rules_known": flag(a.sessionRulesKnown),
                 "session_exact": flag(a.sessionExact),

@@ -553,7 +553,7 @@ impl App {
                 };
                 given(json!({
                     "n": a["n"], "tool": a["tool"], "summary": a["summary"], "input": input,
-                    "command": a["command"], "cwd": a["cwd"], "options": a["options"], "digest": a["digest"],
+                    "command": a["command"], "cwd": a["cwd"], "unseen": a["unseen"], "options": a["options"], "digest": a["digest"],
                     "displayable": a["displayable"], "rules_partial": a["session_rules_partial"],
                     "rules_say": given_list(&a["session_rules"]), "rules_known": a["session_rules_known"],
                     "diff": a["diff"], "session_exact": a["session_exact"],

@@ -98,6 +98,9 @@ struct ApprovalCard: View {
                     }
                 }
             }
+            if approval.unseen {
+                WarningLabel("Has characters that don't show. Each is shown by its code, such as ‹U+200B›.").font(.caption)
+            }
             if approval.displayable {
                 // What will run, in full: the command or the diff, and the whole input
                 // (open by default when there is neither, or the diff isn't all of it).

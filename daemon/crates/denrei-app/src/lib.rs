@@ -34,6 +34,7 @@ mod settings;
 mod side;
 mod tasks;
 mod text;
+mod unseen;
 mod usage;
 
 use std::collections::{BTreeMap, HashMap, HashSet};

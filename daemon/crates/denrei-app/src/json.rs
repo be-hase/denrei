@@ -6,6 +6,8 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde_json::{Map, Value};
 
+use crate::text::composed;
+
 pub type Object = Map<String, Value>;
 
 pub trait Read {
@@ -164,8 +166,8 @@ pub fn compact(json: &str) -> String {
     }
 }
 
-/// Whether no object in `json` has two keys that read as the same: only one of the values would
-/// show. An approval that has such isn't allowed from what is shown of it. (Numbers show as they
+/// Whether no object in `json` has two keys that read as the same, whichever way their accents are
+/// written: only one of the values would show. An approval that has such isn't allowed from what is shown of it. (Numbers show as they
 /// were sent, digit for digit.)
 pub fn reads_back(json: &str) -> bool {
     let bytes = json.as_bytes();
@@ -187,7 +189,7 @@ pub fn reads_back(json: &str) -> bool {
                 if key {
                     let name = serde_json::from_slice::<String>(&bytes[from..=i]).ok();
                     let new = match (name, open.last_mut()) {
-                        (Some(name), Some(Some(keys))) => keys.insert(name),
+                        (Some(name), Some(Some(keys))) => keys.insert(composed(&name).into_owned()),
                         _ => false,
                     };
                     if !new {
@@ -262,6 +264,8 @@ mod tests {
         assert!(!reads_back(r#"{"x":[{"a":1,"a":2}]}"#));
         // The same key, written with an escape.
         assert!(!reads_back("{\"a\":1,\"\\u0061\":2}"));
+        // An accent of its own, which Swift reads as the same key.
+        assert!(!reads_back("{\"\\u00e9\":1,\"e\\u0301\":2}"));
         assert!(!reads_back(r#"{"a":"#));
     }
 }

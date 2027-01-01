@@ -811,6 +811,7 @@ class ScenarioRun(text: String, given: HostConnection? = null) {
                 // Of a key given twice, it is up to the parser which value stays.
                 of(
                     "n" to a.n, "tool" to a.tool, "summary" to a.summary, "input" to a.input.takeIf { a.exact }, "command" to a.command, "cwd" to a.cwd,
+                    "unseen" to a.unseen,
                     "options" to JsonArray(a.options.map(::JsonPrimitive)), "digest" to a.digest, "displayable" to a.displayable,
                     "rules_partial" to a.sessionRulesPartial, "rules_say" to texts(a.sessionRules), "rules_known" to a.sessionRulesKnown,
                     "session_exact" to a.sessionExact, "diff" to a.diff,

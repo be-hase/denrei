@@ -649,6 +649,7 @@ name = "denrei-app"
 version = "0.2.12"
 dependencies = [
  "icu_normalizer",
+ "icu_properties",
  "pulldown-cmark",
  "serde",
  "serde_json",

@@ -510,6 +510,10 @@ data class ApprovalRequest(
     val diffDetail: JsonObject?,
     val command: String?,
     val cwd: String?,
+    /** The same as it was sent, to compare with the session's. */
+    private val cwdSent: String?,
+    /** The texts here have characters that don't show, each marked by its code. */
+    val unseen: Boolean,
     val options: List<String>,
     val waitUntil: Long,
     val displayable: Boolean,
@@ -536,6 +540,8 @@ data class ApprovalRequest(
             diffDetail = o.obj("diff_detail"),
             command = o.str("command"),
             cwd = o.str("cwd"),
+            cwdSent = o.str("cwd_sent"),
+            unseen = o.isOn("unseen"),
             options = o.strings("options"),
             waitUntil = o.long("wait_until") ?: 0,
             displayable = o.isOn("displayable"),
@@ -546,7 +552,7 @@ data class ApprovalRequest(
 
     /** It runs in a directory outside [project], by the parts of the paths as written. */
     fun runsOutside(project: String?): Boolean {
-        if (cwd == null || project.isNullOrEmpty()) return false
+        if (cwdSent == null || project.isNullOrEmpty()) return false
         fun parts(path: String): List<String> {
             val out = mutableListOf<String>()
             for (part in path.split('/')) {
@@ -559,7 +565,7 @@ data class ApprovalRequest(
             return out
         }
         val dir = parts(project)
-        return parts(cwd).take(dir.size) != dir
+        return parts(cwdSent).take(dir.size) != dir
     }
 }
 

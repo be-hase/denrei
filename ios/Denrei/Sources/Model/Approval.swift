@@ -25,6 +25,10 @@ struct ApprovalRequest: Decodable {
     let command: String?
     /// The directory the tool would run in, when the agent says.
     let cwd: String?
+    /// The same as it was sent, to compare with the session's.
+    private let cwdSent: String?
+    /// The texts here have characters that don't show, each marked by its code.
+    let unseen: Bool
     let options: [Decision]
     /// Daemon time after which the request is handed back to the Mac.
     let waitUntil: Int64
@@ -41,14 +45,14 @@ struct ApprovalRequest: Decodable {
     private enum CodingKeys: String, CodingKey {
         case n, tool, summary, given = "input", sessionRules = "session_rules", sessionRulesPartial = "session_rules_partial"
         case sessionRulesKnown = "session_rules_known", sessionExact = "session_exact", diff, diffPartial = "diff_partial"
-        case diffDetail = "diff_detail", command, cwd, options, waitUntil = "wait_until", displayable, digest, exact
+        case diffDetail = "diff_detail", command, cwd, cwdSent = "cwd_sent", unseen, options, waitUntil = "wait_until", displayable, digest, exact
     }
 
     /// Whether the request runs in a directory outside `projectDir` (the session's), by the
     /// paths' components: a subdirectory of the project is inside it. Paths are compared as
     /// written, so a symlink into the project still counts as outside.
     func runsOutside(_ projectDir: String?) -> Bool {
-        guard let cwd, let projectDir, !projectDir.isEmpty else { return false }
+        guard let cwd = cwdSent, let projectDir, !projectDir.isEmpty else { return false }
         let parts = { (p: String) in URL(fileURLWithPath: p).standardizedFileURL.pathComponents }
         let dir = parts(projectDir), here = parts(cwd)
         return !(here.count >= dir.count && Array(here.prefix(dir.count)) == dir)
