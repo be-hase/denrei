@@ -3,6 +3,7 @@ package dev.hsbrysk.denrei.ui
 import android.text.format.DateFormat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -37,6 +38,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -74,9 +77,10 @@ fun ApprovalCard(
         (session.card as? CardState)?.takeIf { it.n == approval.n && it.digest == approval.digest }
             ?: CardState(approval.n, approval.digest).also { session.card = it }
     }
+    val uncovered = rememberUncovered()
     val name = tr("Approval for %@: %@", approval.tool, approval.command ?: approval.summary)
-    val card = @Composable { modifier: Modifier, capped: Boolean ->
-        Card(approval, agent, project, actionable, atMac, state, capped, modifier) { decision, reason ->
+    val card = @Composable { modifier: Modifier, capped: Boolean, over: Uncovered ->
+        Card(approval, agent, project, actionable, atMac, state, capped, over.covered, modifier) { decision, reason ->
             state.busy = true
             main.launch {
                 try {
@@ -91,7 +95,8 @@ fun ApprovalCard(
         }
     }
     Surface(
-        Modifier.fillMaxWidth().padding(horizontal = sideMargin, vertical = 8.dp).semantics { contentDescription = name },
+        Modifier.fillMaxWidth().padding(horizontal = sideMargin, vertical = 8.dp).semantics { contentDescription = name }
+            .onGloballyPositioned { uncovered.bounds = it.boundsInWindow() },
         RoundedCornerShape(16.dp), border = BorderStroke(1.dp, signals.attention.copy(alpha = 0.6f)),
     ) {
         // Not while a reason is being written here: its keyboard takes the room.
@@ -100,12 +105,16 @@ fun ApprovalCard(
                 Text(tr("Review %@", approval.tool), maxLines = 1, overflow = Ellipsis)
             }
         } else {
-            card(Modifier.heightIn(max = maxOf(room, 140.dp)).verticalScroll(rememberScrollState()), true)
+            card(Modifier.heightIn(max = maxOf(room, 140.dp)).verticalScroll(rememberScrollState()), true, uncovered)
         }
     }
     if (state.reviewing) {
         FullSheet(tr("Approval"), { state.reviewing = false }) { padding ->
-            card(Modifier.padding(padding).verticalScroll(rememberScrollState()), false)
+            // In a window of its own.
+            val here = rememberUncovered()
+            Box(Modifier.onGloballyPositioned { here.bounds = it.boundsInWindow() }) {
+                card(Modifier.padding(padding).verticalScroll(rememberScrollState()), false, here)
+            }
         }
     }
 }
@@ -129,6 +138,8 @@ private fun Card(
     atMac: Boolean,
     state: CardState,
     capped: Boolean,
+    /** Another app's window was over it at the last touch, which was dropped. */
+    covered: Boolean,
     modifier: Modifier,
     send: (String, String?) -> Unit,
 ) = Column(modifier.padding(14.dp), Arrangement.spacedBy(8.dp)) {
@@ -137,6 +148,8 @@ private fun Card(
         Text(approval.tool, Modifier.weight(1f).semantics { heading() }, fontWeight = FontWeight.Bold)
         TimeLeft(approval.waitUntil, atMac)
     }
+    if (approval.unseen) Warned(tr("Has characters that don't show. Each is shown by its code, such as ‹U+200B›."))
+    if (covered) Warned(tr("Another app is showing over this one. Close it to answer."))
     if (!approval.displayable) {
         Text(approval.summary, style = MaterialTheme.typography.bodyMedium)
         Quiet(tr("This request is too large to show here. Answer it at the Mac."))

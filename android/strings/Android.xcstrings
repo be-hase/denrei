@@ -29,6 +29,16 @@
         }
       }
     },
+    "Another app is showing over this one. Close it to answer." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ほかのアプリが上に重なって表示されています。閉じてから操作してください。"
+          }
+        }
+      }
+    },
     "Apple's push service couldn't be reached, so notifications aren't set up yet. The app tries again the next time you open it." : {
       "localizations" : {
         "en" : {
