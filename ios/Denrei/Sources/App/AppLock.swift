@@ -7,30 +7,34 @@ import SwiftUI
 @Observable
 final class AppLock {
     private(set) var locked: Bool
-    private var backgroundedAt: Date?
+    /// On a clock that goes on while the device sleeps, and that setting the time doesn't move. It
+    /// starts anew with the device, but so does the app, which is then locked.
+    private var backgroundedAt: ContinuousClock.Instant?
     /// Counts the times the app left the foreground: what was confirmed before one isn't
     /// carried on after it.
     private(set) var departures = 0
 
     /// Asks the device's owner, with the reason shown.
     @ObservationIgnored private let asks: (String) async -> Bool
+    @ObservationIgnored private let now: () -> ContinuousClock.Instant
 
-    init(asks: @escaping (String) async -> Bool = AppLock.authenticate) {
+    init(asks: @escaping (String) async -> Bool = AppLock.authenticate, now: @escaping () -> ContinuousClock.Instant = { .now }) {
         locked = Settings.shared.appLock
         self.asks = asks
+        self.now = now
     }
 
     /// Whether the app is asking for Face ID: its prompt makes the app inactive.
     private(set) static var authenticating = false
 
     func didEnterBackground() {
-        backgroundedAt = .now
+        backgroundedAt = now()
         departures += 1
     }
 
     func willEnterForeground() {
         guard Settings.shared.appLock, let at = backgroundedAt else { return }
-        if Date.now.timeIntervalSince(at) >= Double(Settings.shared.appLockAfterMinutes) * 60 {
+        if now() - at >= .seconds(Settings.shared.appLockAfterMinutes * 60) {
             locked = true
         }
         backgroundedAt = nil

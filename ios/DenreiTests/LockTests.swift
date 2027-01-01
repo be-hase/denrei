@@ -67,6 +67,25 @@ final class LockTests {
             identity: { SoftwareDeviceKeys().deviceKeys }, open: { _, hosts, _ in FakeDevice(hosts: hosts) })
     }
 
+    /// By the time that passed, whatever the device's clock was set to in between.
+    @Test func itLocksAfterTheTimeThatPassed() {
+        let start = ContinuousClock.now
+        var passed = Duration.zero
+        Settings.shared.appLock = false
+        let lock = AppLock(now: { start + passed })
+        (Settings.shared.appLock, Settings.shared.appLockAfterMinutes) = (true, 5)
+        lock.didEnterBackground()
+        passed = .seconds(299)
+        lock.willEnterForeground()
+        #expect(!lock.locked)
+        lock.didEnterBackground()
+        passed += .seconds(300)
+        lock.willEnterForeground()
+        #expect(lock.locked)
+        // Started anew, as after the device was: locked from the start.
+        #expect(AppLock().locked)
+    }
+
     /// A sheet that nothing closes, such as a diff's.
     @Test func theLockScreenIsOverWhatIsOpen() async throws {
         let scene = try #require(window.windowScene)

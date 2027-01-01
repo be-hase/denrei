@@ -333,6 +333,7 @@ Besides the table, Settings covers these:
 - **Notifications**, the first section, has the two switches for all Macs, and what is in the way of them ([Notifications](#notifications)). It is there in a build with a gateway's notification key.
 - **Appearance** is for all of the app: its sheets, menus and alerts, and the lock screen. The widget, the share sheet and the screen shown while the app starts look as the device does.
 - **The app switcher.** With the app lock on, a cover hides the app, its sheets included, whenever it isn't in front, so the app switcher shows nothing of a conversation. Face ID's own prompt doesn't bring it up.
+- **The time in the background** is what passed, asleep or not, whatever the device's clock is set to. An app that starts anew, after a restart of the device say, is locked.
 - **The lock screen** is a window over the app's own, so nothing that is open shows above it or takes what is typed. The sheets where something is chosen or written close when the app locks. What was being written is there when they are opened again: New Session as it was filled in, the search of its conversations, the pairing link and the device name, and a session's new name. Except for what is kept unsent, it is in memory only. Closing them by hand gives it up.
 - **Turning a protection off** (the app lock, a longer lock time, Face ID for approvals) asks for Face ID or the passcode first. Both protections need a device passcode.
 - **About**, the last section, holds what isn't a setting:
