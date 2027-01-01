@@ -665,6 +665,7 @@ impl Item {
                 input: call.input.clone(),
                 diff: call.diff.clone(),
                 diff_detail: call.diff_detail.clone(),
+                subagent: false,
                 end: ToolEnd {
                     ok: call.ok,
                     untold: call.ok.is_none() && !call.open,

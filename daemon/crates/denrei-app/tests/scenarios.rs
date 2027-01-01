@@ -641,10 +641,14 @@ impl Shown {
         match what.as_str() {
             "add" => self.rows.push(value.as_object().unwrap().clone()),
             "set" => self.rows[at()] = with(),
-            "tool" => self.rows[at()]["tool"]
-                .as_object_mut()
-                .unwrap()
-                .extend(with()),
+            "tool" => {
+                let tool = self.rows[at()]["tool"].as_object_mut().unwrap();
+                // All of its end is new: what was left out is no longer so.
+                for key in ["ok", "untold", "denied", "excerpt", "image"] {
+                    tool.remove(key);
+                }
+                tool.extend(with());
+            }
             "fate" => {
                 let row = &mut self.rows[at()];
                 row.remove("delivery");

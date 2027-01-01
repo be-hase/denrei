@@ -1,0 +1,22 @@
+{
+  "about": "Calls whose turn ended without their result: with Claude Code they are over, and how they went isn't known, unless it comes after all; a background subagent's go on until the Mac says it was stopped, and a command of Codex's can go on after its turn.",
+  "steps": [
+    {"mac": {"t": "welcome", "host": {"name": "Desk"}, "clock": 1765700000000, "sessions": [{"id": "claude:a", "agent": "claude", "cwd": "/src/shop", "surface": "launched", "rc": true, "status": "active", "turn": "idle", "launch": {"id": "l-claude", "held": "daemon"}}, {"id": "codex:b", "agent": "codex", "cwd": "/src/shop", "surface": "launched", "rc": true, "status": "active", "turn": "idle", "launch": {"id": "l-codex", "held": "daemon"}}]}},
+    {"mac": {"t": "caught_up"}},
+    {"mac": {"t": "event", "s": "claude:a", "seq": 1, "at": 1765700001000, "kind": "turn.updated", "state": "running", "gen": 1, "origin": "device"}},
+    {"mac": {"t": "event", "s": "claude:a", "seq": 2, "at": 1765700002000, "kind": "tool.started", "tool_use_id": "t1", "name": "Bash", "summary": "Bash: npm test", "input": {"command": "npm test"}}},
+    {"mac": {"t": "event", "s": "claude:a", "seq": 3, "at": 1765700003000, "kind": "turn.updated", "state": "idle", "gen": 1, "origin": "device"}},
+    {"mac": {"t": "event", "s": "claude:a", "seq": 4, "at": 1765700004000, "kind": "notice", "level": "warn", "code": "turn.stopped", "text": "The turn was interrupted: the Denrei daemon restarted.", "detail": {"code": "turn_interrupted"}}},
+    {"mac": {"t": "event", "s": "claude:a", "seq": 5, "at": 1765700005000, "kind": "turn.updated", "state": "running", "gen": 2, "origin": "device"}},
+    {"mac": {"t": "event", "s": "claude:a", "seq": 6, "at": 1765700006000, "kind": "tool.started", "tool_use_id": "t2", "name": "Bash", "summary": "Bash: npm run lint", "input": {"command": "npm run lint"}}},
+    {"mac": {"t": "event", "s": "claude:a", "seq": 7, "at": 1765700007000, "kind": "turn.updated", "state": "running", "gen": 3, "origin": "device"}},
+    {"mac": {"t": "event", "s": "claude:a", "seq": 8, "at": 1765700008000, "kind": "tool.finished", "tool_use_id": "t2", "ok": true, "excerpt": "clean"}},
+    {"mac": {"t": "event", "s": "claude:a", "seq": 9, "at": 1765700009000, "kind": "tool.started", "tool_use_id": "s1", "name": "Grep", "summary": "Grep: cart", "input": {"pattern": "cart"}, "subagent": true}},
+    {"mac": {"t": "event", "s": "claude:a", "seq": 10, "at": 1765700010000, "kind": "turn.updated", "state": "idle", "gen": 3, "origin": "device"}},
+    {"mac": {"t": "event", "s": "claude:a", "seq": 11, "at": 1765700011000, "kind": "notice", "level": "warn", "code": "background.stopped", "text": "Denrei on the Mac restarted, which stopped what ran in the background: Look for unused styles", "detail": {"code": "background_stopped_by_restart", "what": "Look for unused styles"}}},
+    {"mac": {"t": "event", "s": "codex:b", "seq": 1, "at": 1765700001000, "kind": "turn.updated", "state": "running", "gen": 1, "origin": "device"}},
+    {"mac": {"t": "event", "s": "codex:b", "seq": 2, "at": 1765700002000, "kind": "tool.started", "tool_use_id": "c1", "name": "Bash", "summary": "Bash: npm run dev", "input": {"command": "npm run dev"}}},
+    {"mac": {"t": "event", "s": "codex:b", "seq": 3, "at": 1765700003000, "kind": "turn.updated", "state": "idle", "gen": 1, "origin": "device"}},
+    {"mac": {"t": "event", "s": "codex:b", "seq": 4, "at": 1765700004000, "kind": "tool.finished", "tool_use_id": "c1", "ok": false, "excerpt": "killed"}}
+  ]
+}

@@ -1143,6 +1143,7 @@ impl Session {
             input,
             diff,
             diff_detail,
+            subagent,
         } = tool;
         self.running.retain(|c| id.is_none() || c.id != id);
         self.running.push(Call {
@@ -1163,6 +1164,7 @@ impl Session {
                 input,
                 diff,
                 diff_detail,
+                subagent,
                 end: ToolEnd::default(),
             },
         );
@@ -1181,7 +1183,7 @@ impl Session {
         if let Some(call) = call {
             self.running.remove(call);
         }
-        if let Some(i) = self.rows.running_tool(body.id.as_deref()) {
+        if let Some(i) = self.rows.unended_tool(body.id.as_deref()) {
             let end = ToolEnd {
                 ok: (!body.lost).then_some(body.ok),
                 untold: body.lost,
@@ -1199,6 +1201,7 @@ impl Session {
                 input: None::<Raw>,
                 diff: None,
                 diff_detail: None,
+                subagent: false,
                 end: ToolEnd {
                     ok: Some(body.ok),
                     excerpt: body.excerpt,
@@ -1236,14 +1239,25 @@ impl Session {
         if state == turn::IDLE {
             self.turn_gen = None;
             self.turn_since = None;
-            self.running.clear();
+            self.calls_over();
         } else if self.turn_gen != Some(generation) {
             // A new turn: the last one's tools aren't running (its idle may be missed).
             if self.turn_gen.is_some() {
-                self.running.clear();
+                self.calls_over();
             }
             self.turn_gen = Some(generation);
             self.turn_since = Some(at);
+        }
+    }
+
+    /// The turn is over, and its tools with it. Claude Code gives each call's result within the
+    /// turn, so one still without has none: the process ended, or the daemon restarted. A
+    /// background subagent's goes on, until the Mac says that it was stopped (`notice`). So
+    /// does a command of Codex's, which is told of once it is over.
+    fn calls_over(&mut self) {
+        self.running.clear();
+        if self.summary.agent() == "claude" {
+            self.rows.end_running_tools(false);
         }
     }
 
@@ -1367,6 +1381,16 @@ impl Session {
 
     fn notice(&mut self, id: String, at: i64, body: Notice) {
         let text = body.text.user();
+        // The agent's process is gone, and its subagents with it.
+        let gone = body.code == "background.stopped"
+            || body
+                .text
+                .detail
+                .as_ref()
+                .is_some_and(|d| d.str("code") == Some("turn_interrupted"));
+        if gone && self.summary.agent() == "claude" {
+            self.rows.end_running_tools(true);
+        }
         match body.code.as_str() {
             "turn.stopped" => self.turn_stopped = true,
             // Changed a few times in a row, they are said once: the composer shows what they are.

@@ -118,6 +118,9 @@ pub(crate) struct Tool {
     pub diff: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diff_detail: Option<Object>,
+    /// A subagent's, which can go on after the turn.
+    #[serde(skip)]
+    pub subagent: bool,
     #[serde(flatten)]
     pub end: ToolEnd,
 }
@@ -203,6 +206,7 @@ pub(crate) enum KeptKind {
         ok: Option<bool>,
         untold: bool,
         denied: bool,
+        subagent: bool,
         /// When it has a diff.
         edit: Option<Edit>,
     },
@@ -290,6 +294,7 @@ impl Rows {
                     ok: t.end.ok,
                     untold: t.end.untold,
                     denied: t.end.denied,
+                    subagent: t.subagent,
                     edit: t.diff.as_deref().map(|diff| {
                         let about = match &t.name {
                             Text::Plain(name) => about(name, &t.summary),
@@ -389,6 +394,38 @@ impl Rows {
             matches!(&r.kind, KeptKind::Tool { id: tool, ok: None, untold: false, .. }
                 if tool.as_deref() == id)
         })
+    }
+
+    /// The call of tool use `id` that runs, or one taken for over without a result that has one
+    /// after all.
+    pub fn unended_tool(&self, id: Option<&str>) -> Option<usize> {
+        self.running_tool(id).or_else(|| {
+            self.kept.iter().rposition(|r| {
+                matches!(&r.kind, KeptKind::Tool { id: tool, ok: None, untold: true, .. }
+                    if id.is_some() && tool.as_deref() == id)
+            })
+        })
+    }
+
+    /// The calls shown as running are over, and how they went isn't known. Those of subagents
+    /// too with `subagents`.
+    pub fn end_running_tools(&mut self, subagents: bool) {
+        let running: Vec<usize> = (0..self.kept.len())
+            .filter(|&i| {
+                matches!(
+                    self.kept[i].kind,
+                    KeptKind::Tool { ok: None, untold: false, subagent, .. }
+                        if subagents || !subagent
+                )
+            })
+            .collect();
+        for i in running {
+            let end = ToolEnd {
+                untold: true,
+                ..ToolEnd::default()
+            };
+            self.end_tool(i, end);
+        }
     }
 
     /// The latest call `id` of the tool `name` whose end isn't known.

@@ -363,6 +363,8 @@ pub(crate) struct ToolStarted {
     pub input: Option<Raw>,
     pub diff: Option<String>,
     pub diff_detail: Option<Object>,
+    /// A subagent's.
+    pub subagent: bool,
 }
 
 pub(crate) struct ToolFinished {
@@ -470,6 +472,7 @@ fn body(o: &Object, sent: &AsSent, json: &str) -> Option<Body> {
             input: raw(sent.input),
             diff: o.string("diff"),
             diff_detail: o.obj("diff_detail").cloned(),
+            subagent: o.on("subagent"),
         }),
         "tool.finished" => Body::ToolFinished(ToolFinished {
             id: o.string("tool_use_id"),
