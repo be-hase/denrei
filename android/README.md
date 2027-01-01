@@ -55,6 +55,8 @@ Pair the phone with adb once: tap **Pair device with pairing code** in **Wireles
 ANDROID_ADB_SERVER_PORT=5099 <sdk>/platform-tools/adb pair <address>:<port>
 ```
 
+Turn **Wireless debugging** off when nothing is being installed: while it is on, a computer paired with the phone can control it. The script stops the adb server it started, and leaves one that was running before.
+
 ## In an emulator
 
 `scripts/android-emulator.py` runs a daemon with fake agents, and pairs the debug app with it. Its header says how.

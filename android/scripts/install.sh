@@ -16,7 +16,8 @@
 # it never removes an app.
 #
 # adb gets a server on a port of its own, 5099 or ANDROID_ADB_SERVER_PORT: one that something else
-# started may not be allowed on the local network, and then finds no phone.
+# started may not be allowed on the local network, and then finds no phone. The script stops the
+# server when it ends, unless one was there before.
 set -euo pipefail
 
 android=$(cd "$(dirname "$0")/.." && pwd)
@@ -40,6 +41,9 @@ phones() {
 
 # Looked for before the build, which takes longer. adb connects to a paired phone by itself, a few
 # seconds after its server starts.
+if ! nc -z 127.0.0.1 "$ANDROID_ADB_SERVER_PORT" 2>/dev/null; then
+  trap '"$adb" kill-server >/dev/null 2>&1 || true' EXIT
+fi
 "$adb" start-server
 phone=
 for _ in $(seq 20); do
@@ -66,3 +70,4 @@ one "$(phones)"
 echo "== installing on $model"
 "$adb" -s "$phone" install -r "$android/app/build/outputs/apk/release/app-release.apk" </dev/null
 echo "Installed Denrei ($commit) on $model"
+echo "Turn off the phone's wireless debugging until the next time: while it is on, a paired computer can control the phone."
