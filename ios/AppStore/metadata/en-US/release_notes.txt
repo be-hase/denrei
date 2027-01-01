@@ -5,5 +5,6 @@
 • You can give a Mac a name of your own.
 • New Session starts with your latest three directories. The others are in All Directories. When you switch to another Mac there, what you wrote comes along.
 • Notifications are chosen once for all your Macs, in Settings > Notifications. If you had chosen differently for each Mac, one that was on for any of them is now on for all.
+• Choose a light or dark look in Settings > Appearance.
 • Searching past conversations finds the words of a title in any order.
 • "Allow for this session" is left out where it would do the same as "Allow".
