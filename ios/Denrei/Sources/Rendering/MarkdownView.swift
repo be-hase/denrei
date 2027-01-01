@@ -57,7 +57,11 @@ func inlineMarkdown(_ text: String, code: Font = .callout.monospaced()) -> Attri
     }
     // Each link whole, however its words are written.
     for (link, range) in out.runs[\.link].reversed() {
-        guard let link, let line = fileLine(link) else { continue }
+        guard let link else { continue }
+        guard let line = fileLine(link) else {
+            if !link.opensOutside { out[range].link = nil }
+            continue
+        }
         out[range].link = nil
         out[range].font = code
         out[range].backgroundColor = tint
@@ -69,6 +73,12 @@ func inlineMarkdown(_ text: String, code: Font = .callout.monospaced()) -> Attri
         }
     }
     return out
+}
+
+extension URL {
+    /// A link of a reply or a page may open it: on the web, or a mail to write. Another kind could
+    /// make a call, or start something in an app.
+    var opensOutside: Bool { ["http", "https", "mailto"].contains(scheme?.lowercased()) }
 }
 
 /// The line `link` names in a file on the Mac (`nil` within: none); `nil` for a link that says

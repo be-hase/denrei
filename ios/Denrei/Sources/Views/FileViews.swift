@@ -250,7 +250,7 @@ extension PageLoader: WKNavigationDelegate, WKUIDelegate {
     }
 
     private func open(_ url: URL) {
-        guard ["http", "https", "mailto"].contains(url.scheme?.lowercased()) else { return }
+        guard url.opensOutside else { return }
         UIApplication.shared.open(url)
     }
 

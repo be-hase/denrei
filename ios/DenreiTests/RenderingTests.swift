@@ -65,8 +65,20 @@ struct MarkdownParserTests {
         #expect(shown("[README.md](docs/README.md)") == ("README.md", 0))
         #expect(shown("[logo](a.svg#Logo)") == ("logo", 0))
         #expect(shown("[**Foo**.swift](/Users/me/Foo.swift#L42)") == ("Foo.swift:42", 0))
-        #expect(shown("[below](#below)") == ("below", 1))
+        #expect(shown("[below](#below)") == ("below", 0))
         #expect(shown("[docs](https://example.com/a:12#L3)") == ("docs", 1))
+    }
+
+    @Test func aLinkOpensTheWebOrAMailAndNothingElse() {
+        func opens(_ link: String) -> Bool {
+            let text = inlineMarkdown("[here](\(link))")
+            #expect(String(text.characters) == "here")
+            return text.runs.contains { $0.link != nil }
+        }
+        #expect(["https://example.com", "http://example.com", "HTTPS://example.com", "mailto:a@example.com"].allSatisfy(opens))
+        #expect(!["tel:117", "sms:117", "facetime:a@example.com", "shortcuts://run-shortcut?name=a", "denrei://pair?v=2", "javascript:alert(1)",
+                  "data:text/html,a"].contains(where: opens))
+        #expect(inlineMarkdown("<tel:117>").runs.allSatisfy { $0.link == nil })
     }
 
     @Test func aBreakInACellIsOneButNotInCode() {
