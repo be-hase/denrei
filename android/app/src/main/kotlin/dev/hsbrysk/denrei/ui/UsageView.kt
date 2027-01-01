@@ -87,7 +87,7 @@ private fun UsageRow(title: String, percent: Int?, detail: String? = null, drawi
 private fun UsageBar(percent: Int, room: MacUsage.Room) {
     Box(Modifier.fillMaxWidth().height(8.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHighest)) {
         val color = when (room) {
-            MacUsage.Room.ENOUGH -> MaterialTheme.colorScheme.primary
+            MacUsage.Room.ENOUGH -> signals.green
             MacUsage.Room.LOW -> signals.attention
             MacUsage.Room.VERY_LOW -> signals.red
         }

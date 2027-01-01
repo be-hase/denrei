@@ -110,7 +110,7 @@ private struct UsageBar: View {
 
     private var color: Color {
         switch room {
-        case .enough: .accentColor
+        case .enough: .green
         case .low: .attentionMark
         case .veryLow: .red
         }
