@@ -182,11 +182,12 @@ fun SessionsScreen(screens: Screens) {
                 Column(Modifier.heightIn(min = 1.dp)) {
                     model.notice?.let { Notice(it) }
                     if (model.hosts.isEmpty()) NoMacs(screens.pair)
-                    val one = listed.singleOrNull()
-                    if (one != null && !one.online) {
-                        ConnectionCard(one, named = model.hosts.size > 1, showsSessions = one.sessions.isNotEmpty())
-                    } else if (listed.isNotEmpty() && listed.none { it.online }) {
-                        Connections(listed)
+                    // Why there is no Mac to use, once none is being connected to. Until then the title
+                    // and the dots above the list say that it is under way, and the list stays where it is.
+                    if (listed.any { it.failed } && listed.all { it.away }) {
+                        val one = listed.singleOrNull()
+                        if (one == null) Connections(listed)
+                        else ConnectionCard(one, named = model.hosts.size > 1, showsSessions = one.sessions.isNotEmpty())
                     }
                     FromTheMac(listed, screens)
                     Starting(listed, screens) { host, launch -> asked = Asked.EndLaunch(host, launch) }
@@ -207,14 +208,19 @@ fun SessionsScreen(screens: Screens) {
                 item("ended") { EndedTitle(ended.size, showsEnded) { endedShown = !showsEnded } }
                 if (showsEnded) items(ended, SessionModel::key) { Row(it) }
             }
-            // Not while one is still being asked.
-            val settled = listed.any { it.online } && listed.all { it.online || it.away }
-            if (settled && listed.all { host -> host.sessions.isEmpty() && host.launches.values.none { it.state == Launch.STARTING } }) {
+            val connecting = listed.any { !it.online && !it.away }
+            if ((connecting || listed.any { it.online }) &&
+                listed.all { host -> host.sessions.isEmpty() && host.launches.values.none { it.state == Launch.STARTING } }
+            ) {
                 item("empty") {
-                    Empty(
-                        Icons.Default.Terminal, tr("No sessions"),
-                        tr("Tap + to start a new session, or to resume a past conversation."),
-                    )
+                    if (connecting) {
+                        Connecting()
+                    } else {
+                        Empty(
+                            Icons.Default.Terminal, tr("No sessions"),
+                            tr("Tap + to start a new session, or to resume a past conversation."),
+                        )
+                    }
                 }
             }
         }
@@ -319,7 +325,17 @@ private fun NewSessionButton(host: HostConnection?, open: (HostConnection) -> Un
     ) { Icon(Icons.Default.Add, tr("New Session")) }
 }
 
-/** The Macs listed, while none of them is online: how each is. */
+/** In place of the sessions, while there are none to list yet. */
+@Composable
+private fun Connecting() = Column(
+    Modifier.fillMaxWidth().padding(vertical = 56.dp).semantics(mergeDescendants = true) {},
+    Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally,
+) {
+    Spinner(36.dp)
+    Quiet(tr("Connecting…"))
+}
+
+/** The Macs listed, when none of them could be connected to: how each is. */
 @Composable
 private fun Connections(hosts: List<HostConnection>) = Group {
     val model = LocalShell.current.model
@@ -327,7 +343,7 @@ private fun Connections(hosts: List<HostConnection>) = Group {
         if (i > 0) Line()
         ListRow(
             null, leading = { HostIcon(host) },
-            trailing = { if (host.shown is HostConnection.State.Failed) SmallButton(tr("Try Again")) { model.connect(host.id) } },
+            trailing = { if (host.failed) SmallButton(tr("Try Again")) { model.connect(host.id) } },
         ) {
             Text(host.name, maxLines = 1, overflow = Ellipsis, style = MaterialTheme.typography.titleMedium)
             Quiet(ConnectionText.title(host))

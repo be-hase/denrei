@@ -154,6 +154,8 @@ final class HostConnection: Identifiable {
     var shown: State { state == .connecting ? missed ?? state : state }
     /// Not connected, as shown.
     var away: Bool { shown != .online && shown != .connecting }
+    /// The last try failed, as shown.
+    var failed: Bool { if case .failed = shown { true } else { false } }
     /// Denrei for Mac's version, once it said so in this run of the app.
     private(set) var version: String?
     /// How much of the Mac is in use, asked for while its page is open.

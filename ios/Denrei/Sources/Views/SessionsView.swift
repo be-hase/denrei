@@ -201,14 +201,7 @@ struct SessionsView: View {
                     }
                 }
             }
-            if hosts.contains(where: { $0.state == .online }),
-               hosts.allSatisfy({ $0.sessions.isEmpty && !$0.launches.values.contains { $0.state == .starting } }) {
-                ContentUnavailableView(
-                    "No sessions",
-                    systemImage: "terminal",
-                    description: Text("Tap + to start a new session, or to resume a past conversation.")
-                )
-            }
+            if hosts.allSatisfy({ $0.sessions.isEmpty && !$0.launches.values.contains { $0.state == .starting } }) { noSessions }
         }
         .listSectionSpacing(.compact)
         .contentMargins(.top, 4, for: .scrollContent)
@@ -226,14 +219,35 @@ struct SessionsView: View {
         if gone(endingLaunch?.host) { endingLaunch = nil }
     }
 
-    /// How connecting goes: of the one Mac listed, or of all of them while there is none to use.
+    /// Why there is no Mac to use, once none is being connected to. Until then the title and the
+    /// dots above the list say that it is under way, and the list stays where it is.
     @ViewBuilder private var connections: some View {
-        if let only = hosts.first, !several {
-            if only.state != .online {
+        if hosts.contains(where: \.failed), hosts.allSatisfy(\.away) {
+            if let only = hosts.first, !several {
                 Section { ConnectionCard(host: only, named: model.hosts.count > 1, showsSessions: !only.sessions.isEmpty) }
+            } else {
+                Section { ForEach(hosts) { UnconnectedRow(host: $0) } }
             }
-        } else if !hosts.contains(where: { $0.state == .online }) {
-            Section { ForEach(hosts) { UnconnectedRow(host: $0) } }
+        }
+    }
+
+    /// In place of the sessions, when there are none to list.
+    @ViewBuilder private var noSessions: some View {
+        if hosts.contains(where: { $0.shown == .connecting }) {
+            VStack(spacing: 12) {
+                ProgressView().controlSize(.large)
+                Text("Connecting…").foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 56)
+            .listRowBackground(Color.clear)
+            .accessibilityElement(children: .combine)
+        } else if hosts.contains(where: { $0.state == .online }) {
+            ContentUnavailableView(
+                "No sessions",
+                systemImage: "terminal",
+                description: Text("Tap + to start a new session, or to resume a past conversation.")
+            )
         }
     }
 
@@ -465,7 +479,7 @@ private struct UnconnectedRow: View {
                 Text(ConnectionText.detail(host) ?? ConnectionText.title(host)).font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
-            if case .failed = host.shown {
+            if host.failed {
                 Button("Try Again") { model.connect(host.id) }
                     .buttonStyle(.bordered)
                     .buttonBorderShape(.capsule)

@@ -90,6 +90,9 @@ class HostConnection(record: JsonObject, private val core: Core, private val kep
     /** Not connected, as shown. */
     val away get() = shown != State.Online && shown != State.Connecting
 
+    /** The last try failed, as shown. */
+    val failed get() = shown is State.Failed
+
     /** Denrei for Mac's version, once it said so in this run of the app. */
     var version by mutableStateOf<String?>(null)
         private set

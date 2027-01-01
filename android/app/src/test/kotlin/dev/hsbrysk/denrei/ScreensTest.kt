@@ -198,6 +198,13 @@ class ScreensTest {
             model.hosts[1].event("state", """{"state":"offline"}""")
             model.hosts[1].event("state", """{"state":"connecting"}""")
         }
+        visit("list-reconnecting", null) {
+            others()
+            for (each in model.hosts) {
+                each.event("state", """{"state":"offline"}""")
+                each.event("state", """{"state":"connecting"}""")
+            }
+        }
         visit("new-session-several", null) {
             others()
             tap("New Session")

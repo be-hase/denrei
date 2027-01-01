@@ -169,6 +169,20 @@ class TabsTest {
     }
 
     @Test
+    fun theListSaysWhyThereIsNoMacOnlyOnceNoneIsBeingConnectedTo() {
+        connect()
+        for (host in model.hosts) host.event("state", """{"state":"connecting"}""")
+        compose.waitForIdle()
+        assertTrue(shows("Shorten the page titles") && !shows("Try Again"))
+        model.hosts[0].event("state", """{"state":"failed","error":{"code":"no_answer"}}""")
+        compose.waitForIdle()
+        assertTrue(!shows("Try Again"))
+        model.hosts[1].event("state", """{"state":"failed","error":{"code":"no_answer"}}""")
+        compose.waitForIdle()
+        assertTrue(shows("Try Again"))
+    }
+
+    @Test
     fun aMacsPageAsksHowMuchOfItIsInUse() {
         asks = true
         connect()

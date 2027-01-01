@@ -26,6 +26,10 @@ enum Demo: String {
     case thinking
     /// A Mac in each state of its connection, and one being removed from.
     case connections
+    /// The app is back in front: every Mac is being connected to again.
+    case reconnecting
+    /// The app was just started: two Macs are being connected to, and nothing is known of them yet.
+    case connecting
     /// No Mac paired.
     case empty
     /// A Codex session in its auto-review mode, besides the others.
@@ -96,6 +100,10 @@ enum Demo: String {
         case .many: return many(model)
         case .failures: return failures(model)
         case .empty: return
+        case .connecting:
+            let hosts = ["Studio Mac", "Mac mini"].map(host)
+            for host in hosts { host.demo(connecting: .offered, for: 2) }
+            return model.demo(hosts)
         case .connections: return connections(model)
         default: break
         }
@@ -123,6 +131,10 @@ enum Demo: String {
         office.demo(failed: ConnectionFailed("no_answer"))
         model.demo([studio, mini, office])
         switch demo {
+        case .reconnecting:
+            studio.demo(connecting: nil, for: 1)
+            mini.demo(connecting: .offered, for: 2)
+            office.demo(connecting: .offered, for: 2)
         case .oldMac:
             let old = host("Old Mac")
             old.demo(oldMessages(), path: .local)
@@ -251,7 +263,7 @@ enum Demo: String {
                 return try? JSONDecoder().decode(
                     CommandResult.self, from: json(["t": "result", "ok": true, "data": ["launch": "k5c2q7copy"]]))
             }
-        case .sections, .many, .failures, .pairing, .voice, .connections, .empty:
+        case .sections, .many, .failures, .pairing, .voice, .connections, .reconnecting, .connecting, .empty:
             break
         }
     }

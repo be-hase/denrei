@@ -1181,6 +1181,22 @@ final class Screens: XCTestCase {
         try check(app, "21d-sessions-renamed")
     }
 
+    /// The list while the Macs are connected to: with the sessions seen before, and with none yet.
+    @MainActor func test25Connecting() throws {
+        var app = launch("reconnecting")
+        XCTAssert(chip(app, "Studio Mac").waitForExistence(timeout: 20))
+        sleep(1)
+        try check(app, "25-sessions-reconnecting")
+        app = launch("connecting")
+        XCTAssert(chip(app, "Studio Mac").waitForExistence(timeout: 20))
+        sleep(1)
+        try check(app, "25b-sessions-connecting")
+        app = launch("connections")
+        openMac(app, "Office Mac")
+        sleep(1)
+        try check(app, "25c-sessions-failed")
+    }
+
     @MainActor func test24NoMac() throws {
         let app = launch("empty")
         XCTAssert(app.navigationBars.firstMatch.waitForExistence(timeout: 20))
