@@ -240,6 +240,9 @@ class AppModelTest {
         // One is at the edge of the two minutes.
         assertEquals(List(61) { 20_000L + it * 2000 }, usage.memory.map { it.at })
         assertEquals(usage.memory.map { it.at }, usage.cpu.map { it.at })
+        assertNull(usage.latest?.battery)
+        val plugged = MacUsage.of(parseObject("""{"memory":{"used":1,"total":2},"battery":{"charge":0.07,"plugged_in":true,"charging":false}}"""))
+        assertEquals(MacUsage.Battery(7, MacUsage.Power.PLUGGED_IN, MacUsage.Room.ENOUGH), plugged?.battery)
         usage = usage.and(said(80, ""), 200_000)
         assertEquals(listOf(80) to 0, usage.memory.map { it.percent } to usage.cpu.size)
         assertEquals(usage, usage.still(210_000))

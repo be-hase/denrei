@@ -237,9 +237,11 @@ class ScreensTest {
             tap("Studio")
         }
         macs = ONE_MAC
-        for ((name, free) in listOf("mac" to 95, "mac-disk-low" to 41, "mac-disk-very-low" to 9)) {
+        val batteries = listOf(Triple(0.58, true, true), Triple(0.18, false, false), Triple(0.07, false, false))
+        for ((n, name) in listOf("mac", "mac-disk-low", "mac-disk-very-low").withIndex()) {
             visit(name, null) {
-                mac.free = free
+                mac.free = listOf(95, 41, 9)[n]
+                mac.battery = batteries[n]
                 tab("Macs")
                 tap("Desk")
                 // As after two minutes on its page.
@@ -251,6 +253,7 @@ class ScreensTest {
             }
         }
         mac.free = 95
+        mac.battery = batteries[0]
         for ((name, allowed) in listOf("settings-push-failed" to true, "settings-denied" to false)) {
             visit(name, null) {
                 system.shows = allowed

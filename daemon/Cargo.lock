@@ -670,6 +670,8 @@ dependencies = [
  "humantime",
  "image",
  "libc",
+ "objc2-core-foundation",
+ "objc2-io-kit",
  "p256 0.13.2",
  "percent-encoding",
  "proptest",

@@ -477,7 +477,7 @@ A command asks the daemon to act or to answer. Each one gets exactly one [result
 | `attach.get` | `attachment_id`, `offset?` | Up to 131,072 bytes of an attachment from `offset` (default 0) |
 | `file.get` | `s`, `seq`, `path`, `asset?`, `offset?` | Up to 131,072 bytes of a file that a reply names, or of one its page needs, from `offset` (default 0) ([Files a reply names](#files-a-reply-names)) |
 | `vocab.get` | `s` or `path` | Words for speech recognition ([Vocabulary](#vocabulary)) |
-| `host.usage` | | How much of the Mac's CPU, memory and disk is in use ([host.usage](#hostusage)) |
+| `host.usage` | | How much of the Mac's CPU, memory and disk is in use, and its battery's charge ([host.usage](#hostusage)) |
 | `notify.set` | `on`, `address?`, `key?`, `hubs?` | Which notifications this device wants, and where they go ([notify.set](#notifyset)) |
 
 #### session.close
@@ -1396,14 +1396,15 @@ Git runs in the session's `cwd` (or `path`) off the engine lock. Each command ha
 How much of the Mac is in use, for the Mac's page in the apps ([07-ios-app](07-ios-app.md#macs)). The result's `data`, with sizes in bytes:
 
 ```json
-{"cpu": 0.24, "memory": {"used": 11703000000, "total": 17179869184}, "disk": {"free": 95000000000, "total": 494384795648}}
+{"cpu": 0.24, "memory": {"used": 11703000000, "total": 17179869184}, "disk": {"free": 95000000000, "total": 494384795648}, "battery": {"charge": 0.58, "plugged_in": true, "charging": true}}
 ```
 
 - `cpu`: the share of the CPU, all cores together, that was in use since the last `host.usage` of any device: 0 to 1. The first question after 10 s without one has no `cpu`, as there is nothing to count from; a second one half a second later has it. Questions less than 0.2 s apart get the same.
 - `memory`: `used` is Activity Monitor's Memory Used: that of apps, wired and compressed.
 - `disk`: the volume macOS is on. The free space is shared by the volumes of an APFS container, so it is that for the user's files too. Absent when it can't be read.
+- `battery`: the one in the Mac, not a UPS's. `charge` is how full it is, 0 to 1; `plugged_in`, that the Mac runs on its power adapter; `charging`, that the battery is being charged, which one that is full, or held below that by macOS, isn't. Absent on a Mac without one, and from an older daemon.
 
-The daemon measures only when it is asked, and keeps nothing: a device that shows how the use changes asks every 2 s and keeps the answers itself. The figures come from the `sysinfo` crate, but for the disk's (`statfs`). `unavailable` when they can't be read. Channel only. An older daemon answers `unsupported`.
+The daemon measures only when it is asked, and keeps nothing: a device that shows how the use changes asks every 2 s and keeps the answers itself. The figures come from the `sysinfo` crate, but for the disk's (`statfs`) and the battery's (IOKit's power sources). `unavailable` when they can't be read. Channel only. An older daemon answers `unsupported`.
 
 ### Sealed one-shot messages
 

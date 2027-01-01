@@ -14,13 +14,20 @@ data class MacUsage(
     /** `10.9 / 16 GB`. */
     val memoryOf: String,
     val disk: Disk?,
+    /** Null on a Mac without one. */
+    val battery: Battery?,
     /** After how many milliseconds to ask again. */
     val again: Long,
 ) {
     /** [free]: `95 GB`. */
     data class Disk(val percent: Int, val free: String, val room: Room)
 
-    /** How much of a disk is left. */
+    data class Battery(val percent: Int, val power: Power, val room: Room)
+
+    /** What a Mac with a battery runs on. */
+    enum class Power { CHARGING, PLUGGED_IN, BATTERY }
+
+    /** How much is left, on the disk or in the battery. */
     enum class Room { ENOUGH, LOW, VERY_LOW }
 
     companion object {
@@ -29,10 +36,13 @@ data class MacUsage(
             val memory = shown.obj("memory") ?: return null
             return MacUsage(
                 shown.int("cpu"), memory.int("percent") ?: return null, memory.str("of").orEmpty(),
-                shown.obj("disk")?.let { Disk(it.int("percent") ?: 0, it.str("free").orEmpty(), Room.entries.find { room -> room.name.lowercase() == it.str("room") } ?: Room.ENOUGH) },
+                shown.obj("disk")?.let { Disk(it.int("percent") ?: 0, it.str("free").orEmpty(), it.room()) },
+                shown.obj("battery")?.let { Battery(it.int("percent") ?: 0, Power.entries.find { power -> power.name.lowercase() == it.str("power") } ?: Power.BATTERY, it.room()) },
                 shown.long("again") ?: EVERY,
             )
         }
+
+        private fun JsonObject.room() = Room.entries.find { it.name.lowercase() == str("room") } ?: Room.ENOUGH
     }
 }
 

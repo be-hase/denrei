@@ -32,7 +32,7 @@ import dev.hsbrysk.denrei.tr
 
 /**
  * How much of a Mac is in use, on its page (docs/spec/07-ios-app.md#macs): the CPU and the memory
- * over the last two minutes, and how full the disk is.
+ * over the last two minutes, and how full the disk and the battery are.
  */
 @Composable
 fun UsageGroup(usage: UsageHistory) {
@@ -44,16 +44,16 @@ fun UsageGroup(usage: UsageHistory) {
         UsageRow(tr("Memory"), now.memory, now.memoryOf) { UsageGraph(usage.memory) }
         now.disk?.let { disk ->
             Line()
-            UsageRow(tr("Disk"), disk.percent, tr("%@ free", disk.free)) {
-                Box(Modifier.fillMaxWidth().height(8.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHighest)) {
-                    val color = when (disk.room) {
-                        MacUsage.Room.ENOUGH -> MaterialTheme.colorScheme.primary
-                        MacUsage.Room.LOW -> signals.attention
-                        MacUsage.Room.VERY_LOW -> signals.red
-                    }
-                    Box(Modifier.fillMaxWidth(disk.percent / 100f).fillMaxHeight().background(color, CircleShape))
-                }
+            UsageRow(tr("Disk"), disk.percent, tr("%@ free", disk.free)) { UsageBar(disk.percent, disk.room) }
+        }
+        now.battery?.let { battery ->
+            Line()
+            val power = when (battery.power) {
+                MacUsage.Power.CHARGING -> tr("Charging")
+                MacUsage.Power.PLUGGED_IN -> tr("Plugged in")
+                MacUsage.Power.BATTERY -> null
             }
+            UsageRow(tr("Battery"), battery.percent, power) { UsageBar(battery.percent, battery.room) }
         }
     }
 }
@@ -79,6 +79,19 @@ private fun UsageRow(title: String, percent: Int?, detail: String? = null, drawi
             }
         }
         drawing()
+    }
+}
+
+/** How full a disk or a battery is. */
+@Composable
+private fun UsageBar(percent: Int, room: MacUsage.Room) {
+    Box(Modifier.fillMaxWidth().height(8.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHighest)) {
+        val color = when (room) {
+            MacUsage.Room.ENOUGH -> MaterialTheme.colorScheme.primary
+            MacUsage.Room.LOW -> signals.attention
+            MacUsage.Room.VERY_LOW -> signals.red
+        }
+        Box(Modifier.fillMaxWidth(percent / 100f).fillMaxHeight().background(color, CircleShape))
     }
 }
 

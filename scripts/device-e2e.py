@@ -177,6 +177,7 @@ def local(work, daemon, feed):
     second = usage(2)
     assert "cpu" not in first and 0 <= second["cpu"] <= 1, (first, second)
     assert 0 < second["memory"]["used"] <= second["memory"]["total"] and 0 < second["disk"]["free"] <= second["disk"]["total"], second
+    assert "battery" not in second or 0 <= second["battery"]["charge"] <= 1, second
     print("the Mac told how much of it is in use")
 
     # What was sent right before the app leaves arrives, though nothing waits for its result.

@@ -10,6 +10,8 @@ pub(crate) struct Usage {
     memory: Memory,
     #[serde(default)]
     disk: Option<Disk>,
+    #[serde(default)]
+    battery: Option<Battery>,
 }
 
 #[derive(Deserialize)]
@@ -24,12 +26,20 @@ struct Disk {
     total: u64,
 }
 
+#[derive(Deserialize)]
+struct Battery {
+    charge: f64,
+    plugged_in: bool,
+    charging: bool,
+}
+
 /// Percentages, and sizes as they are written.
 #[derive(Serialize)]
 pub(crate) struct Shown {
     cpu: Option<u8>,
     memory: ShownMemory,
     disk: Option<ShownDisk>,
+    battery: Option<ShownBattery>,
     /// After how many milliseconds to ask again.
     again: u32,
 }
@@ -49,7 +59,24 @@ struct ShownDisk {
     room: Room,
 }
 
-/// How much room a disk has left.
+#[derive(Serialize)]
+struct ShownBattery {
+    percent: u8,
+    power: Power,
+    room: Room,
+}
+
+/// What a Mac with a battery runs on.
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Power {
+    Charging,
+    /// On its power adapter, without charging.
+    PluggedIn,
+    Battery,
+}
+
+/// How much is left: room on a disk, or charge in a battery that the Mac runs on.
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Room {
@@ -66,6 +93,10 @@ const SOON: u32 = 500;
 const LOW: f64 = 0.10;
 /// And with less than this, very little.
 const VERY_LOW: f64 = 0.05;
+/// A battery down to this many percent has little charge left, as where macOS warns of it.
+const LOW_CHARGE: u8 = 20;
+/// And down to this many, very little.
+const VERY_LOW_CHARGE: u8 = 10;
 
 pub(crate) fn shown(usage: &Usage) -> Shown {
     let Memory { used, total } = usage.memory;
@@ -85,6 +116,26 @@ pub(crate) fn shown(usage: &Usage) -> Shown {
                     _ if left < LOW => Room::Low,
                     _ => Room::Enough,
                 },
+            }
+        }),
+        battery: usage.battery.as_ref().map(|battery| {
+            let percent = percent(battery.charge);
+            let power = match battery {
+                Battery { charging: true, .. } => Power::Charging,
+                Battery {
+                    plugged_in: true, ..
+                } => Power::PluggedIn,
+                _ => Power::Battery,
+            };
+            let room = match power {
+                Power::Battery if percent <= VERY_LOW_CHARGE => Room::VeryLow,
+                Power::Battery if percent <= LOW_CHARGE => Room::Low,
+                _ => Room::Enough,
+            };
+            ShownBattery {
+                percent,
+                power,
+                room,
             }
         }),
         again: if usage.cpu.is_some() { EVERY } else { SOON },
@@ -146,14 +197,30 @@ mod tests {
                 "cpu": 24,
                 "memory": {"percent": 68, "of": "10.9 / 16 GB"},
                 "disk": {"percent": 81, "free": "95 GB", "room": "enough"},
+                "battery": null,
                 "again": 2000,
             })
         );
         // The first answer has no use of the CPU, and a disk may not be readable.
         assert_eq!(
             of(json!({"memory": memory})),
-            json!({"cpu": null, "memory": {"percent": 68, "of": "10.9 / 16 GB"}, "disk": null, "again": 500})
+            json!({"cpu": null, "memory": {"percent": 68, "of": "10.9 / 16 GB"}, "disk": null, "battery": null, "again": 500})
         );
+    }
+
+    #[test]
+    fn a_battery_is_low_only_while_the_mac_runs_on_it() {
+        let battery = |charge: f64, plugged_in: bool, charging: bool| {
+            let battery = json!({"charge": charge, "plugged_in": plugged_in, "charging": charging});
+            of(json!({"memory": {"used": 0, "total": 0}, "battery": battery}))["battery"].take()
+        };
+        let is = |percent: u8, power: &str, room: &str| json!({"percent": percent, "power": power, "room": room});
+        assert_eq!(battery(0.58, true, true), is(58, "charging", "enough"));
+        assert_eq!(battery(0.08, true, true), is(8, "charging", "enough"));
+        assert_eq!(battery(0.8, true, false), is(80, "plugged_in", "enough"));
+        assert_eq!(battery(0.21, false, false), is(21, "battery", "enough"));
+        assert_eq!(battery(0.2, false, false), is(20, "battery", "low"));
+        assert_eq!(battery(0.1, false, false), is(10, "battery", "very_low"));
     }
 
     #[test]

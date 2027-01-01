@@ -4,7 +4,7 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use denrei_proto::{DiskUsage, MemoryUsage, Usage};
+use denrei_proto::{BatteryUsage, DiskUsage, MemoryUsage, Usage};
 use sysinfo::{MINIMUM_CPU_UPDATE_INTERVAL, MemoryRefreshKind, System};
 
 /// The CPU's use is that since the last question, of whichever device. After this long without
@@ -22,12 +22,16 @@ static METER: Mutex<Option<Meter>> = Mutex::new(None);
 
 /// The Mac's use at this moment. `None` when the system doesn't say.
 pub fn now() -> Option<Usage> {
-    let disk = disk();
+    let (disk, battery) = (disk(), battery());
     let used = read(&mut METER.lock().unwrap_or_else(|e| e.into_inner()))?;
-    Some(Usage { disk, ..used })
+    Some(Usage {
+        disk,
+        battery,
+        ..used
+    })
 }
 
-/// All but the disk.
+/// All but the disk and the battery.
 fn read(kept: &mut Option<Meter>) -> Option<Usage> {
     if kept.as_ref().is_none_or(|m| m.asked.elapsed() > STALE) {
         let mut system = System::new().ok()?;
@@ -55,6 +59,7 @@ fn read(kept: &mut Option<Meter>) -> Option<Usage> {
             total: system.total_memory(),
         },
         disk: None,
+        battery: None,
     })
 }
 
@@ -80,6 +85,45 @@ fn disk() -> Option<DiskUsage> {
     None
 }
 
+/// The battery in the Mac: not one of a UPS or of a device connected to it.
+#[cfg(target_os = "macos")]
+fn battery() -> Option<BatteryUsage> {
+    use objc2_core_foundation::{CFBoolean, CFDictionary, CFNumber, CFString, CFType};
+    use objc2_io_kit::{
+        IOPSCopyPowerSourcesInfo, IOPSCopyPowerSourcesList, IOPSGetPowerSourceDescription,
+    };
+
+    let info = IOPSCopyPowerSourcesInfo()?;
+    // SAFETY: `info` is what the function asks for.
+    let sources = unsafe { IOPSCopyPowerSourcesList(Some(&info)) }?;
+    // SAFETY: a list of power sources, each a CFType.
+    let sources = unsafe { sources.cast_unchecked::<CFType>() };
+    sources.iter().find_map(|source| {
+        // SAFETY: `source` is of the list made from `info`.
+        let about = unsafe { IOPSGetPowerSourceDescription(Some(&info), Some(&source)) }?;
+        // SAFETY: its keys are strings (IOPSKeys.h), its values of several types.
+        let about: &CFDictionary<CFString, CFType> = unsafe { about.cast_unchecked() };
+        let value = |key: &'static str| about.get(&CFString::from_static_str(key));
+        let text = |key| Some(value(key)?.downcast_ref::<CFString>()?.to_string());
+        let number = |key| value(key)?.downcast_ref::<CFNumber>()?.as_f64();
+        let is = |key| Some(value(key)?.downcast_ref::<CFBoolean>()?.as_bool());
+        if text("Type")? != "InternalBattery" || is("Is Present") == Some(false) {
+            return None;
+        }
+        let (charge, full) = (number("Current Capacity")?, number("Max Capacity")?);
+        (full > 0.0).then(|| BatteryUsage {
+            charge: (charge / full).clamp(0.0, 1.0),
+            plugged_in: text("Power Source State").as_deref() == Some("AC Power"),
+            charging: is("Is Charging").unwrap_or(false),
+        })
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn battery() -> Option<BatteryUsage> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -94,6 +138,11 @@ mod tests {
         {
             let disk = now().unwrap().disk.unwrap();
             assert!(disk.free <= disk.total && disk.total > 0);
+            // A Mac may have none.
+            if let Some(battery) = battery() {
+                assert!((0.0..=1.0).contains(&battery.charge));
+                assert!(battery.plugged_in || !battery.charging);
+            }
         }
         std::thread::sleep(MINIMUM_CPU_UPDATE_INTERVAL);
         assert!((0.0..=1.0).contains(&read(&mut kept).unwrap().cpu.unwrap()));

@@ -1361,6 +1361,16 @@
         }
       }
     },
+    "Battery" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "バッテリー"
+          }
+        }
+      }
+    },
     "Because of a limit in Codex, it can only be read here while it's open there. What goes on at the Mac shows here too." : {
       "localizations" : {
         "ja" : {
@@ -1511,6 +1521,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "リクエストを変更"
+          }
+        }
+      }
+    },
+    "Charging" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "充電中"
           }
         }
       }
@@ -4563,6 +4583,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "出力"
+          }
+        }
+      }
+    },
+    "Plugged in" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "電源に接続中"
           }
         }
       }

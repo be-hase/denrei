@@ -32,6 +32,9 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 libc = "0.2"
 # How much of the CPU and the memory is in use.
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+# The charge of the battery, from the system. `sysinfo` has both too.
+objc2-io-kit = { version = "0.3", default-features = false, features = ["std", "ps"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFArray", "CFDictionary", "CFNumber", "CFString"] }
 percent-encoding = "2"
 regex = "1"
 # The relay's WebSocket to the gateway (docs/spec/04-transport.md#relay).

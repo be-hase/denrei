@@ -14,15 +14,26 @@ struct MacUsage: Decodable {
         /// "95 GB".
         let free: String
         let room: Room
-
-        /// How much is left.
-        enum Room: String, Decodable { case enough, low, veryLow = "very_low" }
     }
+
+    struct Battery: Decodable {
+        /// What the Mac runs on.
+        enum Power: String, Decodable { case charging, battery, pluggedIn = "plugged_in" }
+
+        let percent: Int
+        let power: Power
+        let room: Room
+    }
+
+    /// How much is left, on the disk or in the battery.
+    enum Room: String, Decodable { case enough, low, veryLow = "very_low" }
 
     /// Nil in the first answer after a while.
     let cpu: Int?
     let memory: Memory
     let disk: Disk?
+    /// Nil on a Mac without one.
+    let battery: Battery?
     /// After how many milliseconds to ask again.
     let again: Int
 }

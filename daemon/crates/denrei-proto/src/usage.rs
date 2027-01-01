@@ -13,6 +13,9 @@ pub struct Usage {
     /// Of the volume the system is on. Absent when it can't be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disk: Option<DiskUsage>,
+    /// Absent on a Mac without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battery: Option<BatteryUsage>,
 }
 
 /// `used` is what Activity Monitor calls Memory Used: that of apps, wired and compressed.
@@ -26,4 +29,15 @@ pub struct MemoryUsage {
 pub struct DiskUsage {
     pub free: u64,
     pub total: u64,
+}
+
+/// The battery in the Mac.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct BatteryUsage {
+    /// How full it is: 0 to 1.
+    pub charge: f64,
+    /// The Mac runs on its power adapter.
+    pub plugged_in: bool,
+    /// It is being charged. One that is full, or held below that by macOS, isn't.
+    pub charging: bool,
 }

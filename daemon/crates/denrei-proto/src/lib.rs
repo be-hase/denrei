@@ -20,7 +20,7 @@ pub mod usage;
 pub use revision::{Fit, MIN_REVISION, REVISION, Revisions};
 pub use tasks::{LogItem, TaskInfo, TaskLog, TaskOutput, TasksList};
 pub use text::Text;
-pub use usage::{DiskUsage, MemoryUsage, Usage};
+pub use usage::{BatteryUsage, DiskUsage, MemoryUsage, Usage};
 
 use std::collections::BTreeMap;
 

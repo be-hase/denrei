@@ -370,7 +370,7 @@ enum Demo: String {
         let lab = host("Lab Mac")
         lab.demo([welcome("Lab Mac", few, ["internet": false, "addrs": ["192.168.1.30:7300"]])])
         lab.demo(throughHub: "Studio Mac")
-        used(lab, free: 9, busy: true)
+        used(lab, free: 9, busy: true, battery: (0.07, false, false))
         let air = host("MacBook Air")
         air.demo([welcome("MacBook Air", few)])
         air.demo(connecting: .noAnswerYet, for: 24)
@@ -1025,28 +1025,33 @@ enum Demo: String {
 
     // MARK: Answers
 
+    /// A Mac's battery: how full, and whether it is plugged in and charging.
+    private typealias Battery = (charge: Double, pluggedIn: Bool, charging: Bool)
+
     /// What a Mac says of its use at `at`: of one with `free` GB of its disk left, and with much to do when `busy`.
-    private static func usage(at: Date, free: Int64, busy: Bool) -> [String: Any] {
+    private static func usage(at: Date, free: Int64 = 95, busy: Bool = false, battery: Battery? = nil) -> [String: Any] {
         let t = at.timeIntervalSince1970
         let wave = sin(t / 9) * 0.12 + sin(t / 3.1) * 0.07 + sin(t / 23) * 0.08
-        return ["cpu": max(0.02, (busy ? 0.72 : 0.27) + wave),
+        var all: [String: Any] = ["cpu": max(0.02, (busy ? 0.72 : 0.27) + wave),
                 "memory": ["used": Int64((busy ? 14.6 : 10.9) * 1_073_741_824 * (1 + sin(t / 31) * 0.03)), "total": Int64(17_179_869_184)],
                 "disk": ["free": free * 1_000_000_000, "total": Int64(494_384_795_648)]]
+        if let battery { all["battery"] = ["charge": battery.charge, "plugged_in": battery.pluggedIn, "charging": battery.charging] }
+        return all
     }
 
     /// Shows the page of `mac` as after two minutes on it, whenever it is opened.
     @MainActor
-    private static func used(_ mac: HostConnection, free: Int64 = 95, busy: Bool = false) {
+    private static func used(_ mac: HostConnection, free: Int64 = 95, busy: Bool = false, battery: Battery? = nil) {
         mac.demoAnswer = { [weak mac] op in
             guard case .hostUsage = op else { return answer(op) }
             let opened = mac?.usage.memory.isEmpty == true
             for ago in stride(from: 124.0, to: 0, by: -2) where opened {
                 let at = Date.now.addingTimeInterval(-ago)
-                guard let said = try? JSONDecoder().decode(JSONValue.self, from: json(usage(at: at, free: free, busy: busy))),
+                guard let said = try? JSONDecoder().decode(JSONValue.self, from: json(usage(at: at, free: free, busy: busy, battery: battery))),
                       let shown: MacUsage = SessionCore.ask(CoreCall("usage", with: said)) else { continue }
                 mac?.usage.take(shown, at: at)
             }
-            return try? JSONDecoder().decode(CommandResult.self, from: json(["t": "result", "ok": true, "data": usage(at: .now, free: free, busy: busy)]))
+            return try? JSONDecoder().decode(CommandResult.self, from: json(["t": "result", "ok": true, "data": usage(at: .now, free: free, busy: busy, battery: battery)]))
         }
     }
 
@@ -1059,7 +1064,7 @@ enum Demo: String {
                 ["name": $0.0, "path": "/Users/me/src/\($0.0)", "git": $0.1, "last_used": now - Int64($0.2 * 3_600_000)] as [String: Any]
             }]
         }
-        if case .hostUsage = op { data = usage(at: .now, free: 95, busy: false) }
+        if case .hostUsage = op { data = usage(at: .now) }
         if case .launchModels(.claude) = op {
             data = ["models": [("claude-opus-5-5", "Opus 5.5"), ("claude-fable-5-2", "Fable 5.2"),
                                ("claude-sonnet-5-5", "Sonnet 5.5"), ("claude-haiku-5-5", "Haiku 5.5")].map {

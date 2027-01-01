@@ -24,6 +24,14 @@ import Testing
         #expect(!usage.isOld(at: start.addingTimeInterval(210)) && usage.isOld(at: start.addingTimeInterval(211)))
     }
 
+    @Test func aBatteryIsShownWhereThereIsOne() throws {
+        #expect(try Self.said(50).battery == nil)
+        let data = Data(#"{"memory":{"used":1,"total":2},"battery":{"charge":0.07,"plugged_in":false,"charging":false}}"#.utf8)
+        let usage: MacUsage = try #require(SessionCore.ask(CoreCall("usage", with: JSONDecoder().decode(JSONValue.self, from: data))))
+        let battery = try #require(usage.battery)
+        #expect(battery.percent == 7 && battery.power == .battery && battery.room == .veryLow)
+    }
+
     @Test func aMacThatDoesntKnowTheQuestionIsAskedOnce() async throws {
         let host = HostConnection(host: PairedHost(
             key: P256.Signing.PrivateKey().publicKey, name: "Old Mac", boxKey: P256.KeyAgreement.PrivateKey().publicKey, discoveryKey: nil))

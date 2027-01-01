@@ -969,9 +969,9 @@ fn notify_vectors() -> Value {
 /// daemon writes it, from its types.
 fn message_vectors() -> Value {
     use denrei_proto::{
-        Agent, AgentModel, AppInfo, AtMac, BackgroundTask, ClientMessage, Command, CommandOp,
-        CommandResult, CommandsList, Conversation, DiskUsage, Event, EventBody, FileRef, Fit,
-        Hello, HostInfo, LaunchHistory, LaunchInfo, LaunchModels, LaunchRef, LaunchSettings,
+        Agent, AgentModel, AppInfo, AtMac, BackgroundTask, BatteryUsage, ClientMessage, Command,
+        CommandOp, CommandResult, CommandsList, Conversation, DiskUsage, Event, EventBody, FileRef,
+        Fit, Hello, HostInfo, LaunchHistory, LaunchInfo, LaunchModels, LaunchRef, LaunchSettings,
         LaunchState, LogItem, MIN_REVISION, MemoryUsage, NoticeLevel, NotifyHub, Origin,
         PromptCommand, PromptState, REVISION, Refused, Resume, ServerMessage, SessionStatus,
         SessionSummary, SidePartial, SideState, SlashCommand, Subagent, Surface, TakeOver,
@@ -1517,6 +1517,11 @@ fn message_vectors() -> Value {
                 disk: Some(DiskUsage {
                     free: 95_000_000_000,
                     total: 494_384_795_648,
+                }),
+                battery: Some(BatteryUsage {
+                    charge: 0.58,
+                    plugged_in: true,
+                    charging: true,
                 }),
             })
             .ok(),

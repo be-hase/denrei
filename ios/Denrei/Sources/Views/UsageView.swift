@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// How much of a Mac is in use, on its page (docs/spec/07-ios-app.md#macs): the CPU and the memory
-/// over the last two minutes, and how full the disk is.
+/// over the last two minutes, and how full the disk and the battery are.
 struct UsageSection: View {
     let usage: UsageHistory
     @ScaledMetric(relativeTo: .caption2) private var height = 48.0
@@ -16,7 +16,20 @@ struct UsageSection: View {
                         UsageBar(percent: disk.percent, room: disk.room).padding(.bottom, 4)
                     }
                 }
+                if let battery = now.battery {
+                    row("Battery", percent: battery.percent, detail: power(battery)) {
+                        UsageBar(percent: battery.percent, room: battery.room).padding(.bottom, 4)
+                    }
+                }
             }
+        }
+    }
+
+    private func power(_ battery: MacUsage.Battery) -> String? {
+        switch battery.power {
+        case .charging: String(localized: "Charging")
+        case .pluggedIn: String(localized: "Plugged in")
+        case .battery: nil
         }
     }
 
@@ -78,10 +91,10 @@ private struct UsageGraph: View {
     }
 }
 
-/// How full a disk is.
+/// How full a disk or a battery is.
 private struct UsageBar: View {
     let percent: Int
-    let room: MacUsage.Disk.Room
+    let room: MacUsage.Room
 
     var body: some View {
         Capsule().fill(Color(.tertiarySystemFill))
