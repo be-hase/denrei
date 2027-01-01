@@ -44,15 +44,15 @@ class MadeUpMac(private val now: Long) {
     private fun event(session: String, seq: Int, minutes: Int, kind: String, fields: String) =
         """{"t":"event","s":"$session","seq":$seq,"at":${ago(minutes)},"kind":"$kind",$fields}"""
 
-    /** Little of its disk is free, and it has much to do. */
-    var full = false
+    /** How many GB of its disk are free; with few, it has much to do too. */
+    var free = 95
 
     /** How much of it is in use at [at]. */
     fun usage(at: Long): String {
         val t = at / 1000.0
-        val cpu = (if (full) 0.72 else 0.27) + sin(t / 9) * 0.12 + sin(t / 3.1) * 0.07 + sin(t / 23) * 0.08
-        val memory = ((if (full) 14.6 else 10.9) * (1L shl 30) * (1 + sin(t / 31) * 0.03)).toLong()
-        return """{"cpu":$cpu,"memory":{"used":$memory,"total":17179869184},"disk":{"free":${if (full) 9_000_000_000 else 95_000_000_000},"total":494384795648}}"""
+        val cpu = (if (free < 50) 0.72 else 0.27) + sin(t / 9) * 0.12 + sin(t / 3.1) * 0.07 + sin(t / 23) * 0.08
+        val memory = ((if (free < 50) 14.6 else 10.9) * (1L shl 30) * (1 + sin(t / 31) * 0.03)).toLong()
+        return """{"cpu":$cpu,"memory":{"used":$memory,"total":17179869184},"disk":{"free":${free * 1_000_000_000L},"total":494384795648}}"""
     }
 
     /** What it answers to a command, or null: then none comes. */

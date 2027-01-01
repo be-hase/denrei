@@ -13,7 +13,10 @@ struct MacUsage: Decodable {
         let percent: Int
         /// "95 GB".
         let free: String
-        let low: Bool
+        let room: Room
+
+        /// How much is left.
+        enum Room: String, Decodable { case enough, low, veryLow = "very_low" }
     }
 
     /// Nil in the first answer after a while.

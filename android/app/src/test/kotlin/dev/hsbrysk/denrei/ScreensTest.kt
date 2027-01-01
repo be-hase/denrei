@@ -237,9 +237,9 @@ class ScreensTest {
             tap("Studio")
         }
         macs = ONE_MAC
-        for ((name, full) in listOf("mac" to false, "mac-disk-low" to true)) {
+        for ((name, free) in listOf("mac" to 95, "mac-disk-low" to 41, "mac-disk-very-low" to 9)) {
             visit(name, null) {
-                mac.full = full
+                mac.free = free
                 tab("Macs")
                 tap("Desk")
                 // As after two minutes on its page.
@@ -250,7 +250,7 @@ class ScreensTest {
                 }
             }
         }
-        mac.full = false
+        mac.free = 95
         for ((name, allowed) in listOf("settings-push-failed" to true, "settings-denied" to false)) {
             visit(name, null) {
                 system.shows = allowed

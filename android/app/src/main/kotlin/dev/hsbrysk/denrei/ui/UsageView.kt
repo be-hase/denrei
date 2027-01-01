@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import dev.hsbrysk.denrei.model.MacUsage
 import dev.hsbrysk.denrei.model.UsageHistory
 import dev.hsbrysk.denrei.tr
 
@@ -45,7 +46,11 @@ fun UsageGroup(usage: UsageHistory) {
             Line()
             UsageRow(tr("Disk"), disk.percent, tr("%@ free", disk.free)) {
                 Box(Modifier.fillMaxWidth().height(8.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHighest)) {
-                    val color = if (disk.low) signals.attention else MaterialTheme.colorScheme.primary
+                    val color = when (disk.room) {
+                        MacUsage.Room.ENOUGH -> MaterialTheme.colorScheme.primary
+                        MacUsage.Room.LOW -> signals.attention
+                        MacUsage.Room.VERY_LOW -> signals.red
+                    }
                     Box(Modifier.fillMaxWidth(disk.percent / 100f).fillMaxHeight().background(color, CircleShape))
                 }
             }

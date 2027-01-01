@@ -18,7 +18,10 @@ data class MacUsage(
     val again: Long,
 ) {
     /** [free]: `95 GB`. */
-    data class Disk(val percent: Int, val free: String, val low: Boolean)
+    data class Disk(val percent: Int, val free: String, val room: Room)
+
+    /** How much of a disk is left. */
+    enum class Room { ENOUGH, LOW, VERY_LOW }
 
     companion object {
         fun of(data: JsonObject?): MacUsage? {
@@ -26,7 +29,7 @@ data class MacUsage(
             val memory = shown.obj("memory") ?: return null
             return MacUsage(
                 shown.int("cpu"), memory.int("percent") ?: return null, memory.str("of").orEmpty(),
-                shown.obj("disk")?.let { Disk(it.int("percent") ?: 0, it.str("free").orEmpty(), it.isOn("low")) },
+                shown.obj("disk")?.let { Disk(it.int("percent") ?: 0, it.str("free").orEmpty(), Room.entries.find { room -> room.name.lowercase() == it.str("room") } ?: Room.ENOUGH) },
                 shown.long("again") ?: EVERY,
             )
         }

@@ -13,7 +13,7 @@ struct UsageSection: View {
                 row("Memory", percent: now.memory.percent, detail: now.memory.of) { UsageGraph(points: usage.memory).frame(height: height) }
                 if let disk = now.disk {
                     row("Disk", percent: disk.percent, detail: String(localized: "\(disk.free) free")) {
-                        UsageBar(percent: disk.percent, low: disk.low).padding(.bottom, 4)
+                        UsageBar(percent: disk.percent, room: disk.room).padding(.bottom, 4)
                     }
                 }
             }
@@ -81,17 +81,25 @@ private struct UsageGraph: View {
 /// How full a disk is.
 private struct UsageBar: View {
     let percent: Int
-    let low: Bool
+    let room: MacUsage.Disk.Room
 
     var body: some View {
         Capsule().fill(Color(.tertiarySystemFill))
             .overlay(alignment: .leading) {
                 GeometryReader { place in
-                    Capsule().fill(low ? Color.attentionMark : .accentColor)
+                    Capsule().fill(color)
                         .frame(width: max(place.size.height, place.size.width * Double(percent) / 100))
                 }
             }
             .frame(height: 8)
             .accessibilityHidden(true)
+    }
+
+    private var color: Color {
+        switch room {
+        case .enough: .accentColor
+        case .low: .attentionMark
+        case .veryLow: .red
+        }
     }
 }

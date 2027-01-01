@@ -46,16 +46,26 @@ struct ShownDisk {
     percent: u8,
     /// `95 GB`.
     free: String,
-    /// It is almost full.
-    low: bool,
+    room: Room,
+}
+
+/// How much room a disk has left.
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Room {
+    Enough,
+    Low,
+    VeryLow,
 }
 
 /// How often a page that is open asks.
 const EVERY: u32 = 2000;
 /// The Mac counts the CPU's use from one question to the next: the second comes soon.
 const SOON: u32 = 500;
-/// A disk with less of it free than this is almost full.
-const LOW: f64 = 0.05;
+/// A disk with less of it free than this has little room left.
+const LOW: f64 = 0.10;
+/// And with less than this, very little.
+const VERY_LOW: f64 = 0.05;
 
 pub(crate) fn shown(usage: &Usage) -> Shown {
     let Memory { used, total } = usage.memory;
@@ -70,7 +80,11 @@ pub(crate) fn shown(usage: &Usage) -> Shown {
             ShownDisk {
                 percent: percent(1.0 - left),
                 free: size(free),
-                low: left < LOW,
+                room: match left {
+                    _ if left < VERY_LOW => Room::VeryLow,
+                    _ if left < LOW => Room::Low,
+                    _ => Room::Enough,
+                },
             }
         }),
         again: if usage.cpu.is_some() { EVERY } else { SOON },
@@ -131,7 +145,7 @@ mod tests {
             json!({
                 "cpu": 24,
                 "memory": {"percent": 68, "of": "10.9 / 16 GB"},
-                "disk": {"percent": 81, "free": "95 GB", "low": false},
+                "disk": {"percent": 81, "free": "95 GB", "room": "enough"},
                 "again": 2000,
             })
         );
@@ -143,7 +157,7 @@ mod tests {
     }
 
     #[test]
-    fn a_disk_is_low_with_little_of_it_free() {
+    fn how_much_room_a_disk_has_left() {
         let disk = |free: u64, total: u64| {
             let shown = of(
                 json!({"memory": {"used": 0, "total": 0}, "disk": {"free": free, "total": total}}),
@@ -151,16 +165,21 @@ mod tests {
             let disk = &shown["disk"];
             (
                 disk["free"].as_str().unwrap().to_owned(),
-                disk["low"].as_bool().unwrap(),
+                disk["room"].as_str().unwrap().to_owned(),
             )
         };
-        let is = |free: &str, low: bool| (free.to_owned(), low);
-        assert_eq!(disk(9_000_000_000, 494_000_000_000), is("9 GB", true));
-        assert_eq!(disk(3_260_000_000, 494_000_000_000), is("3.3 GB", true));
-        assert_eq!(disk(25_000_000_000, 494_000_000_000), is("25 GB", false));
+        let is = |free: &str, room: &str| (free.to_owned(), room.to_owned());
+        assert_eq!(disk(9_000_000_000, 494_000_000_000), is("9 GB", "very_low"));
+        assert_eq!(
+            disk(3_260_000_000, 494_000_000_000),
+            is("3.3 GB", "very_low")
+        );
+        assert_eq!(disk(25_000_000_000, 494_000_000_000), is("25 GB", "low"));
+        assert_eq!(disk(41_000_000_000, 494_000_000_000), is("41 GB", "low"));
+        assert_eq!(disk(50_000_000_000, 494_000_000_000), is("50 GB", "enough"));
         assert_eq!(
             disk(1_240_000_000_000, 2_000_000_000_000),
-            is("1.2 TB", false)
+            is("1.2 TB", "enough")
         );
     }
 }
