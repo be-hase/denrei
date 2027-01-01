@@ -66,7 +66,7 @@ The host's object remembers each request id it took for a little longer than the
 
 | What | Limit | Where |
 | --- | --- | --- |
-| Every `POST` | 600 per minute per client IP (`CF-Connecting-IP`; for IPv6, its /64) | The rate-limit binding `CLIENT_IP_LIMITER`, before the body is read or any signature checked. It counts per Cloudflare location, so the limit is approximate. `Retry-After` is 60 |
+| Every `POST` to `/v1/relay` or `/v1/notify`, and every connection to `/v1/host` | 600 per minute per client IP (`CF-Connecting-IP`; for IPv6, its /64) | The rate-limit binding `CLIENT_IP_LIMITER`, before the body is read, the key looked at or any signature checked. It counts per Cloudflare location and its instances catch up with each other in the background, so the limit is approximate: a fast client can get thousands of requests through, for a minute or more, before it is refused. `Retry-After` is 60 |
 | Notifications of one host, and to one token | 60 per minute each | The rate-limit binding `NOTIFY_LIMITER`, after the signatures are checked. It counts per location too. `Retry-After` is 60 |
 | Requests of one sender | 30 per minute | The host's object, in memory. `Retry-After` is 60 |
 | Requests of one sender waiting for a reply | 4 at once | The host's object. `Retry-After` is 1 |
