@@ -1,7 +1,7 @@
 • The sessions of all your Macs are in one list, by status or by project. Sessions, Macs and Settings are tabs at the bottom.
 • In the list, a mark shows each session's state, and the last line of the agent's reply has a row of its own.
 • The app connects to all your Macs by itself when you open it.
-• A Mac's page draws how the Mac is connected, and marks where it failed when the app can tell. It also shows how much of its CPU, memory and disk is in use (needs Denrei for Mac 0.2.13 or later).
+• A Mac's page draws how the Mac is connected, and marks where it failed when the app can tell. It also shows how much of its CPU, memory and disk is in use, and how full its battery is (needs Denrei for Mac 0.2.13 or later).
 • You can give a Mac a name of your own.
 • New Session starts with your latest three directories. The others are in All Directories. When you switch to another Mac there, what you wrote comes along.
 • Notifications are chosen once for all your Macs, in Settings > Notifications. If you had chosen differently for each Mac, one that was on for any of them is now on for all.
