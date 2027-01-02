@@ -749,3 +749,55 @@ async fn subagents_at_the_mac_are_listed_and_followed() {
     watcher.abort();
     rig.driver.abort();
 }
+
+/// A background subagent's call that runs as the turn ends has its result told when it comes,
+/// and one still without as the subagent ends is told of as lost.
+#[tokio::test]
+async fn a_background_subagents_call_outlives_the_turn() {
+    let (rig, mut p) = begun_for_long().await;
+    let calls = |id: &str, parent: Value| {
+        json!({"type": "assistant", "parent_tool_use_id": parent, "message": {"content": [
+            {"type": "tool_use", "id": id, "name": "Grep", "input": {"pattern": "cart"}}]}})
+    };
+    p.tasks(json!([agent("a1")]), Value::Null).await;
+    p.write(
+        json!({"type": "system", "subtype": "task_started", "task_id": "a1",
+        "tool_use_id": "toolu_a", "task_type": "local_agent", "subagent_type": "Explore",
+        "description": "Look around", "is_backgrounded": true}),
+    )
+    .await;
+    p.write(calls("own", Value::Null)).await;
+    p.write(calls("t1", json!("toolu_a"))).await;
+    p.write(calls("t2", json!("toolu_a"))).await;
+    until_background(&rig, 1).await;
+    let mut events = lock(&rig.engine).subscribe();
+    p.write(result("")).await;
+    rig.until("the turn ends", |e| {
+        e.session(SID).unwrap().turn == TurnState::Idle
+    })
+    .await;
+    // Off the list before its last result and its end are told.
+    p.tasks(json!([]), Value::Null).await;
+    p.write(
+        json!({"type": "user", "parent_tool_use_id": "toolu_a", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "t1", "content": "src/cart.ts"}]}}),
+    )
+    .await;
+    p.notified("a1", "completed", "Done").await;
+    let mut told = Vec::new();
+    tokio::time::timeout(WAIT, async {
+        while told.len() < 2 {
+            if let EventBody::ToolFinished {
+                tool_use_id, lost, ..
+            } = events.recv().await.unwrap().body
+            {
+                told.push((tool_use_id.unwrap(), lost));
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("only {told:?}"));
+    assert_eq!(told, [("t1".to_owned(), false), ("t2".to_owned(), true)]);
+    assert_eq!(rig.turn(), TurnState::Idle);
+    rig.driver.abort();
+}

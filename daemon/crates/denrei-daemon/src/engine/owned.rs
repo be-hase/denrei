@@ -2291,6 +2291,21 @@ impl Engine {
         }
     }
 
+    /// Subagent `agent`'s call `id` in run `run`'s process has no result, nor will have one.
+    pub fn owned_call_lost(&mut self, sid: &str, run: u64, agent: &str, id: String) {
+        if self
+            .owned_launch(sid)
+            .is_none_or(|l| l.run != run || l.held != Held::Daemon)
+        {
+            return;
+        }
+        self.agent_called(sid, agent, &id);
+        if self.rc_is_on(sid) {
+            self.mac_call_lost(sid, id);
+        }
+        self.commit();
+    }
+
     /// Assistant text the process wrote outside the transcript's mirror (an
     /// `AskUserQuestion`'s questions, put as text).
     pub fn owned_text(&mut self, sid: &str, text: &str) {

@@ -996,6 +996,14 @@ const SCHEDULE_GRACE_MS: i64 = 5 * 60 * 1000;
 /// How long a schedule that comes again and again counts, at least, once it was last listed.
 const RECURRING_MS: i64 = 24 * 60 * 60 * 1000;
 
+/// A tool use whose result is to come.
+struct Call {
+    name: String,
+    input: Value,
+    /// The subagent it is of.
+    agent: Option<String>,
+}
+
 /// Something Claude Code left running in the background, which goes with its process.
 #[derive(Debug, Clone, PartialEq)]
 struct Task {
@@ -1112,8 +1120,8 @@ struct Driver {
     /// What the engine said of each tool use as it started (`PreToolUse`): an allow or a
     /// denial that its `can_use_tool` gets without asking.
     pre: HashMap<String, Value>,
-    /// Tool uses seen, by id: name and input.
-    tools: HashMap<String, (String, Value)>,
+    /// Tool uses seen whose result is to come, by id.
+    tools: HashMap<String, Call>,
     /// The background tasks running, as Claude Code last listed them
     /// (`background_tasks_changed`).
     background: Vec<Task>,
@@ -2472,6 +2480,7 @@ impl Driver {
     }
 
     async fn assistant(&mut self, msg: &Value) {
+        let agent = self.agent_of(msg);
         if let Some(model) = crate::transcript::model_of(msg) {
             lock(&self.engine).owned_model(&self.sid, self.run, model);
         }
@@ -2492,10 +2501,11 @@ impl Driver {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_owned();
-            let tool_input = block.get("input").cloned().unwrap_or(json!({}));
+            let input = block.get("input").cloned().unwrap_or(json!({}));
+            let agent = agent.clone();
             // Its `PreToolUse` comes from Claude Code itself, as the call is about to run
             // (`hook_callback`).
-            self.tools.insert(id, (name, tool_input));
+            self.tools.insert(id, Call { name, input, agent });
         }
     }
 
@@ -2515,7 +2525,7 @@ impl Driver {
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_owned();
-            let Some((name, tool_input)) = self.tools.remove(&id) else {
+            let Some(call) = self.tools.remove(&id) else {
                 continue;
             };
             self.pre.remove(&id);
@@ -2531,8 +2541,8 @@ impl Driver {
                 m.insert("is_error".into(), json!(true));
             }
             let mut input = self.input("PostToolUse");
-            input["tool_name"] = json!(name);
-            input["tool_input"] = tool_input;
+            input["tool_name"] = json!(call.name);
+            input["tool_input"] = call.input;
             input["tool_use_id"] = json!(id);
             // An image may be in either: what the tool reports beside its result, and the result
             // that the model is given, can each leave it out. A list beside it is content blocks
@@ -2664,6 +2674,7 @@ impl Driver {
         self.note_ended(&task, msg).await;
         if self.subagents.values().any(|t| *t == task) {
             self.subagents.retain(|_, t| *t != task);
+            self.calls_over(|agent| agent == Some(&task));
             let mut input = self.input("SubagentStop");
             input["agent_id"] = json!(task);
             input["state"] = json!(tasks::end_state(msg));
@@ -2671,11 +2682,30 @@ impl Driver {
         }
     }
 
+    /// The calls of whom `over` says so have no result any more. Devices are told of a
+    /// subagent's: the turn's own end with the turn.
+    fn calls_over(&mut self, over: impl Fn(Option<&String>) -> bool) {
+        let gone: Vec<(String, Call)> = self
+            .tools
+            .extract_if(|_, call| over(call.agent.as_ref()))
+            .collect();
+        for (id, call) in gone {
+            self.pre.remove(&id);
+            if let Some(agent) = call.agent {
+                lock(&self.engine).owned_call_lost(&self.sid, self.run, &agent, id);
+            }
+        }
+    }
+
     async fn result(&mut self, msg: &Value) {
         self.turn = false;
         self.commands.clear();
-        self.tools.clear();
-        self.pre.clear();
+        // A background subagent's go on.
+        let at_work: HashSet<String> = (self.background.iter().chain(&self.waiting))
+            .map(|t| t.id.clone())
+            .collect();
+        self.calls_over(|agent| agent.is_none_or(|a| !at_work.contains(a)));
+        self.pre.retain(|id, _| self.tools.contains_key(id));
         let mut input = self.input("Stop");
         if let Some(text) = msg.get("result").and_then(Value::as_str) {
             input["last_assistant_message"] = json!(text);

@@ -2005,7 +2005,7 @@ impl Engine {
     }
 
     /// What the call devices know as `told` gave isn't known, nor will be.
-    fn mac_call_lost(&mut self, sid: &str, told: String) {
+    pub(super) fn mac_call_lost(&mut self, sid: &str, told: String) {
         self.emit(
             sid,
             EventBody::ToolFinished {
@@ -2683,7 +2683,11 @@ impl Engine {
             return;
         }
         self.hook_seen(sid);
-        self.turn_seen(sid, input);
+        // A subagent's result tells of no turn: the call it is of was seen, and the subagent may
+        // be off the list of what runs in the background by now.
+        if s_str(input, "agent_id").is_none() || !self.is_owned(sid) {
+            self.turn_seen(sid, input);
+        }
         let tool_use_id = s_str(input, "tool_use_id").map(str::to_owned);
         if let (Some(agent), Some(call)) = (s_str(input, "agent_id"), &tool_use_id) {
             self.agent_called(sid, agent, call);

@@ -146,7 +146,7 @@ impl Driver {
         let Some(command) = self
             .tools
             .get(tool_use)
-            .and_then(|(_, input)| input.get("command"))
+            .and_then(|call| call.input.get("command"))
             .and_then(Value::as_str)
         else {
             return;

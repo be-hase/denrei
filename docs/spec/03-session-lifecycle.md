@@ -176,7 +176,7 @@ A bound Codex launch is connected to its thread on the resident app-server, or n
 
 ### A background subagent's work
 
-In a Claude Code conversation the daemon runs, a background subagent works beside the turn: it goes on when the turn ends or is stopped, its tool calls start no turn, and a stop under way doesn't deny them.
+In a Claude Code conversation the daemon runs, a background subagent works beside the turn: it goes on when the turn ends or is stopped, its tool calls start no turn, and a stop under way doesn't deny them. A call of its that runs as the turn ends has its `tool.finished` when its result comes; one still without a result as the subagent ends has one with `lost`. So has a call of a subagent the turn waited for, when the turn ends without its result.
 
 What it asks for needs a turn to be shown in. While none runs, its request is shown as a turn that awaits approval, of the latest turn's origin and with a generation of its own. The process still waits for the next instruction, and one sent meanwhile is queued until the request is answered. Once nothing is asked, that turn is over, with no `Stop`, and a process that was to go after the turn goes. A Stop meanwhile has no turn to stop: it changes nothing, and what is asked and what is queued stay. A request made during a turn stays open as the turn ends, however it does, and is then shown the same way.
 
