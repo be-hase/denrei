@@ -559,6 +559,8 @@ The official builds ([ADR-0011](../adr/0011-official-builds-and-push-gateway.md)
 | Publish the Android app (`android/scripts/publish.sh`) | The GitHub CLI signed in with write access to the repository |
 | The checks that need no account | `ios/scripts/archive.sh --verify <archive>`, `mac/scripts/release.sh --local-check`, `mac/scripts/publish.sh --dry-run`, `android/scripts/release.sh --unsigned`, `scripts/check-release-build.sh`, `scripts/third-party-notices.py --check` |
 
+The apps for the Mac, the iPhone and Android share their version numbers: those released together have the same one, the number after the highest that any of them was released with, so one that is behind skips some. One released by itself takes the number after its own last release. The version is `MARKETING_VERSION` in `mac/project.yml` (with `version` in `daemon/Cargo.toml`) and in `ios/project.yml`, and `appVersion` in `android/app/build.gradle.kts`.
+
 ### Before the first release (once)
 
 1. The [Apple Developer setup](#apple-developer-setup-once), with the release values in `ios/Config/Local.xcconfig` and `mac/Config/Local.xcconfig`: your bundle IDs, your team, and `DENREI_GATEWAY_URL_PRODUCTION`.
