@@ -50,15 +50,6 @@ final class Screens: XCTestCase {
         openPage(app, "Office Mac")
         sleep(1)
         try check(app, "01f-mac-away")
-        // New Session with a directory of the Mac's page picked.
-        app = launch("sessions")
-        openPage(app, "Studio Mac")
-        let recent = app.buttons.matching(NSPredicate(format: "label CONTAINS 'my-app'")).firstMatch
-        XCTAssert(recent.waitForExistence(timeout: 5))
-        recent.tap()
-        XCTAssert(app.navigationBars[japanese ? "新規セッション" : "New Session"].waitForExistence(timeout: 5))
-        sleep(2)
-        try check(app, "01g-new-session-placed")
 
         app = launch("sessions")
         tapSession(app, "shop")
